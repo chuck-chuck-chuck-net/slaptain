@@ -29,6 +29,35 @@ One deliberate exception: for a BREAKING change this file still carries the
 single line that keeps today's behaviour, because a release note that makes a
 reader go somewhere else to learn what to set is a release note that failed.
 
+## Unreleased
+
+### The legacy replication identity is retired (ADR-027 step 4)
+
+**BREAKING for a mesh with a site on v0.1.0 or earlier**, or with an
+`externalPeers[].bindDN` that pins `cn=replication,<suffix>` of a slaptain peer:
+upgrade every site to v0.1.1 or later and remove the pin first
+(`docs/UPGRADING.md`).
+
+The operator no longer creates `cn=replication,<suffix>` in the data tree and no
+longer grants it read or unlimited `olcLimits` on the data database and its
+journal. Replication, the operator's CSN monitoring and `slctl --as replication`
+use only the node-local `cn=repl-<db>,cn=slaptain-auth`. The legacy entry was
+create-only, so rotating the Secret never changed its password: while it was
+granted, a leaked replication password stayed a working read credential over the
+whole tree and its journal. An existing entry is left in place and is inert;
+deleting it is a manual, optional step.
+
+CSN monitoring of an external peer now binds as the identity this cluster's
+stanza for that peer presents, including `bindDN` and `bindPasswordSecretName`
+when set. It used to try the node-local DN and then guess `cn=replication`,
+always with the local password, so it could read a foreign source only when that
+source's password happened to equal ours.
+
+The restore preflight's replication-password check is removed, together with
+the backup Job's `cn=replication` dump and the `replication-pw-hash` object
+metadata (ADR-014 amendment 2026-12-01). `skipReplicationPasswordCheck` is a
+deprecated no-op.
+
 ## v0.6.0
 
 ### One rolling restart, for two reasons

@@ -11,6 +11,61 @@ would say the same thing, it belongs here and `CHANGELOG.md` points at it.
 
 ---
 
+## Unreleased — the legacy replication identity is retired (ADR-027 step 4)
+
+The operator no longer creates `cn=replication,<suffix>` and no longer grants it
+anything: the data database's `olcAccess` rule, the accesslog's rule and both
+`olcLimits` exemptions now name only the node-local identity,
+`cn=repl-<db>,cn=slaptain-auth`. Nothing rolls; the operator rewrites those
+`cn=config` values live on its next pass over each pod.
+
+### Before you upgrade any site
+
+**Every site must already run v0.1.1 or later.** v0.1.1 is the first release
+whose stanzas bind as the node-local identity. A peer on v0.1.0 or earlier binds
+as `cn=replication,<suffix>`, and after this upgrade that bind still succeeds and
+then reads nothing — its replication from the upgraded site stops, and nothing
+fails loudly: the consumer sees an empty refresh.
+
+**Remove any `externalPeers[].bindDN` that names `cn=replication,<suffix>` of a
+slaptain peer.** That pin was the advice for the ADR-027 migration window; left
+in place it now has the effect just described. Leave `bindDN` set only for a
+peer that is not slaptain (ADR-011), whose own bind account it names.
+
+To find both, at every site:
+
+```bash
+kubectl get slapdcluster -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{": "}{.spec.replication.externalPeers[*].bindDN}{"\n"}{end}'
+```
+
+### What is left behind
+
+A cluster created before this release still holds `cn=replication,<suffix>` in
+its data tree, at every site, because the entry is replicated data. The operator
+does not delete it (ADR-026 R2: it is a write into state the operator does not
+own). Without a grant it reads nothing — the accesslog is `by * none` for every
+identity not named — so it is inert. Two things about it are still yours:
+
+- **It still binds**, with whatever password it was created with, which is not
+  the Secret's if you have rotated since. If your own `spec.acls` grant anything
+  to authenticated users (`by users read`), it gets that.
+- **Deleting it is safe** and is one write at one site; it replicates:
+
+  ```bash
+  slctl ldapdelete -n <ns> --database <db> 'cn=replication,<suffix>'
+  ```
+
+### Restores
+
+The restore preflight no longer compares the cluster's `replication-password`
+with the backup. A restored pod replicates as its node-local identity, converged
+from the target's own Secret, so the backup has no say in it, and a backup taken
+before this release restores into a cluster with a different password without
+complaint. `skipReplicationPasswordCheck` on `bootstrapFrom` and `SlapdRestore`
+is deprecated and has no effect; leave it or remove it, both apply.
+
+---
+
 ## v0.6.0 — one rolling restart, pods that spread, and a default checkpoint
 
 ### Apply the CRDs before upgrading the operator

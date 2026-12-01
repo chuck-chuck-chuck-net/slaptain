@@ -54,24 +54,6 @@ func s3ConfigFromStorage(ctx context.Context, c client.Client, ns string, st lda
 	}, nil
 }
 
-// databaseReplPassword reads a database's replication-password from its
-// credentials Secret (the source-of-truth the restore must match against the
-// backup). Returns "" when the Secret or key is absent.
-func (r *SlapdClusterReconciler) databaseReplPassword(ctx context.Context, sd *ldapv1alpha1.SlapdDatabase) (string, error) {
-	name := sd.Spec.Credentials.SecretName
-	if name == "" {
-		name = sd.Name + "-credentials"
-	}
-	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sd.Namespace}, secret); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("read credentials secret %q: %w", name, err)
-	}
-	return string(secret.Data[secretKeyReplicationPassword]), nil
-}
-
 // reconcileRestore drives the bootstrapFrom restore state machine (ADR-014). It
 // returns handled=true when a restore is in progress and the caller should
 // persist status and requeue with the returned Result, skipping the normal
@@ -234,9 +216,8 @@ func (r *SlapdClusterReconciler) reconcileRestore(ctx context.Context, sc *ldapv
 }
 
 // reconcileRestorePreflight runs the destroy-last validation for every database
-// in the restore window BEFORE any scale-down: resolve the source, verify the
-// replication-password (default-deny) when the DB replicates, and confirm the
-// artifact is fetchable + valid. A failure costs neither downtime nor data, so
+// in the restore window BEFORE any scale-down: resolve the source and confirm
+// the artifact is fetchable + valid. A failure costs neither downtime nor data, so
 // it stays in Preflight and retries. On success it advances to ScalingDown.
 func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, sc *ldapv1alpha1.SlapdCluster, rst *ldapv1alpha1.SlapdClusterRestoreStatus) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -245,7 +226,7 @@ func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, 
 		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, sd); err != nil {
 			return true, ctrl.Result{}, err
 		}
-		st, key, skipReplCheck, err := r.resolveRestoreSource(ctx, sc, sd)
+		st, key, err := r.resolveRestoreSource(ctx, sc, sd)
 		if err != nil {
 			rst.Message = fmt.Sprintf("preflight: %s: %v", name, err)
 			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -255,24 +236,7 @@ func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, 
 			rst.Message = fmt.Sprintf("preflight: %s: %v", name, err)
 			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
-		// Verify the provided replication-password matches the backup only when
-		// this DB actually participates in replication — and unless the operator
-		// was told to skip the check (foreign/legacy dump, or a deliberate
-		// mismatch the user owns; see BootstrapSource /
-		// SlapdRestore.spec.skipReplicationPasswordCheck).
-		replPW := ""
-		switch {
-		case skipReplCheck:
-			log.Info("restore preflight: skipping replication-password verification per skipReplicationPasswordCheck",
-				"database", name)
-		case sc.Spec.Replication.Enabled && sd.ReplicationEnabled():
-			replPW, err = r.databaseReplPassword(ctx, sd)
-			if err != nil {
-				rst.Message = fmt.Sprintf("preflight: %s: %v", name, err)
-				return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-			}
-		}
-		if err := backup.Preflight(ctx, cfg, key, sd.Spec.Suffix, replPW); err != nil {
+		if err := backup.Preflight(ctx, cfg, key, sd.Spec.Suffix); err != nil {
 			rst.Message = fmt.Sprintf("preflight failed for %s: %v", name, err)
 			log.Info("restore preflight failed; cluster stays up, will retry", "database", name, "err", err)
 			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -446,7 +410,7 @@ func (r *SlapdClusterReconciler) runRestoreJobs(ctx context.Context, sc *ldapv1a
 		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, sd); err != nil {
 			return false, "", fmt.Errorf("get SlapdDatabase %q: %w", name, err)
 		}
-		st, key, _, err := r.resolveRestoreSource(ctx, sc, sd)
+		st, key, err := r.resolveRestoreSource(ctx, sc, sd)
 		if err != nil {
 			return false, "", fmt.Errorf("resolve restore source for %q: %w", name, err)
 		}
@@ -526,22 +490,18 @@ func restorePodTargets(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdData
 	return targets
 }
 
-// resolveRestoreSource derives the S3 storage, object key, and
-// skip-replication-password-check flag for a database in the current restore
-// window — from the triggering SlapdRestore (in-place) when RequestRef is set,
+// resolveRestoreSource derives the S3 storage and object key for a database in
+// the current restore window — from the triggering SlapdRestore (in-place) when RequestRef is set,
 // otherwise from the database's bootstrapFrom.
-func (r *SlapdClusterReconciler) resolveRestoreSource(ctx context.Context, sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDatabase) (ldapv1alpha1.S3StorageSpec, string, bool, error) {
+func (r *SlapdClusterReconciler) resolveRestoreSource(ctx context.Context, sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDatabase) (ldapv1alpha1.S3StorageSpec, string, error) {
 	if req := sc.Status.Restore.RequestRef; req != "" {
 		sr := &ldapv1alpha1.SlapdRestore{}
 		if err := r.Get(ctx, client.ObjectKey{Name: req, Namespace: sc.Namespace}, sr); err != nil {
-			return ldapv1alpha1.S3StorageSpec{}, "", false, fmt.Errorf("get SlapdRestore %q: %w", req, err)
+			return ldapv1alpha1.S3StorageSpec{}, "", fmt.Errorf("get SlapdRestore %q: %w", req, err)
 		}
-		st, key, err := r.resolveSourceObject(ctx, sc.Namespace, sr.Spec.Source.BackupRef, sr.Spec.Source.S3)
-		return st, key, sr.Spec.SkipReplicationPasswordCheck, err
+		return r.resolveSourceObject(ctx, sc.Namespace, sr.Spec.Source.BackupRef, sr.Spec.Source.S3)
 	}
-	st, key, err := r.resolveBootstrapSource(ctx, sc, sd)
-	skip := sd.Spec.BootstrapFrom != nil && sd.Spec.BootstrapFrom.SkipReplicationPasswordCheck
-	return st, key, skip, err
+	return r.resolveBootstrapSource(ctx, sc, sd)
 }
 
 // resolveBootstrapSource derives the S3 storage config and object key for a

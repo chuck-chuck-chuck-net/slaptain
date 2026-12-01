@@ -38,7 +38,7 @@ import (
 //	               default 500 entries, so peers stop at 500. THE headline red.
 //	client search— olcSizeLimit unset, so a client enumeration truncates at 500
 //	               with a result code most callers never surface.
-//	journal      — the ADR-020 spec's own read path: cn=replication reading its
+//	journal      — the ADR-020 spec's own read path: the replication identity reading its
 //	               journal gets sizeLimitExceeded once the journal passes 500
 //	               records, which is also how a consumer reads it.
 //	structural   — olcDbMaxSize absent (→ back-mdb's ~10 MB) on both the data
@@ -198,7 +198,7 @@ var _ = Describe("many entries", Label("scale"), Ordered, ContinueOnFailure, fun
 		}
 
 		By("reading the journal as the replication identity — the way a consumer does")
-		repl := dialPodAs(rwPods[0], "cn=replication,"+baseDN, replPW)
+		repl := dialPodAs(rwPods[0], ldapv1alpha1.AuthIdentityDN(dbCRName), replPW)
 		defer repl.Close()
 		// A consumer reads the whole journal; if its search is capped the log
 		// is unusable past the cap, which is a silent replication stall rather
@@ -214,9 +214,9 @@ var _ = Describe("many entries", Label("scale"), Ordered, ContinueOnFailure, fun
 			}
 			return len(r.Entries)
 		}).WithTimeout(5*time.Minute).WithPolling(10*time.Second).Should(BeNumerically(">", 500),
-			"cn=replication,%s must be able to read more than 500 records from %s; "+
+			"%s must be able to read more than 500 records from %s; "+
 				"a sizeLimitExceeded or a plateau at 500 is the replication identity's "+
-				"missing olcLimits exemption (ADR-020 amendment)", baseDN, logSuffix)
+				"missing olcLimits exemption (ADR-020 amendment)", ldapv1alpha1.AuthIdentityDN(dbCRName), logSuffix)
 
 		By("waiting for the churn to converge on every RW pod")
 		for _, pod := range rwPods[1:] {
@@ -280,13 +280,13 @@ var _ = Describe("many entries", Label("scale"), Ordered, ContinueOnFailure, fun
 			}
 
 			// The replication identity's limits exemption, on the data DB…
-			assertReplicationLimits(conn, pod, dataDN, baseDN)
+			assertReplicationLimits(conn, pod, dataDN, dbCRName)
 
 			// …and on its journal, which is the other half of the same cap.
 			logDN := configDBDN(conn, logSuffix)
 			Expect(logDN).NotTo(BeEmpty(), "pod %s: no accesslog DB for %s", pod, logSuffix)
 			assertMapSize(conn, pod, logDN, "accesslog DB")
-			assertReplicationLimits(conn, pod, logDN, baseDN)
+			assertReplicationLimits(conn, pod, logDN, dbCRName)
 
 			conn.Close()
 		}
@@ -378,10 +378,10 @@ func assertMapSize(conn *ldap.Conn, pod, dn, what string) {
 		"pod %s: %s map size %d bytes is below a gigabyte", pod, what, n)
 }
 
-func assertReplicationLimits(conn *ldap.Conn, pod, dn, dataSuffix string) {
+func assertReplicationLimits(conn *ldap.Conn, pod, dn, dbName string) {
 	vals := ldapSearchAttr(conn, dn, "olcLimits")
 	joined := strings.Join(vals, " | ")
-	Expect(joined).To(ContainSubstring(`dn.exact="cn=replication,`+dataSuffix+`"`),
+	Expect(joined).To(ContainSubstring(`dn.exact="`+ldapv1alpha1.AuthIdentityDN(dbName)+`"`),
 		"pod %s: %s must grant the replication identity a limits exemption; olcLimits = %q "+
 			"(ADR-020 amendment: the ACL says who may read the journal, the limits say how much)",
 		pod, dn, joined)

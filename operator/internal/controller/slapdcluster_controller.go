@@ -1478,10 +1478,9 @@ type databaseCSNInfo struct {
 	// what Surface 2's `database` label has to be (ADR-033 decision 3).
 	name   string
 	suffix string
-	// bindDNs are the identities to try, in order (csnBindDNs): the node-local
-	// replication identity first, the legacy cn=replication,<suffix> second.
-	// Both are granted read by the replication ACL for the length of ADR-027's
-	// migration window.
+	// bindDNs are the identities to try against this cluster's OWN pods
+	// (csnBindDNs): the node-local replication identity. External peers are
+	// read through peerCSNIdentity instead.
 	bindDNs []string
 	bindPW  string
 }
@@ -1504,7 +1503,7 @@ func (r *SlapdClusterReconciler) listDatabaseInfo(ctx context.Context, sc *ldapv
 		info := databaseCSNInfo{
 			name:    db.Name,
 			suffix:  db.Spec.Suffix,
-			bindDNs: csnBindDNs(db.Name, db.Spec.Suffix),
+			bindDNs: csnBindDNs(db.Name),
 		}
 		// Read replication password from the database credentials secret.
 		secretName := db.Name + "-credentials"
@@ -1630,6 +1629,21 @@ func (r *SlapdClusterReconciler) checkPeerCSNConvergence(
 	now := metav1.Now()
 	status.LastChecked = &now
 
+	// Read the peer as the identity this cluster's stanza for it presents
+	// (peerCSNIdentity). A named password Secret that cannot be read is NOT
+	// replaced by ours — that would read a foreign peer as the wrong identity
+	// and call the outcome Unreachable for the wrong reason; every reading
+	// records the error instead.
+	peerPW, peerPWErr := externalPeerPassword(ctx, r.Client, sc.Namespace, ep.BindPasswordSecretName)
+	query := func(db databaseCSNInfo, dial func(bindDNs []string, pw string) ([]string, error)) ([]string, error) {
+		if peerPWErr != nil {
+			return nil, fmt.Errorf("read bind password Secret %q for peer %s: %w",
+				ep.BindPasswordSecretName, ep.Name, peerPWErr)
+		}
+		dns, pw := peerCSNIdentity(ep, peerPW, db)
+		return dial(dns, pw)
+	}
+
 	tlsEnabled := sc.Spec.LDAP.TLS.Enabled
 	port := ep.Port
 	if port == 0 {
@@ -1653,7 +1667,9 @@ func (r *SlapdClusterReconciler) checkPeerCSNConvergence(
 		// peer's state on behalf of the others.
 		var readings []csnReading
 		for _, db := range dbInfos {
-			csns, err := queryContextCSNFromURI(ctx, ep.URI, db.suffix, db.bindDNs, db.bindPW)
+			csns, err := query(db, func(dns []string, pw string) ([]string, error) {
+				return queryContextCSNFromURI(ctx, ep.URI, db.suffix, dns, pw)
+			})
 			if err != nil {
 				log.V(1).Info("remote CSN query failed (URI)", "peer", ep.Name,
 					"suffix", db.suffix, "err", err)
@@ -1680,7 +1696,9 @@ func (r *SlapdClusterReconciler) checkPeerCSNConvergence(
 	var readings []csnReading
 	for _, addr := range addrs {
 		for _, db := range dbInfos {
-			csns, err := queryContextCSN(ctx, addr, port, tlsEnabled, db.suffix, db.bindDNs, db.bindPW)
+			csns, err := query(db, func(dns []string, pw string) ([]string, error) {
+				return queryContextCSN(ctx, addr, port, tlsEnabled, db.suffix, dns, pw)
+			})
 			if err != nil {
 				log.V(1).Info("remote CSN query failed", "peer", ep.Name, "addr", addr,
 					"suffix", db.suffix, "err", err)

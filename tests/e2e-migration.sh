@@ -105,17 +105,17 @@ setup_operator() {
 
 # Pre-create credentials secrets so the operator's auto-gen logic adopts them
 # instead of generating fresh random passwords. The critical constraint:
-# fakeprod's cn=replication,<suffix> userPassword (hashed from
-# fakeprod-db-credentials.replication-password) must MATCH the plaintext
-# slaptain binds with (mig-replication-pw.replication-password). Without
-# this match, slaptain's syncrepl to fakeprod fails with ldap_sasl_bind_s=49.
+# fakeprod's cn=replication,<suffix> userPassword (seeded from
+# $SHARED_REPL_PW by apply_fake_prod) must MATCH the plaintext slaptain binds
+# with (mig-replication-pw.replication-password). Without this match,
+# slaptain's syncrepl to fakeprod fails with ldap_sasl_bind_s=49.
 #
 # Two secrets, three roles:
 #
 #   - fakeprod/fakeprod-db-credentials  — adopted by the operator's
 #     reconcileCredentials (default name <sdname>-credentials). Holds a
-#     random root-password (cn=admin,<suffix>) and the SHARED replication-
-#     password used to stamp cn=replication's userPassword.
+#     random root-password (cn=admin,<suffix>) and fakeprod's own node-local
+#     replication-password (ADR-027), which nothing outside fakeprod uses.
 #
 #   - {fakeprod,slaptain-target}/mig-replication-pw — referenced by
 #     slaptain's externalPeer.bindPasswordSecretName. Holds the same
@@ -204,6 +204,18 @@ spec:
         sn: Source
         uid: alice
         userPassword: alice-source-pw
+      # The legacy source's own replication account, in its own data — which
+      # is where a pre-slaptain OpenLDAP keeps it. slaptain no longer creates
+      # an entry like this (ADR-027 step 4), so the fixture must, or it stops
+      # modelling the source it stands in for. Plaintext like alice's: slapd
+      # verifies a simple bind against it as-is, and this is a fixture.
+      - |
+        dn: cn=replication,$SUFFIX
+        objectClass: simpleSecurityObject
+        objectClass: organizationalRole
+        cn: replication
+        description: Legacy-source syncrepl bind account (fixture)
+        userPassword: $SHARED_REPL_PW
 EOF
 }
 
@@ -289,17 +301,17 @@ wait_for_db_running() {
     done
 }
 
-# Wait for the replication-bind DN to exist on fake-prod. It's seeded by the
-# SlapdDatabase controller's ensureReplicationUser; we can't bind from
-# slaptain (and so can't sync) until it's there.
+# Wait for the replication-bind DN to exist on fake-prod. It is one of
+# fakeprod-db's seed entries (apply_fake_prod); we can't bind from slaptain
+# (and so can't sync) until it's there.
 wait_for_repl_user_on_fakeprod() {
     log "[$NAMESPACE_FAKEPROD] Waiting for cn=replication,$SUFFIX to be created..."
     local attempts=0
     while true; do
         # Probe via kubectl exec into the slapd pod — distroless image, no
         # shell, so use a debug container or the slapd-toolkit. Simpler: just
-        # wait for SlapdDatabase to be Running, which implies the bind user
-        # was added (it's step 9 in the SlapdDatabase reconcile).
+        # wait for SlapdDatabase to be Running, which implies the seed — and
+        # with it the bind user — was applied (a pending seed holds the phase).
         local phase
         phase=$($KUBECTL -n "$NAMESPACE_FAKEPROD" get slapddatabases.ldap.chuck-chuck-chuck.net fakeprod-db \
             -o jsonpath='{.status.phase}' 2>/dev/null || echo "")

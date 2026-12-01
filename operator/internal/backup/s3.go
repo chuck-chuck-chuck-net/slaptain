@@ -23,8 +23,6 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
-	"crypto/sha1" //nolint:gosec // SSHA verification requires SHA-1 (the LDAP scheme)
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
@@ -95,18 +93,9 @@ func newClient(ctx context.Context, cfg S3Config) (*s3.Client, error) {
 	}), nil
 }
 
-// MetaReplHashKey is the S3 object user-metadata key under which a backup stores
-// the {SSHA} userPassword of cn=replication, so a restore can verify the
-// provided replication-password against the backup without scanning the LDIF
-// (ADR-014 amendment). Empty/absent when the source had no cn=replication.
-const MetaReplHashKey = "replication-pw-hash"
-
-// attrUserPassword is the attribute the replication entry's verifier is read from.
-const attrUserPassword = "userPassword"
-
 // Upload streams localPath to s3://<bucket>/<key>, using multipart upload for
-// large objects, attaching the given user-metadata. Returns the uploaded size.
-func Upload(ctx context.Context, cfg S3Config, key, localPath string, metadata map[string]string) (int64, error) {
+// large objects. Returns the uploaded size.
+func Upload(ctx context.Context, cfg S3Config, key, localPath string) (int64, error) {
 	f, err := os.Open(localPath)
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", localPath, err)
@@ -126,10 +115,9 @@ func Upload(ctx context.Context, cfg S3Config, key, localPath string, metadata m
 	// transfermanager.UploadObject buffers large files into parts and uploads
 	// them in parallel (multipart).
 	if _, err := transfermanager.New(client).UploadObject(ctx, &transfermanager.UploadObjectInput{
-		Bucket:   aws.String(cfg.Bucket),
-		Key:      aws.String(key),
-		Body:     f,
-		Metadata: metadata,
+		Bucket: aws.String(cfg.Bucket),
+		Key:    aws.String(key),
+		Body:   f,
 	}); err != nil {
 		return 0, fmt.Errorf("upload to s3://%s/%s: %w", cfg.Bucket, key, err)
 	}
@@ -173,21 +161,16 @@ func Download(ctx context.Context, cfg S3Config, key, outPath string) error {
 
 // Preflight validates that a backup object is restorable BEFORE any destructive
 // restore step, so a bad/unreachable/wrong backup fails with neither downtime
-// nor data loss (ADR-014 amendment). A single GetObject yields both the object
-// metadata (verified first) and the body (sampled for validity):
+// nor data loss (ADR-014 amendment): the object is fetchable, decompresses, and
+// its first entry is a restorable suffix entry (`dn: <suffix>`) — slapcat emits
+// the suffix entry first, so a short read suffices.
 //
-//  1. If replPassword != "" and the object carries the replication-pw-hash
-//     metadata (set by a slaptain backup), SSHA-verify it. Default-deny: a
-//     mismatch OR an unverifiable scheme fails the restore. The cn=replication
-//     password is part of the restored data — we do NOT rewrite it (that would
-//     be a hidden rotation), so the restore cluster's credentials Secret must
-//     carry the source's replication-password. The hash is exact metadata, not
-//     a scan, so there is no large-backup blind spot. (A direct-S3 legacy dump
-//     has no such metadata → not verified; provide matching creds.)
-//  2. Confirm the object decompresses and contains the suffix entry
-//     (`dn: <suffix>`) — slapcat emits the suffix entry first, so a short read
-//     suffices.
-func Preflight(ctx context.Context, cfg S3Config, key, suffix, replPassword string) error {
+// The replication password is deliberately not checked. It once was, against a
+// hash of cn=replication,<suffix> stamped onto the object, because a restored
+// pod replicated as an identity that lived in the restored data. Since ADR-027
+// a pod replicates as its node-local identity, converged from the database's
+// Secret on every pod after the restore, so nothing in the dump decides it.
+func Preflight(ctx context.Context, cfg S3Config, key, suffix string) error {
 	client, err := newClient(ctx, cfg)
 	if err != nil {
 		return err
@@ -203,16 +186,7 @@ func Preflight(ctx context.Context, cfg S3Config, key, suffix, replPassword stri
 		defer func() { _ = c.Close() }()
 	}
 
-	// 1. Replication password — exact verification from object metadata.
-	if replPassword != "" {
-		if replHash := metaValue(resp.Metadata, MetaReplHashKey); replHash != "" && !sshaMatches(replHash, replPassword) {
-			return fmt.Errorf("could not verify the replication-password against backup s3://%s/%s "+
-				"(password mismatch, or unsupported hash scheme) — a restored replicated database keeps the "+
-				"backup's password, so provide the source cluster's replication-password", cfg.Bucket, key)
-		}
-	}
-
-	// 2. Validity — the object decompresses and its first entry is the suffix.
+	// The object decompresses and its first entry is the suffix.
 	gz, err := gzip.NewReader(resp.Body)
 	if err != nil {
 		return fmt.Errorf("backup s3://%s/%s is not valid gzip: %w", cfg.Bucket, key, err)
@@ -345,66 +319,6 @@ func ldifValue(line, attr string) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-// metaValue looks up an S3 user-metadata value case-insensitively (S3 stores
-// metadata keys lowercased, and SDKs vary in how they return the case).
-func metaValue(meta map[string]string, key string) string {
-	for k, v := range meta {
-		if strings.EqualFold(k, key) {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
-// ReplicationHashFromLDIF reads a small LDIF file — a targeted slapcat of
-// cn=replication produced by the backup Job — and returns its userPassword
-// value, or "" if the file is absent or has no cn=replication entry. The backup
-// uploader stamps this onto the object's replication-pw-hash metadata.
-func ReplicationHashFromLDIF(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	// Unfold LDIF continuation lines, then find userPassword.
-	logical := make([]string, 0, strings.Count(string(data), "\n")+1)
-	for raw := range strings.SplitSeq(string(data), "\n") {
-		raw = strings.TrimRight(raw, "\r")
-		if strings.HasPrefix(raw, " ") && len(logical) > 0 {
-			logical[len(logical)-1] += raw[1:]
-			continue
-		}
-		logical = append(logical, raw)
-	}
-	for _, line := range logical {
-		if v, ok := ldifValue(line, attrUserPassword); ok {
-			return strings.TrimSpace(v), nil
-		}
-	}
-	return "", nil
-}
-
-// sshaMatches reports whether a {SSHA} userPassword value matches password.
-// Unknown schemes return false-without-erroring at the call site (we only verify
-// the {SSHA} the operator itself writes; other schemes are left unverified).
-func sshaMatches(stored, password string) bool {
-	const scheme = "{SSHA}"
-	if !strings.HasPrefix(stored, scheme) {
-		return false
-	}
-	raw, err := base64.StdEncoding.DecodeString(stored[len(scheme):])
-	if err != nil || len(raw) <= sha1.Size {
-		return false
-	}
-	digest, salt := raw[:sha1.Size], raw[sha1.Size:]
-	h := sha1.New() //nolint:gosec // SSHA is SHA-1 by definition
-	h.Write([]byte(password))
-	h.Write(salt)
-	return subtle.ConstantTimeCompare(h.Sum(nil), digest) == 1
 }
 
 // Delete removes s3://<bucket>/<key>. Used by retention pruning. It is a small

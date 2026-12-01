@@ -137,9 +137,9 @@ replication:
   #   tlsSecretName: "site-b-ca"
   #   bindPasswordSecretName: "site-b-replication-password"
   #   # bindDN is normally OMITTED: the operator binds as the node-local
-  #   # identity cn=repl-<database>,cn=slaptain-auth (ADR-027). Pin it to the
-  #   # peer's legacy cn=replication,<suffix> only while that peer still runs a
-  #   # pre-ADR-027 operator — that migration window is one-directional.
+  #   # identity cn=repl-<database>,cn=slaptain-auth (ADR-027). Set it only for
+  #   # a peer that is not slaptain — a legacy source with its own bind account
+  #   # (ADR-011) — together with bindPasswordSecretName.
   #
   # Per-pod Multus mode (replication network, ADR-007):
   # - name: site-b

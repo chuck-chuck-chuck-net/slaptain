@@ -201,6 +201,9 @@ restore sub-phase `Preflight` (does NOT hold the StatefulSet down). Failure →
   cluster's `replication-password` against it, default-deny (mismatch or
   non-`{SSHA}` scheme fails). `spec.bootstrapFrom.skipReplicationPasswordCheck`
   bypasses it. Foreign/legacy dumps carry no metadata → not checked.
+  **Removed (2026-12-01, ADR-027 step 4):** the restored data no longer holds
+  the replication identity, so there is nothing to verify; the stamp, the check
+  and the field's effect are gone (ADR-014 amendment of that date).
 
 **7.2 — slapadd into every pod** (supersedes "slapadd pod-0 + peers
 initial-sync"). During the scale-to-0 window, run a wipe+`slapadd` Job for

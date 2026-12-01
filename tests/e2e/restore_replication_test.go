@@ -5,11 +5,11 @@ import (
 	"os"
 	"time"
 
+	ldap "github.com/go-ldap/ldap/v3"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -18,21 +18,19 @@ import (
 
 // Replicated restore e2e (ADR-014 amendment, BACKUP-PLAN Phase 7.4): restores a
 // backup into a REPLICATED cluster (replicas>1, replication enabled). This is
-// the path the single-replica restore spec cannot reach — preflight's
-// replication-password verification only runs when both the cluster and the
-// database have replication enabled. It asserts:
-//
-//  1. Default-deny: a restore whose replication-password does NOT match the
-//     backup's cn=replication hash fails preflight WITHOUT scaling down (no
-//     downtime, no data touched).
-//  2. Once the password matches, preflight passes and the slapadd-all-pods
-//     machine loads the DIT onto EVERY RW pod directly (not via syncrepl).
+// the path the single-replica restore spec cannot reach. It asserts that the
+// slapadd-all-pods machine loads the DIT onto EVERY RW pod directly (not via
+// syncrepl), and that it does so for a target whose replication-password
+// differs from the source's: the identity a restored pod replicates as is the
+// node-local cn=repl-<db>,cn=slaptain-auth, converged from the TARGET's Secret
+// (ADR-027), so nothing in the backup has to match it. The restore preflight
+// once refused exactly this restore, when the identity lived in the restored
+// data; ADR-027 step 4 removed that check.
 //
 // TLS note: the restore cluster reuses the source's TLS Secret, whose SANs cover
 // only the source cluster's DNS — so cross-pod syncrepl will NOT verify and the
 // cluster will not converge. That is deliberate and irrelevant here: preflight
-// runs before scale-down (from S3 metadata + the credentials Secret), and
-// slapadd-all-pods loads each pod independently, so both assertions hold without
+// runs before scale-down (from the S3 artifact alone), and slapadd-all-pods loads each pod independently, so both assertions hold without
 // any replication convergence. Gated by E2E_BACKUP=1.
 var _ = Describe("replicated restore", Label("restore"), Label("restore-replicated"), Ordered, func() {
 	const (
@@ -43,7 +41,8 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 		credSecret     = "versitygw-creds"
 		bucket         = "slaptain-backups"
 		restoreRootPW  = "restore-root-pw-9f3a2b"
-		wrongReplPW    = "intentionally-wrong-replication-password-000"
+		// Deliberately NOT the source's replication-password.
+		targetReplPW = "restore-target-replication-password-7c1e"
 	)
 	// Fully-qualified so it resolves from the operator's namespace (inline
 	// preflight runs in the operator pod, not the workload namespace).
@@ -54,7 +53,6 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 		srcPullSecrets []corev1.LocalObjectReference
 		tlsSecretName  string
 		restoreSuffix  string
-		srcReplPW      string
 		sourceCount    int
 		nodeIP         string
 	)
@@ -84,8 +82,8 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 		restoreSuffix = sd.Spec.Suffix
 		Expect(restoreSuffix).NotTo(BeEmpty())
 
-		By("reading the source replication-password (the value the backup's hash was stamped from)")
-		srcReplPW = readSecretKey(ctx, dbCRName+"-credentials", "replication-password")
+		Expect(readSecretKey(ctx, dbCRName+"-credentials", "replication-password")).NotTo(Equal(targetReplPW),
+			"the spec is only meaningful if source and target replication-passwords differ")
 
 		By("counting source DIT entries for later comparison")
 		sourceCount = len(ldapSearch(ldapConn, restoreSuffix, "(objectClass=*)", "dn"))
@@ -110,15 +108,15 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 			return b.Status.Phase
 		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Equal(ldapv1alpha1.BackupPhaseCompleted))
 
-		By("creating a replicated restore cluster + database with a DELIBERATELY WRONG replication-password")
+		By("creating a replicated restore cluster + database with a replication-password of its own")
 		// Pre-create the credentials Secret so the operator adopts it instead of
-		// generating a random password; this lets us control the value preflight
-		// verifies against. Start with the wrong value for the default-deny case.
+		// generating a random password; the spec needs to know the value it binds
+		// with afterwards.
 		_, err := k8sClient.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: restoreDB + "-credentials", Namespace: namespace},
 			StringData: map[string]string{
 				"root-password":        restoreRootPW,
-				"replication-password": wrongReplPW,
+				"replication-password": targetReplPW,
 			},
 		}, metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred(), "pre-create restore credentials Secret")
@@ -175,36 +173,7 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 			metav1.ListOptions{LabelSelector: "app.kubernetes.io/instance=" + restoreCluster})
 	})
 
-	It("default-denies a restore whose replication-password does not match the backup", func(ctx SpecContext) {
-		By("waiting for preflight to reject the wrong replication-password")
-		Eventually(ctx, func() string {
-			sc := &ldapv1alpha1.SlapdCluster{}
-			if err := crdClient.Get(ctx, client.ObjectKey{Name: restoreCluster, Namespace: namespace}, sc); err != nil || sc.Status.Restore == nil {
-				return ""
-			}
-			return sc.Status.Restore.Message
-		}).WithTimeout(6*time.Minute).WithPolling(5*time.Second).Should(ContainSubstring("could not verify the replication-password"),
-			"preflight should default-deny the mismatched replication-password")
-
-		By("confirming the cluster stays up — preflight never advances to scale-down")
-		Consistently(ctx, func() ldapv1alpha1.SlapdClusterRestorePhase {
-			sc := &ldapv1alpha1.SlapdCluster{}
-			if err := crdClient.Get(ctx, client.ObjectKey{Name: restoreCluster, Namespace: namespace}, sc); err != nil || sc.Status.Restore == nil {
-				return ""
-			}
-			return sc.Status.Restore.Phase
-		}).WithTimeout(15*time.Second).WithPolling(3*time.Second).Should(Equal(ldapv1alpha1.RestorePreflight),
-			"a failing preflight must not scale the cluster down (no downtime, no data loss)")
-	})
-
-	It("passes preflight and restores onto every RW pod once the password matches", func(ctx SpecContext) {
-		By("patching the credentials Secret to the matching source replication-password")
-		_, err := k8sClient.CoreV1().Secrets(namespace).Patch(ctx, restoreDB+"-credentials",
-			types.MergePatchType,
-			[]byte(fmt.Sprintf(`{"stringData":{"replication-password":%q}}`, srcReplPW)),
-			metav1.PatchOptions{})
-		Expect(err).NotTo(HaveOccurred(), "patch restore credentials to matching password")
-
+	It("restores onto every RW pod under the target's own replication-password", func(ctx SpecContext) {
 		By("waiting for the restore to complete (preflight passes → scale-to-0 → slapadd-all-pods → scale-up)")
 		awaitBootstrapRestore(ctx, restoreCluster, restoreDB, sourceCount)
 
@@ -231,6 +200,19 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 				Expect(entries).To(HaveLen(sourceCount), "%s should hold the full restored DIT", pod)
 				Expect(ldapExists(conn, "ou=People,"+restoreSuffix)).To(BeTrue(), "ou=People should be on %s", pod)
 			}()
+
+			// The replication identity follows the TARGET's Secret, not the
+			// backup: a restored pod binds as it with targetReplPW.
+			identityDN := ldapv1alpha1.AuthIdentityDN(restoreDB)
+			Eventually(ctx, func() error {
+				c, err := ldap.Dial("tcp", addr)
+				if err != nil {
+					return err
+				}
+				defer c.Close()
+				return c.Bind(identityDN, targetReplPW)
+			}).WithTimeout(authConvergenceBudget).WithPolling(5*time.Second).Should(Succeed(),
+				"%s must accept %s with the restore target's replication-password", pod, identityDN)
 		}
 	})
 })

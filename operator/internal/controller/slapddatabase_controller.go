@@ -287,10 +287,9 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		pendingWork = true
 	}
 
-	// 9, 9b. The replication identities: the legacy cn=replication,<suffix>
-	//    entry, and the node-local identity step 10's stanzas bind as (ADR-027).
-	//    See reconcileReplicationIdentities.
-	authIdentity, identityPending := r.reconcileReplicationIdentities(ctx, sc, sd, configPW, rootPW)
+	// 9b. The node-local replication identity step 10's stanzas bind as
+	//    (ADR-027). See reconcileReplicationIdentities.
+	authIdentity, identityPending := r.reconcileReplicationIdentities(ctx, sc, sd, configPW)
 	if identityPending {
 		pendingWork = true
 	}
@@ -549,56 +548,29 @@ func (r *SlapdDatabaseReconciler) reconcileSeed(
 	return true
 }
 
-// reconcileReplicationIdentities runs steps 9 and 9b: the legacy
-// cn=replication,<suffix> entry in the data tree, and the node-local
-// replication identity on every pod. pending reports that either has to be
-// retried; the returned state gates step 10.
+// reconcileReplicationIdentities projects the node-local replication identity
+// onto every pod (ADR-027) and reports whether every pod carries it. pending
+// reports that it has to be retried; the returned state gates step 10.
+//
+// There used to be a step 9 here, creating cn=replication,<suffix> in the data
+// tree. ADR-027 migration step 4 removed it: it was the operator's last write
+// into replicated customer data, and the entry it made is create-only, so a
+// rotated Secret never reached it.
 func (r *SlapdDatabaseReconciler) reconcileReplicationIdentities(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
 	sd *ldapv1alpha1.SlapdDatabase,
-	configPW, rootPW string,
+	configPW string,
 ) (authIdentity authIdentityState, pending bool) {
-	log := logf.FromContext(ctx)
-
-	// 9. Create replication bind user if replication is enabled.
-	//    The user cn=replication,<suffix> must exist in the data tree before
-	//    syncrepl stanzas can authenticate. Created idempotently on pod-0.
-	//
-	//    Skipped in consumer-only mode (ADR-010): the cn=replication user is
-	//    the bind identity for external consumers authenticating *to* this
-	//    cluster, but consumer-only clusters don't advertise as a provider —
-	//    nobody binds, so the user isn't needed. Additionally the data DB
-	//    has olcReadOnly=TRUE in consumer-only, so the add would be rejected
-	//    with unwillingToPerform anyway. On in-place promotion to peer mode,
-	//    the next reconcile flips olcReadOnly (step 7) before this step
-	//    fires, and the bind user gets created cleanly.
-	//    Deferred for a not-yet-restored bootstrapFrom database (ADR-014): its
-	//    suffix base entry doesn't exist until the restore loads it, so adding
-	//    cn=replication,<suffix> fails with "No Such Object" and wedges the DB in
-	//    Degraded — which blocks the restore that is gated on the DB reaching
-	//    Running (a deadlock). The backup itself contains cn=replication, so the
-	//    post-restore add (restoreApplied=true) is idempotent.
-	restorePending := sd.Spec.BootstrapFrom != nil && !sd.Status.RestoreApplied
-	if sc.Spec.Replication.Enabled && sd.ReplicationEnabled() && !sc.IsConsumerOnly() && !restorePending {
-		if err := r.ensureReplicationUser(ctx, sc, sd, rootPW); err != nil {
-			log.Info("replication user not yet created (will retry)", "err", err)
-			pending = true
-		}
-	}
-
 	// 9b. Project this database's replication identity into the node-local auth
 	//     database on every pod (ADR-027), and learn whether every pod now has
-	//     it. Since the cutover (ADR-027 migration step 3) the syncrepl stanzas
-	//     in step 10 bind as this identity, so this step is no longer additive
-	//     decoration — it is step 10's precondition.
+	//     it. The syncrepl stanzas in step 10 bind as this identity, so this
+	//     step is step 10's precondition.
 	//
-	//     Gated exactly like step 9, and for the same reasons: an identity only
-	//     has a purpose where this cluster acts as a provider. restorePending is
-	//     deliberately NOT part of the gate — that guard exists because
-	//     cn=replication,<suffix> needs the data tree's suffix entry, which a
-	//     not-yet-restored database lacks; this entry's parent is operator-created
-	//     infrastructure that is always there.
+	//     Gated on this cluster acting as a provider: an identity has no purpose
+	//     elsewhere. A not-yet-restored bootstrapFrom database is NOT excluded —
+	//     the entry's parent is operator-created infrastructure in the auth
+	//     database, which is always there, not the data tree's suffix entry.
 	//
 	//     A cluster that does not reach this branch (replication disabled, or
 	//     consumer-only) writes no in-cluster stanza that binds as the identity,
@@ -826,10 +798,10 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 	// so slapd's built-in default ("to * by * read", rootdn bypasses) takes
 	// effect — see SlapdDatabase.spec.acls godoc and docs/ONBOARDING.md §ACLs.
 	//
-	// TODO: latent issue. applyACLs also prepends the cn=replication,<suffix>
-	// read-all rule when replication is enabled (see line 462). Skipping it
+	// TODO: latent issue. applyACLs also prepends the replication identity's
+	// read-all rule (replicationACL) when replication is enabled. Skipping it
 	// here means that rule is not written when acls is empty. Currently
-	// harmless because slapd's default already permits cn=replication to read
+	// harmless because slapd's default already permits that identity to read
 	// everything (along with everyone else), so replication works. If a future
 	// change tightens the empty-acls default — or if someone adds a webhook
 	// that injects a baseline rule — the replication ACL must move out of
@@ -1229,7 +1201,7 @@ func (r *SlapdDatabaseReconciler) applyACLs(
 	// not-yet-upgraded consumer keeps replicating (replidentity.go).
 	acls := sd.Spec.ACLs
 	if sc.NeedsAccesslog() {
-		acls = append([]string{replicationACL(sd.Name, sd.Spec.Suffix)}, acls...)
+		acls = append([]string{replicationACL(sd.Name)}, acls...)
 	}
 
 	// Read current olcAccess.
@@ -2083,8 +2055,9 @@ func (r *SlapdDatabaseReconciler) ensureServerIDs(
 //
 //	olcDatabase=mdb cn=accesslog-<db>  — the log DB itself, backed by
 //	                                     /accesslog/<db>, indexed for replog ops
-//	olcAccess on that DB               — read for cn=replication,<data suffix>,
-//	                                     nothing for anyone else (ADR-020 R1)
+//	olcAccess on that DB               — read for the database's replication
+//	                                     identity (ADR-027), nothing for anyone
+//	                                     else (ADR-020 R1)
 //	olcOverlay=syncprov on that DB     — exposes the change journal to
 //	                                     consumers via syncrepl
 //
@@ -2147,14 +2120,14 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogDB(
 		// above on a running pod (ADR-019 R3, ADR-013 amendment).
 		addReq.Attribute("olcDbDirectory", []string{ldapv1alpha1.AccesslogDir(sd.Name)})
 		addReq.Attribute("olcDbIndex", planAccesslogIndices(nil))
-		addReq.Attribute("olcAccess", []string{accesslogACL(sd.Name, sd.Spec.Suffix)})
+		addReq.Attribute("olcAccess", []string{accesslogACL(sd.Name)})
 		// A journal with no map size gets back-mdb's ~10 MB, and a full journal
 		// is worse than a full data DB: it fails on write RATE, not data
 		// volume, and delta-syncrepl stops advancing (ADR-024 R1).
 		addReq.Attribute("olcDbMaxSize", []string{strconv.FormatInt(defaultAccesslogMaxSizeBytes, 10)})
 		// And the replication identity must be able to read all of it — the
 		// ACL says who, this says how much (ADR-020 amendment).
-		addReq.Attribute("olcLimits", replicationLimits(sd.Name, sd.Spec.Suffix))
+		addReq.Attribute("olcLimits", replicationLimits(sd.Name))
 		// The journal inherits the cluster's durability posture — it is written
 		// on the same hot path as the data it journals, so an fsync per record
 		// on one and not the other buys nothing — on its own, longer checkpoint
@@ -2182,7 +2155,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogDB(
 
 	// Converge the ACL on every reconcile (ADR-020 R5). Covers a log created
 	// by an operator predating ADR-020, and any hand-edit.
-	if err := r.ensureAccesslogACL(ctx, conn, host, dbDN, sd.Name, sd.Spec.Suffix); err != nil {
+	if err := r.ensureAccesslogACL(ctx, conn, host, dbDN, sd.Name); err != nil {
 		return err
 	}
 
@@ -2204,7 +2177,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogDB(
 		return err
 	}
 	if err := r.ensureLimits(ctx, conn, host, dbDN,
-		replicationLimits(sd.Name, sd.Spec.Suffix)); err != nil {
+		replicationLimits(sd.Name)); err != nil {
 		return fmt.Errorf("ensure accesslog limits at %s: %w", host, err)
 	}
 
@@ -2397,11 +2370,11 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogIndices(
 func (r *SlapdDatabaseReconciler) ensureAccesslogACL(
 	ctx context.Context,
 	conn *ldap.Conn,
-	host, dbDN, dbName, dataSuffix string,
+	host, dbDN, dbName string,
 ) error {
 	log := logf.FromContext(ctx)
 
-	desired := []string{accesslogACL(dbName, dataSuffix)}
+	desired := []string{accesslogACL(dbName)}
 
 	sr, err := conn.Search(ldap.NewSearchRequest(
 		dbDN, ldap.ScopeBaseObject, ldap.NeverDerefAliases,
@@ -2544,92 +2517,6 @@ func (r *SlapdDatabaseReconciler) removeDataDBOverlay(
 		return nil
 	}
 	return nil
-}
-
-// ensureReplicationUser creates the cn=replication,<suffix> bind user in the data
-// tree on any reachable RW pod. This user is referenced by syncrepl stanzas.
-// Idempotent: skips if the entry already exists.
-func (r *SlapdDatabaseReconciler) ensureReplicationUser(
-	ctx context.Context,
-	sc *ldapv1alpha1.SlapdCluster,
-	sd *ldapv1alpha1.SlapdDatabase,
-	rootPW string,
-) error {
-	log := logf.FromContext(ctx)
-
-	replPassword, err := r.getDatabaseReplPassword(ctx, sd)
-	if err != nil {
-		return err
-	}
-	if replPassword == "" {
-		return nil // No replication password configured.
-	}
-
-	rootDN := sd.Spec.RootDN
-	if rootDN == "" {
-		rootDN = "cn=admin," + sd.Spec.Suffix
-	}
-	replDN := "cn=replication," + sd.Spec.Suffix
-
-	replicas := declaredReplicas(sc)
-	headlessSvc := sc.Name + "-headless"
-
-	// Try each RW pod.
-	for i := range replicas {
-		host := fmt.Sprintf("%s-%d.%s.%s.svc.%s",
-			sc.Name, i, headlessSvc, sc.Namespace, r.ClusterDomain)
-		addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
-
-		conn, err := ldap.DialURL("ldap://"+addr,
-			ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-		)
-		if err != nil {
-			continue
-		}
-		conn.SetTimeout(ldapRequestTimeout)
-
-		if err := conn.Bind(rootDN, rootPW); err != nil {
-			closeConn(ctx, conn)
-			continue
-		}
-
-		exists, err := ldapEntryExists(conn, replDN)
-		if err != nil {
-			closeConn(ctx, conn)
-			continue
-		}
-		if exists {
-			closeConn(ctx, conn)
-			log.V(1).Info("replication user already exists", "dn", replDN)
-			return nil
-		}
-
-		// Create the replication bind user.
-		replHash, err := generateSSHAHash(replPassword)
-		if err != nil {
-			closeConn(ctx, conn)
-			return fmt.Errorf("hash replication password: %w", err)
-		}
-
-		addReq := ldap.NewAddRequest(replDN, nil)
-		addReq.Attribute("objectClass", []string{ocSimpleSecurityObject, ocOrganizationalRole})
-		addReq.Attribute("cn", []string{"replication"})
-		addReq.Attribute("description", []string{"Syncrepl bind account"})
-		addReq.Attribute("userPassword", []string{replHash})
-		if err := conn.Add(addReq); err != nil {
-			closeConn(ctx, conn)
-			if ldap.IsErrorWithCode(err, ldap.LDAPResultEntryAlreadyExists) {
-				return nil
-			}
-			return fmt.Errorf("add replication user %s: %w", replDN, err)
-		}
-
-		closeConn(ctx, conn)
-		log.Info("created replication user", "dn", replDN)
-		return nil
-	}
-
-	return fmt.Errorf("no reachable RW pod for replication user creation")
 }
 
 // seedNeeded decides whether this reconcile should attempt to apply seed data.
@@ -3051,7 +2938,7 @@ func (r *SlapdDatabaseReconciler) reconcileReplication(
 			return true, nil, nil
 		}
 
-		password, err := r.externalPeerPassword(ctx, sc.Namespace, ep.BindPasswordSecretName)
+		password, err := externalPeerPassword(ctx, r.Client, sc.Namespace, ep.BindPasswordSecretName)
 		if err != nil {
 			// NOT a skip. The credential is unknown, and a stanza set
 			// built without this peer is a deletion of its links on every
@@ -3270,12 +3157,17 @@ func (r *SlapdDatabaseReconciler) reconcileReplication(
 // externalPeerPassword reads an external peer's bind password from the Secret
 // it names: the "password" key, else replication-password. No Secret named is
 // no password; a named Secret that cannot be read is an error.
-func (r *SlapdDatabaseReconciler) externalPeerPassword(ctx context.Context, ns, secretName string) (string, error) {
+//
+// A package function over a client.Reader because two reconcilers need the same
+// answer: the SlapdDatabase controller for the stanza, the SlapdCluster
+// controller for reading that peer's contextCSN as the same identity
+// (peerCSNIdentity).
+func externalPeerPassword(ctx context.Context, c client.Reader, ns, secretName string) (string, error) {
 	if secretName == "" {
 		return "", nil
 	}
 	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Name: secretName, Namespace: ns}, secret); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: secretName, Namespace: ns}, secret); err != nil {
 		return "", err
 	}
 	password := string(secret.Data["password"])
@@ -3346,9 +3238,9 @@ func externalPeerCACertPath(ep *ldapv1alpha1.ExternalPeer) string {
 // value cannot be right for more than one of them (ADR-019 R9's axis argument,
 // extended to the bind identity by the 2026-09-13 amendment). When the
 // peer-level fields are unset, the identity therefore derives per database —
-// cn=replication,<suffix> with the database's own replication password, the
-// same identity the in-cluster stanzas bind as and the one ADR-020 R2 requires
-// external consumers to present. Derived at the point of use, never written
+// the node-local cn=repl-<db>,cn=slaptain-auth with the database's own
+// replication password, the same identity the in-cluster stanzas bind as and
+// the only one the provider's ACLs grant (ADR-027). Derived at the point of use, never written
 // back (ADR-019 R10 pattern).
 //
 // Set fields win verbatim — the ADR-011 escape for foreign sources with their

@@ -300,7 +300,7 @@ func resolveBind(
 		if err != nil {
 			return "", "", fmt.Errorf("read replication password: %w", err)
 		}
-		return "cn=replication," + suffix, pw, nil
+		return ldapv1alpha1.AuthIdentityDN(db.Name), pw, nil
 	}
 
 	// Literal DN. Append the suffix if it looks like a short form

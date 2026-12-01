@@ -73,7 +73,6 @@ Reading right-to-left: the root of the tree is `dc=example,dc=org` (the organisa
 ```
 dc=chuck-chuck-chuck,dc=net          ← root / suffix entry
 ├── cn=admin                         ← data admin account
-├── cn=replication                   ← syncrepl bind account (replication only)
 ├── ou=People                        ← user accounts
 │   └── uid=alice,...
 ├── ou=Mail                          ← mail-specific entries
@@ -223,14 +222,15 @@ spec:
     - 'to * by * read'
 ```
 
-Replication peers (`cn=replication,<suffix>`) need read access to all attributes including
-`userPassword`. When you set any non-empty `acls` and replication is enabled, the operator
-automatically prepends a read-all rule for `cn=replication,<suffix>` — you do not need to add
-it yourself. With `acls` empty, the default `to * by * read` already covers the replication
+Replication peers bind as `cn=repl-<db>,cn=slaptain-auth` — an entry in a small per-pod
+authentication database that is never replicated, not in your tree (ADR-027) — and need read
+access to all attributes including `userPassword`. When you set any non-empty `acls` and
+replication is enabled, the operator automatically prepends a read-all rule for that identity —
+you do not need to add it yourself. With `acls` empty, the default `to * by * read` already covers the replication
 bind, but it also covers every other bind, which is the trade-off described above.
 
 The accesslog database (managed by the operator when delta-sync replication is enabled) is
-locked down separately so only `cn=replication` can read it.
+locked down separately so only that replication identity can read it.
 
 ---
 
@@ -361,7 +361,7 @@ something fails to authenticate.
 |---|---|---|---|
 | Config admin | `cn=config` rootpw | Operator: ACL, schema, replication, topology ops on `cn=config` | `<cluster>-config-password` / `root-password` |
 | Data admin   | per-DB `olcRootPW` + `cn=admin,<suffix>` | Operator: bootstrap, ACL/seed/replication ops on the data DB | `<dbname>-credentials` / `root-password` |
-| Replication bind | `cn=replication,<suffix>` `userPassword` | Inter-pod and cross-site syncrepl | `<dbname>-credentials` / `replication-password` |
+| Replication bind | `cn=repl-<dbname>,cn=slaptain-auth` `userPassword`, per pod, converged from the Secret | Inter-pod and cross-site syncrepl | `<dbname>-credentials` / `replication-password` |
 
 The operator creates each of these Secrets create-only — the value is generated if the Secret
 does not exist, and never updated thereafter. You can also pre-create a Secret with the schema
@@ -656,7 +656,7 @@ There is also an automated script that collects all of the above into a timestam
 | Symptom | Likely cause |
 |---|---|
 | `BIND err=49` in slapd logs (for `cn=admin` from operator) | Operator Secret has different password than what was used when slapd.conf was generated — the Secrets and config are out of sync. Force rebootstrap. |
-| `BIND err=49` in slapd logs (for `cn=replication` from peer) | Replication password in Secret differs from what was baked into cn=config. Force rebootstrap. |
+| `BIND err=49` in slapd logs (for `cn=repl-<db>,cn=slaptain-auth` from a peer) | The peer presents a different `replication-password` than this pod's Secret holds. In-cluster that is a rotation still converging (up to 5 minutes); cross-site it is a Secret that differs between sites — the password must be identical everywhere (`scripts/mesh-share-credentials.sh`). |
 | `BIND err=32` in slapd logs | The DN does not exist — bootstrap did not complete. Check operator logs. |
 | No inbound replication connections ever | syncrepl stanzas not in cn=config — check init container logs for slaptest errors. |
 | `consumer has state info but provider doesn't!` | Initial data was loaded via slapadd while accesslog was active. Force rebootstrap on all nodes. |

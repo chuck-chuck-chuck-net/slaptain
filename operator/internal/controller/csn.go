@@ -52,14 +52,12 @@ func queryContextCSNFromURI(ctx context.Context, uri, suffix string, bindDNs []s
 
 // doCSNQuery is the shared implementation for contextCSN queries.
 //
-// bindDNs are candidate identities tried in order (csnBindDNs): the node-local
-// replication identity first, the legacy cn=replication,<suffix> as a fallback.
-// The fallback is not belt-and-braces — the same query runs against CROSS-SITE
-// peers, and a peer still running a pre-ADR-027 operator has no node-local
-// entry to bind as, so without it every such peer reads Unreachable for the
-// whole migration window. A rejected bind is the only thing that advances to
-// the next candidate; a dial or search failure is returned as-is, because
-// retrying a different DN against a server that never answered proves nothing.
+// bindDNs are candidate identities tried in order — csnBindDNs for this
+// cluster's own pods, peerCSNIdentity for an external peer; one identity each
+// since ADR-027 step 4 retired the legacy fallback. A rejected bind is the only
+// thing that advances to the next candidate; a dial or search failure is
+// returned as-is, because retrying a different DN against a server that never
+// answered proves nothing.
 func doCSNQuery(ctx context.Context, uri string, useTLS bool, suffix string, bindDNs []string, bindPW string) ([]string, error) {
 	dialOpts := []ldap.DialOpt{
 		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
@@ -78,15 +76,9 @@ func doCSNQuery(ctx context.Context, uri string, useTLS bool, suffix string, bin
 	conn.SetTimeout(ldapRequestTimeout)
 
 	if bindPW != "" {
-		// Report EVERY candidate that was tried, not just the last one to fail.
-		//
-		// A message naming only the final candidate points a reader at the wrong
-		// credential during exactly the window when someone is most likely to be
-		// reading it: the migration window, where "bind cn=replication,… err=49"
-		// looks like a legacy-credential problem when the real cause is that the
-		// remote pod's node-local identity has not been written yet. That cost
-		// real debugging time during the mesh validation, and it is the same
-		// misleading-evidence class the csn-convergence verdicts were fixed for.
+		// Report EVERY candidate that was tried, not just the last one to fail:
+		// a message naming only the final candidate points a reader at the
+		// wrong credential.
 		var bindErrs []error
 		bound := false
 		for _, dn := range bindDNs {
@@ -101,8 +93,7 @@ func doCSNQuery(ctx context.Context, uri string, useTLS bool, suffix string, bin
 			bindErrs = append(bindErrs, fmt.Errorf("as %s: %w", dn, err))
 		}
 		if !bound && len(bindErrs) > 0 {
-			return nil, fmt.Errorf("bind on %s failed for all %d candidate identities "+
-				"(node-local first, legacy second — ADR-027): %w",
+			return nil, fmt.Errorf("bind on %s failed for all %d candidate identities: %w",
 				uri, len(bindErrs), errors.Join(bindErrs...))
 		}
 	}

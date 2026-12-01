@@ -81,3 +81,27 @@ func TestResolveBindWithoutDatabase(t *testing.T) {
 		}
 	})
 }
+
+// --as replication binds as the identity replication actually uses: the
+// database's node-local entry in the per-pod auth database (ADR-027), with the
+// password from its credentials Secret. The replicated-tree cn=replication,
+// <suffix> was retired at ADR-027 step 4 — ungranted, it would bind and then
+// read nothing, which reads exactly like an empty directory.
+func TestResolveBindReplicationIsNodeLocal(t *testing.T) {
+	db := &ldapv1alpha1.SlapdDatabase{Name: "example-db", Namespace: testNamespace}
+	db.Spec.Suffix = "dc=example,dc=org"
+	coreClient := fake.NewSimpleClientset(&corev1.Secret{
+		Name: dbCredentialsSecret(db), Namespace: testNamespace,
+		Data: map[string][]byte{"replication-password": []byte("r3pl")},
+	})
+	sc := &ldapv1alpha1.SlapdCluster{Name: testClusterName, Namespace: testNamespace}
+
+	dn, pw, err := resolveBind(context.Background(), coreClient, testNamespace, sc, db,
+		&ldapTargetFlags{as: identReplication})
+	if err != nil {
+		t.Fatalf("resolveBind: %v", err)
+	}
+	if want := ldapv1alpha1.AuthIdentityDN("example-db"); dn != want || pw != "r3pl" {
+		t.Fatalf("got (%q, %q), want (%q, r3pl)", dn, pw, want)
+	}
+}

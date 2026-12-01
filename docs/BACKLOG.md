@@ -419,16 +419,17 @@ target, which needs none of this and works on either version) are in
 
 ## The operator writes and checks `{SSHA}` verifiers — move them to a KDF
 
-Three places hash or verify a password as `{SSHA}` (salted SHA-1), and CodeQL
+Two places hash or verify a password as `{SSHA}` (salted SHA-1), and CodeQL
 reports each as `go/weak-sensitive-data-hashing` (high):
 
 - `generateSSHAHash` (`internal/controller/slapddatabase_controller.go`) — every
-  verifier the operator writes: the data database's `olcRootPW`, the legacy
-  `cn=replication,<suffix>` entry and the node-local identity (ADR-027);
+  verifier the operator writes: the data database's `olcRootPW` and the
+  node-local identity (ADR-027);
 - `sshaMatches` (`internal/controller/authdb.go`) — checks the node-local
-  identity's stored verifier against the Secret to decide whether to rewrite it;
-- `internal/backup/s3.go` — the restore preflight checks the replication password
-  against the `replication-pw-hash` a backup stored in its object metadata.
+  identity's stored verifier against the Secret to decide whether to rewrite it.
+
+(A third, the restore preflight's check against a `replication-pw-hash` stamped
+on the backup object, was removed with ADR-027 step 4.)
 
 `{SSHA}` is not wrong today: it is a scheme slapd verifies natively and the
 documented default of `spec.ldap.passwordHash` (ADR-024), and the secrets the
@@ -2356,7 +2357,15 @@ on the CR — arguably the worse half of this entry).
 
 ---
 
-## Rotating `replication-password` does not revoke the leaked credential
+## ~~Rotating `replication-password` does not revoke the leaked credential~~ — DONE (2026-12-01, ADR-027 step 4)
+
+**Closed by step 4**, not by the interim runbook: the legacy identity is no
+longer granted `olcAccess` or `olcLimits` on the data database or its journal,
+so a stale `cn=replication,<suffix>` reads nothing from the journal and gets
+nothing beyond what the user's own `spec.acls` give any authenticated identity.
+A rotation of the Secret now revokes the only identity the operator grants.
+Deleting the leftover entry is the optional manual step in `docs/UPGRADING.md`.
+The original entry follows.
 
 **What:** `ensureReplicationUser` is create-only — it searches for
 `cn=replication,<suffix>`, finds it, and returns without comparing anything
@@ -2707,8 +2716,9 @@ window caveats are recorded in CLAUDE.md and ADR-027: the migration window is
 one-directional (a NEW consumer against an OLD provider fails — pin
 `externalPeers[].bindDN` meanwhile), and rotating the Secret mid-window strands
 the create-only legacy entry.
-That second caveat has a security half that is its own open item — see
-"Rotating `replication-password` does not revoke the leaked credential".
+That second caveat has a security half that was its own item — see
+"Rotating `replication-password` does not revoke the leaked credential", closed
+by step 4 on 2026-12-01.
 
 ---
 

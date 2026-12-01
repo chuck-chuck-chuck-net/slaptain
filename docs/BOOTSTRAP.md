@@ -73,7 +73,10 @@ initial entries required for the directory and for replication to function:
 |---|---|---|
 | `<domain>` | `top`, `dcObject`, `organization` | Root / suffix entry — every directory tree must have this |
 | `cn=admin,<domain>` | `simpleSecurityObject`, `organizationalRole` | Data admin account for day-to-day operations |
-| `cn=replication,<domain>` | `simpleSecurityObject`, `organizationalRole` | Bind credential for inter-node replication (replicated clusters only) |
+
+The replication bind credential is **not** in this tree. It is
+`cn=repl-<db>,cn=slaptain-auth`, written per pod into a never-replicated authentication
+database (ADR-027); see [What the replication identity is](#what-the-replication-identity-is--and-is-not).
 
 Going through a live slapd connection — rather than `slapadd` — is essential when replication
 is enabled. See [Why Not slapadd with Replication](#why-not-slapadd-with-replication).
@@ -175,7 +178,7 @@ container, not in the operator.
 
 **`<name>-passwords`** — owned by operator SA; read by slapd-init and the operator
 - `admin-password` — plaintext password for `cn=admin,<domain>` (data DB admin)
-- `replication-password` — plaintext password for `cn=replication,<domain>` (syncrepl bind)
+- `replication-password` — plaintext password for `cn=repl-<db>,cn=slaptain-auth` (syncrepl bind)
 
 **`<name>-config-password`** — owned by operator SA only (Phase 3 topology management)
 - `root-password` — plaintext password for `cn=admin,cn=config` (config DB admin)
@@ -250,7 +253,7 @@ The operator passes these environment variables to the init container:
 | `LDAP_CLUSTER_NAME` | `slapd` | StatefulSet name (= pod name prefix) |
 | `LDAP_CLUSTER_HEADLESS_SVC` | `slapd-headless` | Headless Service name for stable DNS |
 | `LDAP_NAMESPACE` | `slaptain-testing` | Kubernetes namespace |
-| `LDAP_REPLICATION_PASSWORD` | `(random)` | Plaintext bind password for `cn=replication` |
+| `LDAP_REPLICATION_PASSWORD` | `(random)` | Plaintext bind password for the replication identity |
 
 The init container loops over ordinals 0 to `LDAP_REPLICAS-1`, skips its own ordinal, and
 writes one `syncrepl` stanza per peer into `slapd.conf`:
@@ -261,7 +264,7 @@ syncrepl rid=002
   type=refreshAndPersist
   searchbase="dc=chuck-chuck-chuck,dc=net"
   bindmethod=simple
-  binddn="cn=replication,dc=chuck-chuck-chuck,dc=net"
+  binddn="cn=repl-<db>,cn=slaptain-auth"
   credentials=<LDAP_REPLICATION_PASSWORD>
   logbase="cn=accesslog"
   logfilter="(&(objectClass=auditWriteObject)(reqResult=0))"
@@ -279,31 +282,28 @@ After slaptest converts `slapd.conf` to `cn=config` format, these syncrepl stanz
 `olcSyncRepl` entries under `olcDatabase={1}mdb,cn=config`. Once slapd starts, it reads them
 and immediately begins attempting outbound connections to its peers.
 
-### What `cn=replication,<domain>` is — and is not
+### What the replication identity is — and is not
 
-The `cn=replication,<domain>` entry is a **bind credential** — an LDAP user account whose
-password is used by the syncrepl consumer to authenticate to its provider. It does **not**
-control peer discovery in any way. Peer discovery is entirely in the `syncrepl` stanzas.
+`cn=repl-<db>,cn=slaptain-auth` is a **bind credential** — an LDAP account whose password
+the syncrepl consumer presents to its provider. It does **not** control peer discovery in any
+way. Peer discovery is entirely in the `syncrepl` stanzas.
 
-The entry needs to exist in the directory (so the provider can authenticate the bind request)
-and needs to have read access to both the data tree and the accesslog. Those permissions come
-from two ACL rules written into `slapd.conf` by the init container:
+It lives in a per-pod authentication database that is never replicated, and the
+SlapdDatabase controller writes it on every pod and converges its password from the
+`replication-password` Secret key, so rotating the Secret rotates it (ADR-027). The operator
+grants it read on the data database and on that database's accesslog, plus unlimited
+`olcLimits` on both:
 
 ```
-# On the accesslog database:
-access to *
-  by dn.exact="cn=replication,<domain>" read
-  by * none
+# On the accesslog database (ADR-020):
+olcAccess: to * by dn.exact="cn=repl-<db>,cn=slaptain-auth" read by * none
 
-# On the data database:
-access to *
-  by dn.exact="cn=replication,<domain>" read
-  by users read
-  by anonymous auth
+# On the data database, prepended to the user's spec.acls:
+olcAccess: to * by dn.exact="cn=repl-<db>,cn=slaptain-auth" read by * break
 ```
 
-The operator adds the `cn=replication` LDAP entry during Phase 2 bootstrap (live LDAP ADD),
-so the accesslog captures it and it propagates to all replicas automatically.
+A cluster created before ADR-027 step 4 may still hold `cn=replication,<domain>` in its data
+tree. Nothing grants it anything any more; see `docs/UPGRADING.md`.
 
 ### N² connection scaling
 
@@ -356,7 +356,6 @@ conn=1000 op=1 SEARCH RESULT tag=101 err=32 nentries=0              ← err=32 =
 conn=1000 op=2 ADD dn="dc=chuck-chuck-chuck,dc=net"
 conn=1000 op=2 RESULT tag=105 err=0                                 ← root entry added OK
 conn=1000 op=3 ADD dn="cn=admin,..."    RESULT err=0
-conn=1000 op=4 ADD dn="cn=replication,..." RESULT err=0
 conn=1000 fd=17 closed (connection lost)                            ← operator disconnects cleanly
 ```
 
@@ -368,7 +367,7 @@ success sequence:
 conn=1001 ACCEPT from IP=<slapd-1-pod-ip>:... (IP=0.0.0.0:1025)   ← LDAPS, port 1025
 conn=1001 TLS established tls_ssf=256 ssf=256 tls_proto=TLSv1.3   ← encrypted channel OK
 
-conn=1001 op=0 BIND dn="cn=replication,..."  mech=SIMPLE
+conn=1001 op=0 BIND dn="cn=repl-<db>,cn=slaptain-auth"  mech=SIMPLE
 conn=1001 op=0 RESULT tag=97 err=0                                  ← *** AUTH OK ***
 
 conn=1001 op=1 SRCH base="dc=..." scope=2 filter="(objectClass=*)"
@@ -413,8 +412,8 @@ slapd-1's outbound syncrepl, and slapd-0 and slapd-1 go straight to accesslog mo
 | What you see | What it means |
 |---|---|
 | `ldap_sasl_bind_s failed (-1)` | Peer not reachable yet — normal during startup |
-| `BIND RESULT tag=97 err=0` on `cn=replication` | Replication auth OK |
-| `BIND RESULT tag=97 err=49` on `cn=replication` | Wrong password — check `<name>-passwords` secret |
+| `BIND RESULT tag=97 err=0` on `cn=repl-<db>,cn=slaptain-auth` | Replication auth OK |
+| `BIND RESULT tag=97 err=49` on `cn=repl-<db>,cn=slaptain-auth` | Wrong password — check `<db>-credentials` / `replication-password`, identical at every site |
 | `SEARCH RESULT err=0 nentries=3` on data tree | Full initial sync succeeded |
 | `SEARCH RESULT err=0 nentries=0` on data tree | Sync succeeded but no data yet — timing |
 | `SRCH base="cn=accesslog"` | Node is in delta-syncrepl mode — healthy steady state |
@@ -436,11 +435,9 @@ kubectl exec -n <namespace> <pod> -c slapd -- \
   -Y EXTERNAL -b cn=config -s sub \
   "(objectClass=olcSyncRepl)" olcSyncRepl 2>/dev/null
 
-# 3. Does the cn=replication bind DN exist in the data tree?
-kubectl exec -n <namespace> <pod> -c slapd -- \
-  ldapsearch -H ldap://localhost:1024 \
-  -D "cn=admin,<domain>" -w "$ADMIN_PW" \
-  -b "<domain>" "(cn=replication)" dn
+# 3. Does the replication identity bind on this pod?
+slctl ldapsearch -n <namespace> --pod <ordinal> --as replication \
+  -b "<domain>" -s base dn
 
 # 4. How many entries does each pod have? (should all be equal after sync)
 for pod in slapd-0 slapd-1 slapd-2; do
@@ -502,7 +499,7 @@ is the only supported wipe path (and why an earlier `forceRebootstrap` flag was 
 | Operator: wait for pod-0 Ready | — | Yes |
 | Operator: LDAP connect to pod-0 | — | Yes (pod IP, port 1024) |
 | Operator: add root + admin entries | — | Yes |
-| Operator: add `cn=replication` entry | — | Yes |
+| Operator: converge `cn=repl-<db>,cn=slaptain-auth` on every pod | — | Yes |
 | Other pods: sync from pod-0 | — | Automatic via delta-syncrepl on startup |
 
 ---

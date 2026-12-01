@@ -167,7 +167,7 @@ func (r *SlapdClusterReconciler) ensureAuthDBACLs(
 // every identity entry hangs under.
 //
 // organizationalRole is the same structural class the identities use and the
-// same one cn=replication,<suffix> has always used; it is in core.schema, which
+// same one the retired cn=replication,<suffix> used; it is in core.schema, which
 // bootstrap.sh includes on every pod, and it takes cn as its naming attribute.
 //
 // The entry carries no attribute the operator would ever want to change, so

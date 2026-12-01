@@ -362,8 +362,9 @@ run them separately.
 
 **Why credentials and certificates are separate scripts**, when both merely
 create Secrets: the rules are opposite. A replication password must be
-*identical* at every site, because the legacy `cn=replication,<suffix>` identity
-lives inside the replicated tree and only one password can match. A certificate
+*identical* at every site: a consumer presents its own site's password, and the remote
+pod checks it against its node-local `cn=repl-<db>,cn=slaptain-auth`, converged from
+the remote site's Secret (ADR-027). A certificate
 must *differ* per site, because it carries that site's names. `mesh-share-credentials.sh`
 therefore adopts whatever the mesh already uses rather than generating per site —
 get that wrong and replication fails with `err=49`, an authentication error that

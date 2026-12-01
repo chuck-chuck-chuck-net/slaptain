@@ -37,9 +37,3 @@ spec:
     #     region: eu-central-1
     #     credentialsSecretName: my-s3-creds
 
-  # Preflight verifies the cluster's replication-password against the {SSHA}
-  # hash stamped on the backup object, and default-denies on a mismatch — a
-  # restored database keeps the BACKUP's cn=replication password, so a mismatch
-  # means syncrepl silently fails to authenticate afterwards. Set this only for
-  # a deliberate mismatch you will repair by hand.
-  # skipReplicationPasswordCheck: false

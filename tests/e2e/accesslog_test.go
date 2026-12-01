@@ -40,8 +40,9 @@ import (
 //	               stays green against the buggy code, which is exactly why the
 //	               defect was invisible for so long. Do not read a green
 //	               convergence run as evidence that the bug is not real.
-//	ADR-020       — anonymous read of a log is denied, cn=replication,<suffix>
-//	               read succeeds, and the rootDSE still advertises both logs.
+//	ADR-020       — anonymous read of a log is denied, the node-local
+//	               replication identity's read succeeds, and the rootDSE
+//	               still advertises both logs.
 
 // lostSyncRE matches slapd's delta-syncrepl kill-switch line
 // (syncrepl.c: "do_syncrep2: %s delta-sync lost sync on (%s), switching to
@@ -313,10 +314,11 @@ var _ = Describe("per-database accesslog", Label("accesslog"), Ordered, Continue
 			}
 			anon.Close()
 
-			By("allowing cn=replication," + dataSuffix + " to read " + logSuffix)
+			identity := ldapv1alpha1.AuthIdentityDN(dbName)
+			By("allowing " + identity + " to read " + logSuffix)
 			repl, err := ldap.Dial("tcp", addr)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(repl.Bind("cn=replication,"+dataSuffix, dbReplPWs[dbName])).To(Succeed())
+			Expect(repl.Bind(identity, dbReplPWs[dbName])).To(Succeed())
 			Eventually(ctx, func() int {
 				r, err := repl.Search(ldap.NewSearchRequest(
 					logSuffix, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
@@ -327,7 +329,7 @@ var _ = Describe("per-database accesslog", Label("accesslog"), Ordered, Continue
 				}
 				return len(r.Entries)
 			}).WithTimeout(60 * time.Second).WithPolling(3 * time.Second).Should(BeNumerically(">", 0),
-				"cn=replication,%s must be able to read %s (ADR-020 R1/R2)", dataSuffix, logSuffix)
+				"%s must be able to read %s (ADR-020 R1/R2)", identity, logSuffix)
 			repl.Close()
 		}
 
@@ -397,16 +399,14 @@ func assertPerDatabaseAccesslogLayout(
 		Expect(logDBHasSyncprov(conn, logDB.dn)).To(BeTrue(),
 			"pod %s: accesslog DB %q has no syncprov overlay — consumers cannot pull it",
 			pod, wantLog)
-		// Both replication identities since ADR-027's cutover: the node-local
-		// one every stanza now binds as, and the legacy one kept granted so a
-		// not-yet-upgraded consumer keeps replicating through the migration
-		// window. Still exactly ONE rule, still ending `by * none`.
+		// The node-local identity every stanza binds as, and nobody else: the
+		// legacy cn=replication,<suffix> grant was retired at ADR-027 step 4.
+		// Exactly ONE rule, ending `by * none`.
 		Expect(logDBAccess(conn, logDB.dn)).To(ConsistOf(
 			MatchRegexp(`^(\{\d+\})?to \* by dn\.exact="`+
-				regexp.QuoteMeta(ldapv1alpha1.AuthIdentityDN(dbName))+`" read`+
-				` by dn\.exact="cn=replication,`+regexp.QuoteMeta(dataSuffix)+`" read by \* none$`)),
+				regexp.QuoteMeta(ldapv1alpha1.AuthIdentityDN(dbName))+`" read by \* none$`)),
 			"pod %s: accesslog DB %q must carry exactly the ADR-020 R1 rule for %q, "+
-				"naming both replication identities (ADR-027)",
+				"naming only the node-local replication identity (ADR-027)",
 			pod, wantLog, dataSuffix)
 
 		// (a3) with the full upstream index set. reqDN above all: multi-provider

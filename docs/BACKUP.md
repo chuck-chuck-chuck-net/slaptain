@@ -262,33 +262,22 @@ populated one. To roll back an **existing** database to a backup, use a
 `SlapdRestore` (below). A no-downtime online (`ldapadd`-based) restore mode for
 small databases is planned (see ADR-014).
 
-### Replication-password verification
+### The replication password is the target's, not the backup's
 
-A restored DB **keeps the backup's `cn=replication` password** — the operator
-never rewrites it (that would be a hidden password rotation, which slaptain does
-not support). So for a replicated cluster, the target's `<db>-credentials`
-Secret must carry the *source's* `replication-password`, or intra-cluster
-syncrepl will silently fail to authenticate after the restore.
+A restored pod replicates as its node-local identity,
+`cn=repl-<db>,cn=slaptain-auth`, which lives outside the data tree and which
+the operator converges from the **target's** `<db>-credentials` Secret on every
+pod (ADR-027). Nothing in the backup decides it, so a restore needs no matching
+`replication-password` and preflight does not compare one. Restoring a backup
+into a cluster with a different `replication-password` is an ordinary restore.
 
-To catch this before it costs you downtime, every slaptain backup stamps the
-`{SSHA}` hash of its `cn=replication` password onto the S3 object's
-`replication-pw-hash` metadata. Preflight verifies the cluster's
-`replication-password` against it and **default-denies**: a mismatch *or* a
-non-`{SSHA}` hash scheme fails the restore before anything is wiped.
+`skipReplicationPasswordCheck` (on `bootstrapFrom` and on `SlapdRestore`) is
+deprecated and has no effect; it remains accepted so that manifests which set
+it keep applying, and goes at the next API version.
 
-- A **foreign/legacy dump** (uploaded outside slaptain) has no such metadata and
-  is never checked — provide matching credentials and you're fine.
-- To restore despite a failing check (a deliberate mismatch you'll repair by
-  hand, or an unverifiable hash scheme), set
-  `spec.bootstrapFrom.skipReplicationPasswordCheck: true`. The operator logs the
-  bypass; if the passwords don't actually match, repairing `cn=replication` is
-  then on you.
-
-For a **cross-cluster** restore into a fresh replicated cluster, pre-create the
-target's `<db>-credentials` Secret with the *source's* `replication-password`
-(copy it from the source's `<db>-credentials`) before the database is created —
-otherwise the operator generates a fresh random one that won't match the backup,
-and preflight will (correctly) default-deny.
+A dump taken before ADR-027 step 4 may contain a `cn=replication,<suffix>`
+entry. It is restored as ordinary data and grants nothing; see
+`docs/UPGRADING.md`.
 
 ## In-place restore — `SlapdRestore`
 
@@ -331,7 +320,6 @@ spec:
     # s3:                           # a direct object (e.g. a legacy dump)
     #   storage: { bucket: my-ldap-backups, region: eu-central-1, credentialsSecretName: my-s3-creds }
     #   key: prod/legacy/2026-06-08.ldif.gz
-  # skipReplicationPasswordCheck: true   # same escape hatch as bootstrapFrom
 ```
 
 The SlapdCluster controller picks it up and drives the **same machine** as
@@ -344,9 +332,6 @@ no syncrepl refresh) → scale back up. Watch `status.phase`
   `slapadd` is offline.
 - Only **one restore runs per cluster at a time**; additional `SlapdRestore`s (or
   a `bootstrapFrom`) queue behind the active one.
-- The same replication-password verification applies. For an in-cluster rollback
-  the backup's `cn=replication` password matches the cluster's own, so preflight
-  passes; for a backup from another cluster, the cross-cluster note above applies.
 - On `Failed` (a `slapadd` Job failed) the cluster is **held at 0 replicas** for
   inspection rather than scaling up a half-restored directory.
 

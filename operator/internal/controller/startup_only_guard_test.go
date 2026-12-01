@@ -199,10 +199,9 @@ func TestGuardedWritesPassOrdinaryRequestsThrough(t *testing.T) {
 // consciously: the next startup-only attribute will be written by a function
 // that does not exist yet, somewhere nowhere near this file.
 var rawLDAPWriteAllowList = map[string]string{
-	"slapdcluster_authdb.go:ensureAuthSuffixEntry":      "adds cn=slaptain-auth, the node-local auth database's own suffix entry (ADR-027) — a data-tree add",
-	"slapddatabase_authdb.go:ensureAuthIdentity":        "adds and converges cn=repl-<db>,cn=slaptain-auth in the auth database (ADR-027) — data-tree writes",
-	"slapddatabase_controller.go:ensureReplicationUser": "adds the legacy cn=replication,<suffix> entry in the replicated data tree (ADR-027 migration window)",
-	"slapddatabase_controller.go:applySeedEntry":        "applies the user's seed LDIF into the data tree (ADR-012)",
+	"slapdcluster_authdb.go:ensureAuthSuffixEntry": "adds cn=slaptain-auth, the node-local auth database's own suffix entry (ADR-027) — a data-tree add",
+	"slapddatabase_authdb.go:ensureAuthIdentity":   "adds and converges cn=repl-<db>,cn=slaptain-auth in the auth database (ADR-027) — data-tree writes",
+	"slapddatabase_controller.go:applySeedEntry":   "applies the user's seed LDIF into the data tree (ADR-012)",
 }
 
 // TestNoRawLDAPWritesOutsideTheGuard fails when a new conn.Modify / conn.Add

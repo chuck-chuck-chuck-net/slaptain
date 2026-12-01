@@ -116,31 +116,97 @@ var _ = Describe("node-local replication identity", Label("auth-identity"), Orde
 		}
 	}, NodeTimeout(5*time.Minute))
 
-	It("grants and exempts BOTH identities on the data database", func(ctx SpecContext) {
+	It("grants and exempts ONLY the node-local identity", func(ctx SpecContext) {
 		legacyDN := "cn=replication," + dataSuffix
+		logSuffix := ldapv1alpha1.AccesslogSuffix(dbCRName)
 		for _, pod := range rwPods {
 			By("reading olcAccess and olcLimits on " + pod)
 			conn := dialPodConfigEventually(ctx, pod)
-			dataDB, ok := findMdb(observedMdbDatabases(conn), dataSuffix)
+			dbs := observedMdbDatabases(conn)
+			dataDB, ok := findMdb(dbs, dataSuffix)
 			Expect(ok).To(BeTrue(), "pod %s has no data database %q", pod, dataSuffix)
-			acls := strings.Join(configAttrValues(conn, dataDB.dn, "olcAccess"), "\n")
-			limits := configAttrValues(conn, dataDB.dn, "olcLimits")
-			conn.Close()
+			logDB, ok := findMdb(dbs, logSuffix)
+			Expect(ok).To(BeTrue(), "pod %s has no accesslog database %q", pod, logSuffix)
+			for _, db := range []observedMdb{dataDB, logDB} {
+				acls := strings.Join(configAttrValues(conn, db.dn, "olcAccess"), "\n")
+				limits := configAttrValues(conn, db.dn, "olcLimits")
 
-			Expect(acls).To(ContainSubstring(fmt.Sprintf(`dn.exact="%s" read`, identityDN)),
-				"pod %s: the data DB must grant the node-local identity read (ADR-027)", pod)
-			// The additivity contract. Removing this grant is migration step 4
-			// and a separate release; doing it early kills every consumer in the
-			// mesh that has not upgraded yet.
-			Expect(acls).To(ContainSubstring(fmt.Sprintf(`dn.exact="%s" read`, legacyDN)),
-				"pod %s: the legacy grant must REMAIN during the additive window (ADR-027)", pod)
-
-			for _, dn := range []string{identityDN, legacyDN} {
+				Expect(acls).To(ContainSubstring(fmt.Sprintf(`dn.exact="%s" read`, identityDN)),
+					"pod %s: %s must grant the node-local identity read (ADR-027)", pod, db.dn)
 				Expect(limits).To(ContainElement(MatchRegexp(
-					`^(\{\d+\})?dn\.exact="`+regexp.QuoteMeta(dn)+`" .*size\.hard=unlimited`)),
-					"pod %s: %s has no unlimited olcLimits — its syncrepl searches cap at "+
-						"slapd's default 500 entries (ADR-020 amendment); got %v", pod, dn, limits)
+					`^(\{\d+\})?dn\.exact="`+regexp.QuoteMeta(identityDN)+`" .*size\.hard=unlimited`)),
+					"pod %s: %s has no unlimited olcLimits for %s — its syncrepl searches cap at "+
+						"slapd's default 500 entries (ADR-020 amendment); got %v", pod, db.dn, identityDN, limits)
+
+				// ADR-027 step 4. A grant to the retired replicated-tree identity is a
+				// credential that rotating the Secret does not revoke: the entry is
+				// create-only, so its password never follows the Secret.
+				Expect(acls).NotTo(ContainSubstring(legacyDN),
+					"pod %s: %s still grants the retired %s (ADR-027 step 4)", pod, db.dn, legacyDN)
+				Expect(strings.Join(limits, "\n")).NotTo(ContainSubstring(legacyDN),
+					"pod %s: %s still exempts the retired %s (ADR-027 step 4)", pod, db.dn, legacyDN)
 			}
+			conn.Close()
+		}
+	}, NodeTimeout(5*time.Minute))
+
+	// What step 4 is FOR, measured rather than inferred from the config. A
+	// cluster that predates step 4 still holds cn=replication,<suffix> in its
+	// replicated data — the operator does not delete it (ADR-026 R2) — carrying
+	// whatever password it was created with. Plant one the way such a cluster
+	// has it and require that it binds, because it is a real entry, and then
+	// reads nothing from the change journal, which is `by * none` for every
+	// identity the operator does not grant.
+	//
+	// The journal rather than the data tree because the data tree's reach is the
+	// user's spec.acls, which may well end in `to * by * read`; the journal's is
+	// the operator's alone (ADR-020 R1).
+	It("leaves a pre-step-4 cn=replication entry inert", func(ctx SpecContext) {
+		legacyDN := "cn=replication," + dataSuffix
+		logSuffix := ldapv1alpha1.AccesslogSuffix(dbCRName)
+		legacyPW := fmt.Sprintf("legacy-%d", time.Now().UnixNano())
+
+		By("planting " + legacyDN + " as the data rootDN")
+		add := ldap.NewAddRequest(legacyDN, nil)
+		add.Attribute("objectClass", []string{"simpleSecurityObject", "organizationalRole"})
+		add.Attribute("cn", []string{"replication"})
+		// simpleSecurityObject requires userPassword; the Password Modify below
+		// replaces this placeholder with an olcPasswordHash-hashed value, so no
+		// cleartext credential is left in the tree (see the backup preflight).
+		add.Attribute("userPassword", []string{"placeholder"})
+		Expect(ldapConn.Add(add)).To(Succeed())
+		DeferCleanup(func() { _ = ldapConn.Del(ldap.NewDelRequest(legacyDN, nil)) })
+		_, err := ldapConn.PasswordModify(ldap.NewPasswordModifyRequest(legacyDN, "", legacyPW))
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, pod := range rwPods {
+			By("waiting for it to replicate to " + pod)
+			expectEntryOnPod(ctx, pod, legacyDN)
+
+			By("binding as it on " + pod + " and reading " + logSuffix)
+			conn := dialPodAs(pod, legacyDN, legacyPW)
+			res, err := conn.Search(ldap.NewSearchRequest(
+				logSuffix, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
+				1, 10, false, "(objectClass=*)", []string{"dn"}, nil))
+			conn.Close()
+			// Denied reads come back as an empty result or as noSuchObject (an
+			// ACL that discloses nothing hides the base too). Anything else —
+			// a timeout, a dropped connection — proves nothing about the grant
+			// and must fail rather than read as inert.
+			// sizeLimit 1: a second entry is sizeLimitExceeded, which is a read.
+			Expect(ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded)).To(BeFalse(),
+				"pod %s: the retired %s still reads the change journal %s (ADR-027 step 4)",
+				pod, legacyDN, logSuffix)
+			if err != nil {
+				Expect(ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) ||
+					ldap.IsErrorWithCode(err, ldap.LDAPResultInsufficientAccessRights)).To(BeTrue(),
+					"pod %s: reading %s as %s failed for a reason that is not an ACL denial: %v",
+					pod, logSuffix, legacyDN, err)
+				continue
+			}
+			Expect(res.Entries).To(BeEmpty(),
+				"pod %s: the retired %s still reads the change journal %s (ADR-027 step 4)",
+				pod, legacyDN, logSuffix)
 		}
 	}, NodeTimeout(5*time.Minute))
 
@@ -176,8 +242,8 @@ var _ = Describe("node-local replication identity", Label("auth-identity"), Orde
 
 	// The capability the whole ADR exists for. The old placement could not
 	// rotate at all: the entry lived in the replicated tree, a corrective write
-	// travelled by the very syncrepl link a wrong password had broken, and
-	// ensureReplicationUser never compared the password anyway. Now the Secret
+	// travelled by the very syncrepl link a wrong password had broken, and the
+	// operator only ever created that entry, never compared its password. Now the Secret
 	// is the source of truth and the entry is a node-local projection, so
 	// changing the Secret must converge every pod — and replication must
 	// survive it, because the stanzas carry the same value.
@@ -198,18 +264,6 @@ var _ = Describe("node-local replication identity", Label("auth-identity"), Orde
 			for _, pod := range append(append([]string{}, rwPods...), roPods...) {
 				expectBindEventually(ctx, pod, identityDN, original)
 			}
-			// And repair the LEGACY entry by hand.
-			//
-			// The round trip above should leave it untouched — it is create-only,
-			// so it still holds whatever it was created with, which is `original`.
-			// This is a belt: if a rotation ever half-completes, or someone rotates
-			// the fixture out of band, the legacy entry is left holding a password
-			// nothing else knows, and accesslog_test.go — which binds as it — fails
-			// somewhere entirely unrelated. That failure mode is the real ADR-027
-			// operational hazard (the entry does NOT follow the Secret), so the
-			// suite performs exactly the manual repair the ADR documents rather
-			// than leaving a landmine for the next spec.
-			repairLegacyReplicationEntry(dataSuffix, original)
 		})
 
 		By("waiting for the operator to converge the projection on every pod")
@@ -314,30 +368,3 @@ func expectEntryOnPod(ctx SpecContext, pod, dn string) {
 		"%s must replicate to %s", dn, pod)
 }
 
-// repairLegacyReplicationEntry rewrites cn=replication,<suffix>'s userPassword
-// as the data rootDN.
-//
-// This is the manual repair ADR-027 documents, not something the operator does:
-// the legacy entry lives in the REPLICATED tree, and converging it there is the
-// shared-state write ADR-026 R2 forbids. That is the whole reason for "do not
-// rotate during the migration window" — and the reason the one spec that
-// rotates carries this belt.
-//
-// Best-effort: it runs in a cleanup path, so a failure is reported rather than
-// allowed to mask whatever the spec was actually asserting.
-// It MUST use the RFC 3062 Password Modify extended operation, never a plain
-// modify of userPassword. olcPasswordHash governs the extended operation only;
-// a plain modify stores whatever bytes you hand it, VERBATIM. The first version
-// of this helper did exactly that, and the consequence was not a failed bind --
-// slapd happily compares a cleartext userPassword, so every bind check still
-// passed and the damage stayed invisible -- but a cleartext credential sat in
-// the directory and travelled into every backup artifact taken afterwards. The
-// restore preflight, which expects {SSHA}, then rejected those backups with
-// "password mismatch, or unsupported hash scheme", and two restore specs failed
-// a long way from the helper that caused it.
-func repairLegacyReplicationEntry(dataSuffix, password string) {
-	req := ldap.NewPasswordModifyRequest("cn=replication,"+dataSuffix, "", password)
-	if _, err := ldapConn.PasswordModify(req); err != nil {
-		AddReportEntry("legacy replication entry not repaired", err.Error())
-	}
-}

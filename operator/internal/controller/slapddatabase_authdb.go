@@ -40,10 +40,10 @@ import (
 // wrong password has broken. Convergence is safe HERE only because the target
 // is node-local and has exactly one writer.
 //
-// ADR-027's migration is additive-then-subtractive across two releases. This is
-// step 1: the entry appears, nothing consumes it yet. cn=replication,<suffix>,
-// the ACL grants naming it, the syncrepl stanzas' binddn and the operator's CSN
-// monitoring identity are all untouched.
+// Since ADR-027's migration completed (step 4) this entry is the ONLY
+// replication identity: the stanzas' binddn, the ACL grants, the limits and the
+// operator's CSN monitoring all name it, and the replicated-tree
+// cn=replication,<suffix> it replaced is neither written nor granted.
 
 // errAuthDBAbsent reports that a pod has no cn=slaptain-auth database yet.
 //

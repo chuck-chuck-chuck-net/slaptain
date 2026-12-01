@@ -879,16 +879,17 @@ var _ = Describe("external replication of every database", Label("external-repli
 		}
 	}, NodeTimeout(5*time.Minute))
 
-	// (b) The whole credential chain, per database: the remote site's
-	// cn=replication,<suffix> entry exists, carries a userPassword, and that
-	// password matches this site's Secret. Catches what (a) cannot: markers
+	// (b) The whole credential chain, per database: the remote site carries
+	// this database's node-local replication identity (ADR-027) and its
+	// password matches this site's Secret — which is what our stanza for that
+	// peer presents. Catches what (a) cannot: markers
 	// carry no userPassword, so a mesh whose replication entry lost its
 	// password to an ACL strip (the 2026-04-17 class, re-reached through a
 	// wrong bind identity) still propagates markers while every future
 	// consumer bind is doomed.
 	It("each database's replication identity can bind on the remote site", func(ctx SpecContext) {
 		for _, db := range dbs {
-			bindDN := fmt.Sprintf("cn=replication,%s", db.suffix)
+			bindDN := ldapv1alpha1.AuthIdentityDN(db.name)
 			Eventually(ctx, func() error {
 				c, err := ldap.DialURL("ldap://"+remoteAddr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
 				if err != nil {
@@ -903,7 +904,8 @@ var _ = Describe("external replication of every database", Label("external-repli
 			}).WithTimeout(90*time.Second).WithPolling(5*time.Second).Should(Succeed(),
 				"database %s: the shared replication password must bind as %s on the remote "+
 					"site — err=49 here means the sites do not share this database's "+
-					"credentials Secret, or the replicated entry diverged from it",
+					"credentials Secret, or the remote operator has not converged its "+
+					"node-local identity from it",
 				db.name, bindDN)
 		}
 	}, NodeTimeout(5*time.Minute))

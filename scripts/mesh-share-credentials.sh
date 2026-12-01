@@ -7,9 +7,10 @@
 # THIS IS THE ONE PREREQUISITE THAT FAILS AS SOMETHING ELSE. Each SlapdDatabase
 # reads <database>-credentials for two values: root-password (the database's
 # rootDN) and replication-password (what consumers bind with). The replication
-# password must be the SAME at every site, because the legacy
-# cn=replication,<suffix> identity is an entry inside the REPLICATED tree — so
-# exactly one password can match mesh-wide (ADR-008). Let each site's operator
+# password must be the SAME at every site: a consumer presents its OWN site's
+# password, and the remote pod checks it against its node-local
+# cn=repl-<database>,cn=slaptain-auth, which that site's operator converges from
+# THAT site's Secret (ADR-027). Let each site's operator
 # generate its own and cross-site replication fails with err=49: an
 # authentication error, which sends you looking at TLS, stanzas and firewalls
 # for as long as it takes to remember this file.

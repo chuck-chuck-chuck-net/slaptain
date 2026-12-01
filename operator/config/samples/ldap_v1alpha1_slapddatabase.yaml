@@ -20,7 +20,7 @@ spec:
   #   #   type: Opaque
   #   #   stringData:
   #   #     root-password:        "<plaintext for cn=admin,<suffix>>"          # required
-  #   #     replication-password: "<plaintext for cn=replication,<suffix>>"    # required when
+  #   #     replication-password: "<plaintext for cn=repl-<db>,cn=slaptain-auth>"  # required when
   #   #                                                                        # replicas>1 or
   #   #                                                                        # externalPeers set;
   #   #                                                                        # optional otherwise

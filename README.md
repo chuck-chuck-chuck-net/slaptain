@@ -433,7 +433,7 @@ spec:
 | `SlapdDatabase.spec.bootstrapFrom` | Restore a backup into a **fresh** database (one-shot, mutually exclusive with `seed`) |
 | `SlapdRestore` | Imperative **in-place** rollback of an existing, populated database |
 
-Restores are *destroy-last* — the backup is validated (reachable, decompresses, correct suffix, replication-password matches) **before** any data is touched — and load every pod directly via offline `slapadd`, so a multi-replica restore needs no syncrepl refresh. Full guide: **[Backup & Restore](docs/BACKUP.md)**.
+Restores are *destroy-last* — the backup is validated (reachable, decompresses, restorable suffix entry) **before** any data is touched — and load every pod directly via offline `slapadd`, so a multi-replica restore needs no syncrepl refresh. Full guide: **[Backup & Restore](docs/BACKUP.md)**.
 
 ## Architecture
 

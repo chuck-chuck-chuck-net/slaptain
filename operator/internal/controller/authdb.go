@@ -60,11 +60,10 @@ func authDBACLs() []string {
 // decision 2), given the SSHA hash of the password from that database's
 // <dbname>-credentials Secret.
 //
-// The objectClass pair is the one ensureReplicationUser already uses for
-// cn=replication,<suffix>: simpleSecurityObject carries userPassword,
-// organizationalRole carries cn. The entry slapd verifies a bind against is
-// structurally identical to the one it will eventually replace — only its
-// placement changed, which is the whole of ADR-027.
+// The objectClass pair is the one the retired cn=replication,<suffix> used:
+// simpleSecurityObject carries userPassword, organizationalRole carries cn. The
+// entry slapd verifies a bind against is structurally identical to the one it
+// replaced — only its placement changed, which is the whole of ADR-027.
 func desiredAuthIdentityAttrs(dbName, hash string) map[string][]string {
 	return map[string][]string{
 		attrObjectClass:  {ocSimpleSecurityObject, ocOrganizationalRole},

@@ -20,7 +20,7 @@ import (
 	"github.com/chuck-chuck-chuck-net/slaptain/operator/internal/ridcoord"
 )
 
-const externalPeerPassword = "epw"
+const testExternalPeerPassword = "epw"
 
 // extractRIDs returns the set of rid=NNN values from a list of syncrepl stanzas.
 func extractRIDs(stanzas []string) []string {
@@ -77,7 +77,7 @@ func TestBuildDatabaseSyncRepl_DiagonalFanout(t *testing.T) {
 			URIs:            uris,
 			ReplicasPerPeer: rpp,
 			BindDN:          "cn=replication," + suffix,
-			Password:        externalPeerPassword,
+			Password:        testExternalPeerPassword,
 		}}
 	}
 
@@ -297,7 +297,7 @@ func TestBuildDatabaseSyncRepl_PerDatabaseLogbase(t *testing.T) {
 			URIs:            []string{"ldaps://10.9.9.9:1025"},
 			ReplicasPerPeer: 1,
 			BindDN:          "cn=replication," + suffix,
-			Password:        externalPeerPassword,
+			Password:        testExternalPeerPassword,
 			PlainSyncRepl:   plain,
 		}}
 	}
@@ -359,13 +359,10 @@ func TestBuildDatabaseSyncRepl_PerDatabaseLogbase(t *testing.T) {
 func TestAccesslogACL(t *testing.T) {
 	// ADR-020 R1: exactly one rule, granting read to the journalled database's
 	// replication bind identities and nothing to anyone else, in the same
-	// dn.exact form applyACLs uses. Since ADR-027's cutover that is TWO
-	// identities: the node-local cn=repl-<db>,cn=slaptain-auth that stanzas now
-	// bind as, and the legacy cn=replication,<data suffix> kept so a
-	// not-yet-upgraded peer keeps replicating through the migration window.
-	got := accesslogACL("exdb", "dc=ex,dc=com")
-	want := `to * by dn.exact="cn=repl-exdb,cn=slaptain-auth" read ` +
-		`by dn.exact="cn=replication,dc=ex,dc=com" read by * none`
+	// dn.exact form applyACLs uses: the node-local cn=repl-<db>,cn=slaptain-auth
+	// that stanzas bind as (ADR-027; the legacy identity retired at step 4).
+	got := accesslogACL("exdb")
+	want := `to * by dn.exact="cn=repl-exdb,cn=slaptain-auth" read by * none`
 	if got != want {
 		t.Fatalf("accesslogACL = %q, want %q", got, want)
 	}
@@ -417,7 +414,7 @@ func TestBuildDatabaseSyncRepl_StanzaTimeouts(t *testing.T) {
 		URIs:            []string{"ldaps://10.9.9.9:1025"},
 		ReplicasPerPeer: 1,
 		BindDN:          "cn=replication," + suffix,
-		Password:        externalPeerPassword,
+		Password:        testExternalPeerPassword,
 	}}
 
 	rwStanzas, rwErr := buildDatabaseSyncRepl(

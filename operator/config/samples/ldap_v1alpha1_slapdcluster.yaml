@@ -100,8 +100,11 @@ spec:
   #         - "192.168.99.129"
   #       port: 1025
   #       tlsSecretName: "site-b-ca"
-  #       bindDN: "cn=replication,dc=chuck-chuck-chuck,dc=net"
-  #       bindPasswordSecretName: "shared-repl-creds"
+  #       # bindDN / bindPasswordSecretName: only for a peer that is not
+  #       # slaptain (ADR-011); a slaptain peer is reached as the node-local
+  #       # identity cn=repl-<database>,cn=slaptain-auth (ADR-027).
+  #       # bindDN: "cn=syncuser,dc=chuck-chuck-chuck,dc=net"
+  #       # bindPasswordSecretName: "legacy-source-repl-creds"
 
   # WHEN the accesslog journals are purged. This is the CLUSTER's to decide —
   # a schedule is a property of the fleet, not of one database — while WHAT

@@ -424,3 +424,19 @@ commit says plainly that multi-site is unvalidated.
 - `docs/BACKLOG.md` — "A pod that loses its disk never gets back the entries IT
   wrote, and every health signal says it did": the measurement, the A/B table
   and the evidence chain.
+
+## Amendment (2026-12-01): the operator's own trigger is now actually gone
+
+The Context above says the operator's `cn=replication,<suffix>` write was
+"removed separately under the ADR-027 amendment of this date". No ADR-027
+amendment of 2026-10-16 exists, and the write stayed: the cutover (2026-09-15)
+moved the identity but kept `ensureReplicationUser` for the migration window, so
+until ADR-027 step 4 (2026-12-01) the operator still
+wrote into the replicated data tree on the first RW pod that answered, a rebuilt
+blank pod-0 included, before its stanzas existed. Step 4 deletes that write. The
+operator no longer writes into the data tree for replication at all; the
+remaining writes that can trigger this ADR's defect are a seed (ADR-012, one-shot
+and founder-only, ADR-025) and client writes, which are what the gate exists for.
+This ADR's design never depended on the removal, as stated; what changes is that
+the statement is now true.
+

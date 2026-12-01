@@ -16,8 +16,7 @@ import (
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
-// Who the replication path authenticates as, in one place (ADR-027 milestone 2,
-// migration steps 2 and 3).
+// Who the replication path authenticates as, in one place (ADR-027).
 //
 // Three surfaces name a bind identity and they must never disagree: the
 // syncrepl stanza that PRESENTS the credential, the olcAccess rule that lets
@@ -25,25 +24,23 @@ import (
 // read. A DN that appears in two of the three is a silent replication defect —
 // this project has already paid for that twice, once as an ACL nobody granted
 // and once as a 500-entry limit nobody set (ADR-020's 2026-09-12 amendment). So
-// every spelling of every identity originates here, and the milestone-4
-// subtraction is a deletion inside this file rather than a hunt.
+// every spelling of every identity originates here.
 //
-// ── The cutover is ADDITIVE, deliberately ──────────────────────────────────
+// There is exactly one identity: the node-local cn=repl-<db>,cn=slaptain-auth,
+// converged on every pod from the database's Secret (ADR-027 decision 2).
 //
-// Stanzas now bind as the node-local cn=repl-<db>,cn=slaptain-auth (ADR-027
-// decision 2). The ACLs and limits grant BOTH that and the legacy
-// cn=replication,<suffix>, and the legacy entry is still written. That is
-// ADR-027's migration steps 2+3, and the reason is a mesh whose sites upgrade
-// one at a time: a provider that has cut over still accepts a consumer that has
-// not.
+// The replicated-tree entry cn=replication,<suffix> that preceded it was
+// retired at ADR-027 migration step 4: the operator neither creates it nor
+// grants it anything. On a cluster that predates step 4 the ENTRY remains —
+// deleting it is a write into replicated data the operator does not own
+// (ADR-026 R2) — but without a grant it can read nothing, so it is inert. That
+// matters because it is create-only: rotating the Secret never changed its
+// password, so while it was granted, a leaked replication password stayed a
+// working read credential over the whole tree and its journal.
 //
-// The converse does NOT hold and cannot be made to — a stanza carries exactly
-// one binddn, so an upgraded CONSUMER pointed at a not-yet-upgraded PROVIDER
-// binds as an identity that does not exist there and gets err=49 until the
-// provider upgrades. In-cluster that window does not exist (one operator writes
-// both ends, and the gate below orders them); cross-site it does, and the
-// documented handle is externalPeers[].bindDN, which still wins verbatim — pin
-// it to legacyReplicationBindDN(<remote suffix>) for the length of the window.
+// A foreign provider with its own bind account (ADR-011) is reached through
+// externalPeers[].bindDN, which wins verbatim in the stanza and, since step 4,
+// in the operator's CSN monitoring of that peer too (peerCSNIdentity).
 
 // replicationBindDN is the identity every syncrepl stanza and the operator's
 // own CSN monitoring bind as: this database's node-local entry inside the
@@ -56,34 +53,17 @@ func replicationBindDN(dbName string) string {
 	return ldapv1alpha1.AuthIdentityDN(dbName)
 }
 
-// legacyReplicationBindDN is the pre-ADR-027 identity in the replicated data
-// tree. Still granted, still written, no longer bound as.
-//
-// It is kept for the migration window only. Removing it is ADR-027 migration
-// step 4 — after which the ENTRY still remains, because deleting it is a write
-// into the replicated tree that ADR-026 R2 says needs ownership we do not have;
-// dropping its grants is cn=config, node-local and ours, and that is what makes
-// it inert.
-func legacyReplicationBindDN(suffix string) string {
-	return "cn=replication," + suffix
-}
-
 // replicationACL is the operator-owned olcAccess rule prepended to a replicated
-// data database: read on everything, for both replication identities.
-//
-// One rule with two `by` clauses rather than two rules. The clauses select
-// disjoint DNs so their order is cosmetic, but keeping them in one rule means
-// the trailing `by * break` — which is what lets the user's own spec.acls see
-// the request at all — has exactly one spelling that can go wrong instead of
-// two chained ones.
-func replicationACL(dbName, suffix string) string {
-	return fmt.Sprintf(`to * by dn.exact="%s" read by dn.exact="%s" read by * break`,
-		replicationBindDN(dbName), legacyReplicationBindDN(suffix))
+// data database: read on everything for the replication identity, then
+// `by * break`, which is what lets the user's own spec.acls see the request at
+// all.
+func replicationACL(dbName string) string {
+	return fmt.Sprintf(`to * by dn.exact="%s" read by * break`, replicationBindDN(dbName))
 }
 
 // accesslogACL is the single olcAccess rule an accesslog database carries
-// (ADR-020 R1): read for the replication identities of the database it
-// journals, nothing for anyone else.
+// (ADR-020 R1): read for the replication identity of the database it journals,
+// nothing for anyone else.
 //
 // `by * none` rather than `by * break`, unchanged: a journal with no matching
 // rule falls through to the frontend default of *read*, and a change journal
@@ -97,24 +77,34 @@ func replicationACL(dbName, suffix string) string {
 //
 // Offline paths are unaffected (ADR-020 R4): slapcat/slapadd read the LMDB
 // files directly and never evaluate ACLs.
-func accesslogACL(dbName, dataSuffix string) string {
-	return fmt.Sprintf(`to * by dn.exact="%s" read by dn.exact="%s" read by * none`,
-		replicationBindDN(dbName), legacyReplicationBindDN(dataSuffix))
+func accesslogACL(dbName string) string {
+	return fmt.Sprintf(`to * by dn.exact="%s" read by * none`, replicationBindDN(dbName))
 }
 
-// csnBindDNs returns the identities the operator's CSN monitoring tries, in
-// order, to read a database's contextCSN (ADR-008).
+// csnBindDNs returns the identities the operator's CSN monitoring of its OWN
+// pods tries, in order, to read a database's contextCSN (ADR-008): the
+// node-local identity, which every pod this operator manages carries. A list
+// because doCSNQuery reports every candidate it tried; a cross-site peer is read
+// through peerCSNIdentity instead.
+func csnBindDNs(dbName string) []string {
+	return []string{replicationBindDN(dbName)}
+}
+
+// peerCSNIdentity is the identity the operator reads an EXTERNAL peer's
+// contextCSN as: exactly the one this cluster's syncrepl stanza for that peer
+// binds as (externalBindIdentity), so monitoring and replication can never
+// disagree about who is asking. Without overrides that is the derived
+// node-local identity with the database's own password; with them, the peer's
+// bindDN and the password from its bindPasswordSecretName (peerPassword) — the
+// ADR-011 foreign-source case.
 //
-// The node-local identity first, because that is what this release grants and
-// what every pod it manages carries. The legacy identity stays as a fallback
-// for one reason: the same query runs against CROSS-SITE peers, and a peer
-// running a pre-ADR-027 operator has no node-local entry to bind as. Without
-// the fallback every such peer would read Unreachable for the length of the
-// migration window — a monitoring blackout exactly when the mesh is mid-change
-// and being watched. The fallback costs one extra dial, and only on a peer
-// where the first bind already failed.
-func csnBindDNs(dbName, suffix string) []string {
-	return []string{replicationBindDN(dbName), legacyReplicationBindDN(suffix)}
+// Before step 4 the monitor tried the node-local DN and then guessed
+// cn=replication,<suffix>, always with the LOCAL password. Against a foreign
+// source that read the peer only when its replication password happened to
+// equal ours.
+func peerCSNIdentity(ep *ldapv1alpha1.ExternalPeer, peerPassword string, db databaseCSNInfo) ([]string, string) {
+	dn, pw := externalBindIdentity(ep.BindDN, ep.BindPasswordSecretName, peerPassword, db.name, db.bindPW)
+	return []string{dn}, pw
 }
 
 // ── The ordering gate ───────────────────────────────────────────────────────

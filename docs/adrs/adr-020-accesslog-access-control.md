@@ -250,3 +250,13 @@ migration window, so a provider that has cut over still accepts a consumer that
 has not. Removing them is ADR-027 migration step 4, a separate release; the unit
 tests and `tests/e2e/authidentity_test.go` assert their presence so an early
 removal fails loudly rather than silently killing a not-yet-upgraded peer.
+
+## Amendment (2026-12-01): one identity again
+
+ADR-027 step 4 removed the legacy clause and the legacy `olcLimits` value. The
+journal's single rule is `to * by dn.exact="cn=repl-<db>,cn=slaptain-auth" read
+by * none` again, and the 2026-09-15 amendment's requirement holds in its
+simplest form: one granted identity, one exemption, both derived in
+`internal/controller/replidentity.go`. The unit tests and
+`tests/e2e/authidentity_test.go` now assert the legacy DN's absence, and the e2e
+binds as a planted legacy entry and requires the journal to read empty.

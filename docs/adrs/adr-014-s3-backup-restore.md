@@ -975,3 +975,38 @@ permanently blank. Measured 2026-09-15: a `Completed` `SlapdBackup` with a nil
   table-tested, so the trigger cannot silently drift back onto an artifact.
 - Ledger: `docs/reconcile-loop-fixes.md`, 2026-09-15. Rule: ADR-026 R3, whose
   "forward-looking" corollary this violation corrects.
+
+## Amendment (2026-12-01): the replication-password check is removed
+
+The preflight's replication-password check (decision 3, and the
+`skipReplicationPasswordCheck` escape hatch on `bootstrapFrom` and
+`SlapdRestore`) existed because a restored replicated database replicated as
+`cn=replication,<suffix>`, an entry in the restored data: the dump decided the
+password, so a target whose Secret disagreed would restore cleanly and then
+fail every syncrepl bind.
+
+ADR-027 moved the replication identity out of the data tree into a per-pod,
+never-replicated auth database converged from the target's own Secret, and its
+migration step 4 stops creating the legacy entry. That removes the premise
+twice over. The password a restored pod replicates with is the target's,
+whatever the dump holds; and a backup of a cluster created after step 4 holds no
+`cn=replication` at all, so the stamp would be absent and the check vacuous on
+every new backup while still refusing restores of old ones over a mismatch that
+no longer matters.
+
+Removed: the backup Job's targeted `slapcat -a '(cn=replication)'`, the
+`replication-pw-hash` object metadata, and the preflight comparison. The
+preflight keeps everything else (reachable, decompresses, restorable suffix
+entry — the 2026-09-13 amendment). Existing objects' metadata is ignored.
+
+`skipReplicationPasswordCheck` stays in both schemas as a documented no-op; it
+goes at the next API version. Dropping it now would not break a stored object
+(the API server prunes an undeclared field and the typed client ignores it), but
+it would break the manifest that wrote it: server-side apply refuses a field the
+schema does not declare, so a GitOps source that still sets it would stop
+applying on an operator upgrade.
+
+The e2e spec that asserted the default-deny is replaced by its inverse: a
+backup restores onto a replicated target with a different
+`replication-password`, and each restored pod accepts the node-local identity
+with the target's password.

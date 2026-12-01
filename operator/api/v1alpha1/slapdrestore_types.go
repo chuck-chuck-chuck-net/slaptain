@@ -71,12 +71,9 @@ type SlapdRestoreSpec struct {
 	// source is the backup artifact to load.
 	// +required
 	Source RestoreSource `json:"source"`
-	// skipReplicationPasswordCheck disables the preflight verification that the
-	// cluster's replication-password matches the backup's cn=replication entry.
-	// The check is default-deny (mismatch or unverifiable hash scheme fails). Set
-	// true only when you accept that intra-cluster syncrepl may fail to
-	// authenticate after the restore and you will repair cn=replication yourself.
-	// See SlapdDatabase.spec.bootstrapFrom.skipReplicationPasswordCheck.
+	// skipReplicationPasswordCheck is deprecated and has no effect; see
+	// SlapdDatabase.spec.bootstrapFrom.skipReplicationPasswordCheck. It will be
+	// removed in the next API version.
 	// +optional
 	SkipReplicationPasswordCheck bool `json:"skipReplicationPasswordCheck,omitempty"`
 }

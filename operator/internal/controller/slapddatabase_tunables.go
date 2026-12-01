@@ -28,13 +28,13 @@ import (
 // and that database's accesslog database, beside the ACL that grants the same
 // identities read (accesslogACL / applyACLs).
 //
-// One value per identity, because an olcLimits value carries exactly one
-// selector — so ADR-027's cutover doubles the list rather than editing a
-// string. The node-local identity (what stanzas now bind as) comes first, the
-// legacy cn=replication,<suffix> second, for as long as the ACLs still grant
-// it: an identity granted read without a matching exemption caps at slapd's
-// default 500 entries, which is the defect the 2026-09-12 ADR-020 amendment was
-// written from and is invisible in any fixture-sized directory.
+// One value per granted identity, because an olcLimits value carries exactly
+// one selector. Since ADR-027 step 4 that is the node-local identity alone: an
+// identity granted read without a matching exemption caps at slapd's default
+// 500 entries (the defect the 2026-09-12 ADR-020 amendment was written from,
+// invisible in any fixture-sized directory), and an exemption for an identity
+// nothing grants is a leftover. A pre-step-4 pod's second value converges away
+// through the ordinary limitsMatch comparison.
 //
 // Why it is not optional and not a CRD field: slapd's default sizelimit is 500
 // entries, and a consumer's syncrepl search is an ordinary search subject to it.
@@ -49,17 +49,10 @@ import (
 // the four-attribute form is what appears in cn=config after slapd normalises
 // it either way, so writing it lets the convergence comparison be a string
 // compare rather than a limits parser.
-func replicationLimits(dbName, dataSuffix string) []string {
+func replicationLimits(dbName string) []string {
 	const unlimited = `" time.soft=unlimited time.hard=unlimited ` +
 		`size.soft=unlimited size.hard=unlimited`
-	out := make([]string, 0, 2)
-	for _, dn := range []string{
-		replicationBindDN(dbName),
-		legacyReplicationBindDN(dataSuffix),
-	} {
-		out = append(out, `dn.exact="`+dn+unlimited)
-	}
-	return out
+	return []string{`dn.exact="` + replicationBindDN(dbName) + unlimited}
 }
 
 // desiredLimits is the full olcLimits list a data database must carry: the
@@ -75,7 +68,7 @@ func replicationLimits(dbName, dataSuffix string) []string {
 func desiredLimits(sd *ldapv1alpha1.SlapdDatabase, replicating bool) []string {
 	var out []string
 	if replicating {
-		out = append(out, replicationLimits(sd.Name, sd.Spec.Suffix)...)
+		out = append(out, replicationLimits(sd.Name)...)
 	}
 	out = append(out, sd.Spec.Limits...)
 	return out

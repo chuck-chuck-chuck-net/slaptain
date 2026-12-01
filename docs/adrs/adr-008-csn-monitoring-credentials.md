@@ -386,3 +386,20 @@ cost is visible rather than silent.
 "everything replicable has replicated", not "the link works"; the check remains
 consumer-side and one-directional; mesh health is still only readable by reading
 every site's CR.
+
+## Amendment (2026-12-01): the fallback is gone; an external peer is read as its stanza binds
+
+ADR-027 step 4 retired `cn=replication,<suffix>`, and with it the 2026-09-15
+amendment's second candidate. The operator reads its own pods' `contextCSN` as
+the node-local identity only.
+
+An external peer is read as exactly the identity this cluster's syncrepl stanza
+for that peer presents: the derived node-local DN with the database's own
+password, or, when the peer sets them, `bindDN` with the password from
+`bindPasswordSecretName`. Monitoring and replication now cannot disagree about
+who is asking. The old fallback used the local password for both candidates,
+so against a foreign source (ADR-011) with its own bind account it read nothing
+unless that account's password happened to equal ours, and the peer reported
+`Unreachable` while replicating fine. If the peer's password Secret cannot be
+read, every reading of that peer records the error, which is the unreadable-
+evidence state the 2026-09-14 amendment defines, never a good verdict.

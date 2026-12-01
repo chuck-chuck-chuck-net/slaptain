@@ -37,11 +37,9 @@ func dbWith(f func(*ldapv1alpha1.SlapdDatabaseSpec)) *ldapv1alpha1.SlapdDatabase
 // ── 1. Replication identity limits (ADR-024 R7, ADR-020 amendment) ──────────
 
 func TestReplicationLimits(t *testing.T) {
-	got := replicationLimits("exdb", testSuffix)
+	got := replicationLimits("exdb")
 	want := []string{
 		`dn.exact="cn=repl-exdb,cn=slaptain-auth" ` +
-			`time.soft=unlimited time.hard=unlimited size.soft=unlimited size.hard=unlimited`,
-		`dn.exact="cn=replication,dc=example,dc=org" ` +
 			`time.soft=unlimited time.hard=unlimited size.soft=unlimited size.hard=unlimited`,
 	}
 	if len(got) != len(want) {
@@ -54,42 +52,31 @@ func TestReplicationLimits(t *testing.T) {
 	}
 }
 
-// The DN the limits name must be the same DN the ACL names. Drift between the
-// two is the failure mode this pins: an ACL that grants read to an identity
-// whose searches are capped at 500 is a replication cap nobody can see in the
-// ACL.
+// The DN the limits name must be the same DN the ACL names, and no other.
+// Drift between the two is the failure mode this pins: an ACL that grants read
+// to an identity whose searches are capped at 500 is a replication cap nobody
+// can see in the ACL, and a limits value for an identity no ACL grants is a
+// leftover nobody can explain.
 func TestReplicationLimitsMatchesACLIdentity(t *testing.T) {
-	const (
-		dbName = "driftdb"
-		suffix = "o=drift,dc=example,dc=net"
-	)
-	acl := accesslogACL(dbName, suffix)
-	lims := replicationLimits(dbName, suffix)
-	// Every identity the ACL grants read must also carry a limits exemption,
-	// and vice versa. Since ADR-027 that is both DNs.
-	for _, dn := range []string{
-		`dn.exact="cn=repl-` + dbName + `,cn=slaptain-auth"`,
-		`dn.exact="cn=replication,` + suffix + `"`,
-	} {
-		if !strings.Contains(acl, dn) {
-			t.Errorf("accesslogACL(%q,%q) = %q does not name %s", dbName, suffix, acl, dn)
-		}
-		found := false
-		for _, l := range lims {
-			if strings.HasPrefix(l, dn+" ") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("replicationLimits(%q,%q) = %q does not select %s", dbName, suffix, lims, dn)
-		}
+	const dbName = "driftdb"
+	acl := accesslogACL(dbName)
+	lims := replicationLimits(dbName)
+	dn := `dn.exact="cn=repl-` + dbName + `,cn=slaptain-auth"`
+	if !strings.Contains(acl, dn) {
+		t.Errorf("accesslogACL(%q) = %q does not name %s", dbName, acl, dn)
+	}
+	if len(lims) != 1 || !strings.HasPrefix(lims[0], dn+" ") {
+		t.Errorf("replicationLimits(%q) = %q, want exactly one value selecting %s", dbName, lims, dn)
+	}
+	if strings.Count(acl, "dn.exact=") != len(lims) {
+		t.Errorf("accesslogACL grants %d identities, replicationLimits exempts %d:\n  %q\n  %q",
+			strings.Count(acl, "dn.exact="), len(lims), acl, lims)
 	}
 }
 
 func TestDesiredLimits(t *testing.T) {
-	// Both replication identities, in the order desiredLimits emits them
-	// (ADR-027: node-local first, legacy second — see replicationLimits).
-	repl := replicationLimits("exdb", testSuffix)
+	// The replication identity's exemption (ADR-027: node-local only).
+	repl := replicationLimits("exdb")
 	user := `dn.exact="cn=bulk,dc=example,dc=org" size=unlimited`
 
 	cases := []struct {
@@ -131,7 +118,7 @@ func TestDesiredLimitsDoesNotMutateSpec(t *testing.T) {
 }
 
 func TestLimitsMatch(t *testing.T) {
-	repl := replicationLimits("exdb", testSuffix)[0]
+	repl := replicationLimits("exdb")[0]
 	cases := []struct {
 		name    string
 		current []string
@@ -143,6 +130,11 @@ func TestLimitsMatch(t *testing.T) {
 		{"missing entirely", nil, []string{repl}, false},
 		{"stale value", []string{`{0}dn.exact="cn=replication,dc=example,dc=org" size=500`}, []string{repl}, false},
 		{"extra stored value", []string{"{0}" + repl, "{1}other"}, []string{repl}, false},
+		// An upgraded pod still carries the pre-step-4 pair (ADR-027). It must
+		// read as divergent, or the legacy exemption is never removed.
+		{"pre-step-4 legacy pair converges away", []string{"{0}" + repl,
+			`{1}dn.exact="cn=replication,dc=example,dc=org" time.soft=unlimited time.hard=unlimited size.soft=unlimited size.hard=unlimited`},
+			[]string{repl}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

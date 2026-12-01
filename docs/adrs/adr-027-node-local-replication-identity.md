@@ -437,3 +437,66 @@ mechanism and the wrong-hypothesis-first debugging path in
 
 Verified: the scale-up spec, which timed out at 300 s before the fix, passes in
 34 s after it.
+
+## Amendment (2026-12-01): step 4 — the legacy identity is retired
+
+Migration step 4 landed. The operator no longer creates `cn=replication,<suffix>`
+(the create-only `ensureReplicationUser` step is deleted) and no longer grants it
+anything: the data database's rule is `to * by dn.exact="cn=repl-<db>,cn=slaptain-auth"
+read by * break`, the journal's ends `by * none`, and each carries one `olcLimits`
+exemption. The doubled clause of the 2026-09-15 amendment was built so that this
+would be a deletion in one place, and it was. On an upgraded pod the stored
+two-clause rule and the stored second limits value converge away through the
+ordinary compare-and-replace; a unit case pins the limits half.
+
+**Why now, and not after a mixed-version mesh measurement.** The grant was a
+credential that rotation could not revoke. The entry is create-only, so its
+password stayed whatever it was created with: after a leak and a rotation, the
+leaked value still bound as `cn=replication,<suffix>` and still read the whole
+tree and its journal. That was the BACKLOG item "rotation ≠ revocation", and
+step 4 is its only fix that does not converge state in the replicated tree.
+
+**What was left behind, deliberately.** The entry itself. Deleting it is a write
+into replicated data the operator does not own (ADR-026 R2). Ungranted, it reads
+nothing from the journal, which is `by * none` for every identity not named; on
+the data tree it gets what the user's own `spec.acls` give any authenticated
+identity, and nothing more. `docs/UPGRADING.md` documents deleting it by hand.
+
+**Three things went with it, each of which existed only for the legacy entry:**
+
+- **The CSN-monitoring fallback** (ADR-008, 2026-09-15 amendment). Own pods are
+  read as the node-local identity only. An external peer is read as exactly the
+  identity this cluster's stanza for it presents (`peerCSNIdentity`, delegating
+  to `externalBindIdentity`), so `bindDN` and `bindPasswordSecretName` now apply
+  to monitoring too. Before, the monitor guessed the legacy DN with the LOCAL
+  password, which read a foreign source (ADR-011) only when the two passwords
+  happened to agree.
+- **`slctl --as replication`**, which still bound as the legacy DN.
+- **The restore preflight's replication-password check** (ADR-014 amendment of
+  this date). It verified the target's Secret against a hash of the legacy entry
+  stamped onto the backup object, because a restored pod used to replicate as
+  restored data. Since the cutover it replicates as the node-local identity,
+  converged from the target's Secret.
+
+**The precondition is the one the cutover amendment named.** A peer still on a
+pre-cutover operator (v0.1.0 or earlier) binds as the legacy DN, and against a
+step-4 provider that bind succeeds and then reads nothing, so its replication
+stops quietly. Equally, an `externalPeers[].bindDN` pinned to a slaptain peer's
+legacy DN during the migration window now does the same. Both are stated as
+upgrade preconditions in `docs/UPGRADING.md`; the operator does not detect them,
+because it cannot observe which version a remote site runs.
+
+**Test discipline.** The unit assertions were written against the new behaviour
+behind the new signatures while the legacy content was still emitted, and went
+red on exactly that content (eight assertions, plus `slctl`'s bind resolution and
+the backup Job's dump) before the implementation. The raw-write allow-list guard
+caught the deleted write independently. The e2e side asserts the grant set on
+the data and journal databases, and a new spec plants a pre-step-4 entry the way
+an upgraded cluster holds one and requires that it binds and reads nothing from
+the journal. The e2e-migration fixture now seeds its own `cn=replication` on the
+fake legacy source, which is where a real legacy source keeps it. Mesh-validated
+2026-12-01 on three sites with `E2E_BACKUP`, `E2E_SCALE`, `E2E_SCALEUP` and
+`E2E_RESILIENCE` set: 122/1. The one failure is the orphaned mkdir Job of a
+scaled-away pod (`docs/BACKLOG.md`), which predates this work and sits in code
+it does not touch. The migration scenario (`e2e-migration.sh`) passed 7/7 on
+2026-12-02, after its fixture was brought up to date.

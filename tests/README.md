@@ -161,8 +161,8 @@ suite (not gated, `--ginkgo.label-filter=accesslog` to run it alone):
 3. **convergence** on both databases across all RW pods — a guard only. It stays
    green against a shared log, because a shared log still converges: by whole-DIT
    reload. A green convergence run is not evidence that the defect is absent.
-4. **ADR-020** — anonymous read of a log is denied, `cn=replication,<suffix>`
-   read succeeds, and the rootDSE still advertises both logs.
+4. **ADR-020** — anonymous read of a log is denied, a read as the node-local
+   `cn=repl-<db>,cn=slaptain-auth` succeeds, and the rootDSE still advertises both logs.
 
 Specs skip themselves when the resource set declares a single database
 (`DB2_CR_NAME` unset). Adding the second database raises the default-suite
@@ -170,8 +170,9 @@ runtime; that is expected.
 
 On multi-site runs the second database's credentials Secret is pre-created
 **shared across sites** exactly like the first one's (distinct password pair,
-same mechanism): `cn=replication,<suffix>` is an entry inside the replicated
-DIT, so exactly one password can match mesh-wide (ADR-008). It was not shared
+same mechanism): a consumer presents its own site's password to the remote
+pod's node-local `cn=repl-<db>,cn=slaptain-auth`, which that site converges
+from its own Secret (ADR-027), so the password must be identical mesh-wide. It was not shared
 before 2026-09-13, which — together with the cluster-level `ExternalPeer.bindDN`
 binding every database's external stanzas as the *first* database's identity —
 left db2's cross-site replication silently dead for 19 days; see
@@ -525,7 +526,7 @@ replication:
 
 Note on bind credentials: leave `bindDN`/`bindPasswordSecretName` **unset** for
 a slaptain↔slaptain mesh. The operator derives the bind identity per database —
-`cn=replication,<suffix>` with that database's own `replication-password` — so
+`cn=repl-<db>,cn=slaptain-auth` with that database's own `replication-password` — so
 every replicated database binds as its own identity (ADR-019 amendment
 2026-09-13; a single peer-level value can be right for at most one database).
 The fields are the override for a *foreign* source with its own bind account
@@ -642,7 +643,7 @@ same `credentialsSecretName`.
 | 4 | Peer removal | *(skipped — requires live CR modification)* |
 | 5 | Status reporting | *(skipped — requires typed CRD client)* |
 | 6 | Every database, A → B and B → A | Per-database marker writes replicate both ways for **each** replicated database (db1 stays in the iteration as the positive control; skips when `DB2_CR_NAME` is unset) |
-| 7 | Per-database replication identity | `cn=replication,<suffix>` binds on the **remote** site with the shared per-database password — catches unshared Secrets (err=49) and ACL-stripped `userPassword` on the replicated entry, which marker propagation alone cannot see |
+| 7 | Per-database replication identity | `cn=repl-<db>,cn=slaptain-auth` binds on the **remote** site with the shared per-database password — catches unshared Secrets (err=49), which marker propagation alone cannot see |
 
 ### Troubleshooting
 

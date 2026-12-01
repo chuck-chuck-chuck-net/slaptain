@@ -17,22 +17,22 @@ import (
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
-// ADR-027 milestone 2: the cutover. Everything that authenticates on the
-// replication path — syncrepl stanzas, the ACL grants and olcLimits that let
-// the bound identity actually read, and the operator's CSN monitoring — names
-// the node-local identity cn=repl-<db>,cn=slaptain-auth instead of the
-// replicated-tree entry cn=replication,<suffix>.
+// ADR-027: everything that authenticates on the replication path — syncrepl
+// stanzas, the ACL grants and olcLimits that let the bound identity actually
+// read, and the operator's CSN monitoring — names the node-local identity
+// cn=repl-<db>,cn=slaptain-auth, and nothing else.
 //
-// The contract these tests pin is ADDITIVE, which is the whole reason the
-// migration is safe on a mesh whose sites upgrade one at a time: the legacy
-// identity keeps every grant it had. A provider that has cut over still
-// accepts a consumer that has not. Several tests below exist purely to fail if
-// someone later "tidies away" a legacy grant — that removal is migration step 4
-// and a separate release (ADR-027 Consequences).
+// Migration step 4 retired the replicated-tree entry cn=replication,<suffix>:
+// the operator no longer creates it and no longer grants it anything. Several
+// tests below exist to fail if a grant to it comes back — an ungranted entry
+// is inert, a granted one is a credential that rotating the Secret does not
+// revoke (it is create-only and lives in replicated data).
+
+const testExampleDBIdentity = "cn=repl-example-db,cn=slaptain-auth"
 
 func TestReplicationBindDN(t *testing.T) {
 	for _, c := range []struct{ dbName, want string }{
-		{testDBName, "cn=repl-example-db,cn=slaptain-auth"},
+		{testDBName, testExampleDBIdentity},
 		{testDefaultDB, "cn=repl-default,cn=slaptain-auth"},
 	} {
 		if got := replicationBindDN(c.dbName); got != c.want {
@@ -49,100 +49,75 @@ func TestReplicationBindDNMatchesAPI(t *testing.T) {
 	}
 }
 
-func TestLegacyReplicationBindDN(t *testing.T) {
-	if got, want := legacyReplicationBindDN(testSuffix),
-		"cn=replication,dc=example,dc=org"; got != want {
-		t.Errorf("legacyReplicationBindDN = %q, want %q", got, want)
+// The data database's operator-owned grant: the node-local identity reads; the
+// rule ends in `by * break` so the user's own spec.acls still see the request.
+func TestReplicationACLGrantsOnlyNodeLocalIdentity(t *testing.T) {
+	got := replicationACL("example-db")
+	want := `to * by dn.exact="` + testExampleDBIdentity + `" read by * break`
+	if got != want {
+		t.Errorf("replicationACL =\n  %q\nwant\n  %q", got, want)
+	}
+	if strings.Contains(got, "cn=replication,") {
+		t.Errorf("the retired cn=replication,<suffix> identity must not be granted (ADR-027 step 4):\n  %q", got)
 	}
 }
 
-// The data database's operator-owned grant. Both identities read; the rule ends
-// in `by * break` so the user's own spec.acls still see the request.
-func TestReplicationACLGrantsBothIdentities(t *testing.T) {
-	const (
-		dbName = "example-db"
-		suffix = "dc=example,dc=org"
-	)
-	got := replicationACL(dbName, suffix)
-
-	newDN := `dn.exact="cn=repl-example-db,cn=slaptain-auth" read`
-	oldDN := `dn.exact="cn=replication,dc=example,dc=org" read`
-
-	if !strings.Contains(got, newDN) {
-		t.Errorf("data ACL must grant the node-local identity (ADR-027):\n  %q", got)
-	}
-	// Additivity. If this fails, the legacy grant was removed — that is
-	// migration step 4, not this milestone, and it breaks every not-yet-upgraded
-	// consumer in the mesh.
-	if !strings.Contains(got, oldDN) {
-		t.Errorf("data ACL must STILL grant the legacy identity (ADR-027 additive migration):\n  %q", got)
-	}
-	if strings.Index(got, newDN) > strings.Index(got, oldDN) {
-		t.Errorf("the node-local identity should be named first:\n  %q", got)
-	}
-	if !strings.HasPrefix(got, "to * by ") {
-		t.Errorf("data ACL must apply to all attributes: %q", got)
-	}
-	if !strings.HasSuffix(got, "by * break") {
-		t.Errorf("data ACL must fall through to the user's ACLs (`by * break`): %q", got)
-	}
-}
-
-// The journal's grant (ADR-020). Same two identities; the rule ends in
+// The journal's grant (ADR-020): the same single identity, and the rule ends in
 // `by * none`, because nothing else may read a change journal at all.
-func TestAccesslogACLGrantsBothIdentities(t *testing.T) {
-	got := accesslogACL(testDBName, "dc=ex,dc=com")
-
-	if !strings.Contains(got, `dn.exact="cn=repl-example-db,cn=slaptain-auth" read`) {
-		t.Errorf("accesslog ACL must grant the node-local identity (ADR-020 as amended by ADR-027):\n  %q", got)
-	}
-	if !strings.Contains(got, `dn.exact="cn=replication,dc=ex,dc=com" read`) {
-		t.Errorf("accesslog ACL must STILL grant the legacy identity (additive migration):\n  %q", got)
-	}
-	if !strings.HasSuffix(got, "by * none") {
-		t.Errorf("accesslog ACL must deny everyone else outright: %q", got)
+func TestAccesslogACLGrantsOnlyNodeLocalIdentity(t *testing.T) {
+	got := accesslogACL(testDBName)
+	want := `to * by dn.exact="` + testExampleDBIdentity + `" read by * none`
+	if got != want {
+		t.Errorf("accesslogACL =\n  %q\nwant\n  %q", got, want)
 	}
 }
 
 // ADR-020's 2026-09-12 amendment: the ACL says WHO may read, olcLimits says HOW
-// MUCH. slapd's default sizelimit of 500 silently capped every syncrepl search
-// until that was found live, so an identity that is granted read without a
-// matching limits exemption reproduces a defect this project already paid for.
-// Limits select on the bind DN, so the new identity needs its own value.
-func TestReplicationLimitsCoverBothIdentities(t *testing.T) {
-	got := replicationLimits(testDBName, testSuffix)
-
-	if len(got) != 2 {
-		t.Fatalf("expected one olcLimits value per identity, got %d: %q", len(got), got)
-	}
-	wantNew := `dn.exact="cn=repl-example-db,cn=slaptain-auth" ` +
-		`time.soft=unlimited time.hard=unlimited size.soft=unlimited size.hard=unlimited`
-	wantOld := `dn.exact="cn=replication,dc=example,dc=org" ` +
-		`time.soft=unlimited time.hard=unlimited size.soft=unlimited size.hard=unlimited`
-	if got[0] != wantNew {
-		t.Errorf("first limits value =\n  %q\nwant\n  %q", got[0], wantNew)
-	}
-	if got[1] != wantOld {
-		t.Errorf("second limits value (legacy, additive) =\n  %q\nwant\n  %q", got[1], wantOld)
+// MUCH. One identity granted, one exemption — a second value would select an
+// identity nothing grants.
+func TestReplicationLimitsCoverOnlyNodeLocalIdentity(t *testing.T) {
+	got := replicationLimits(testDBName)
+	want := []string{`dn.exact="` + testExampleDBIdentity + `" ` +
+		`time.soft=unlimited time.hard=unlimited size.soft=unlimited size.hard=unlimited`}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Errorf("replicationLimits =\n  %q\nwant\n  %q", got, want)
 	}
 }
 
-// The operator's CSN monitoring binds to read contextCSN (ADR-008). It prefers
-// the node-local identity, and keeps the legacy one as a fallback so a
-// cross-site peer that has not upgraded yet still reports its lag instead of
-// going Unreachable for the length of the migration window.
-func TestCSNBindDNsPreferNodeLocal(t *testing.T) {
-	got := csnBindDNs(testDBName, testSuffix)
-	want := []string{
-		"cn=repl-example-db,cn=slaptain-auth",
-		"cn=replication,dc=example,dc=org",
+// The operator's CSN monitoring of its OWN pods (ADR-008) binds as the
+// node-local identity alone. A cross-site peer is read as the identity its
+// stanza presents — see TestPeerCSNIdentity — never as a guessed DN.
+func TestCSNBindDNsAreNodeLocalOnly(t *testing.T) {
+	got := csnBindDNs(testDBName)
+	want := []string{testExampleDBIdentity}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Errorf("csnBindDNs = %q, want %q", got, want)
 	}
-	if len(got) != len(want) {
-		t.Fatalf("csnBindDNs = %q, want %q", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("csnBindDNs[%d] = %q, want %q", i, got[i], want[i])
+}
+
+// An external peer's contextCSN is read as the SAME identity this cluster's
+// stanza for that peer binds as (externalBindIdentity): the derived node-local
+// DN with the database's password by default, and the peer's own bindDN and
+// password when set — the ADR-011 foreign-source case. Before ADR-027 step 4
+// the monitor guessed cn=replication,<suffix> with the LOCAL password, which
+// read a legacy source only when the two passwords happened to match.
+func TestPeerCSNIdentity(t *testing.T) {
+	db := databaseCSNInfo{name: testDBName, suffix: testSuffix,
+		bindDNs: csnBindDNs(testDBName), bindPW: "local-pw"}
+
+	t.Run("no override: the derived node-local identity, local password", func(t *testing.T) {
+		ep := &ldapv1alpha1.ExternalPeer{Name: "site-2"}
+		dns, pw := peerCSNIdentity(ep, "", db)
+		if len(dns) != 1 || dns[0] != testExampleDBIdentity || pw != "local-pw" {
+			t.Errorf("peerCSNIdentity = %q / %q", dns, pw)
 		}
-	}
+	})
+	t.Run("override: the peer's bindDN and the peer's password", func(t *testing.T) {
+		ep := &ldapv1alpha1.ExternalPeer{Name: "legacy", BindDN: "cn=replication,dc=legacy,dc=net",
+			BindPasswordSecretName: "legacy-pw"}
+		dns, pw := peerCSNIdentity(ep, "peer-pw", db)
+		if len(dns) != 1 || dns[0] != "cn=replication,dc=legacy,dc=net" || pw != "peer-pw" {
+			t.Errorf("peerCSNIdentity = %q / %q", dns, pw)
+		}
+	})
 }

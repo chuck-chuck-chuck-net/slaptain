@@ -376,10 +376,11 @@ Who can read `cn=Monitor`:
 - **`cn=admin,cn=config`**, which is the monitor database's rootDN;
 - **a process inside the pod on the ldapi socket** (SASL EXTERNAL), whatever its UID
   (measured for the ADR amendment);
-- **nobody else.** Anonymous and every data-tree identity get `No such object`. That
-  includes the legacy `cn=replication,<suffix>`, so `slctl ldapsearch --as
-  replication` cannot read it. Use `--as config`, plus `--database <db>` when the
-  namespace holds more than one database.
+- **nobody else.** Anonymous and every data-tree identity get `No such object`.
+
+`slctl ldapsearch --as replication` binds as the node-local identity, so it reads
+`cn=Monitor`; so does `--as config`. Add `--database <db>` when the namespace holds
+more than one database.
 
 ```bash
 slctl ldapsearch -n <ns> --as config --database <db> --pod 0 -b cn=Monitor -s one '(objectClass=*)'

@@ -50,8 +50,11 @@ type DatabaseCredentials struct {
 	// Keys (all plaintext):
 	//   - "root-password" — required. Password for cn=admin,<suffix>.
 	//   - "replication-password" — required when the cluster needs replication
-	//     (replicas > 1 OR externalPeers configured). Bind password for
-	//     cn=replication,<suffix>. May be omitted when the cluster is a single
+	//     (replicas > 1 OR externalPeers configured). Bind password for the
+	//     database's node-local replication identity,
+	//     cn=repl-<database>,cn=slaptain-auth, which the operator converges on
+	//     every pod from this key, so changing it rotates the password. May be
+	//     omitted when the cluster is a single
 	//     standalone pod with no peers.
 	//
 	// When this field is empty, the operator auto-generates a Secret named
@@ -375,15 +378,12 @@ type BootstrapSource struct {
 	// or a backup produced by another cluster).
 	// +optional
 	S3 *BootstrapS3Source `json:"s3,omitempty"`
-	// skipReplicationPasswordCheck disables the restore preflight's verification
-	// that the cluster's replication-password matches the cn=replication entry in
-	// the backup. The check is default-deny: it fails the restore on a password
-	// mismatch OR an unverifiable hash scheme (anything other than {SSHA}). Set
-	// this to true ONLY when you have accepted the consequence: if the passwords
-	// don't actually match, intra-cluster syncrepl will silently fail to
-	// authenticate after the restore and you must repair cn=replication yourself.
-	// A backup with no replication-pw-hash metadata (a foreign/legacy dump) is
-	// never checked and does not need this flag.
+	// skipReplicationPasswordCheck is deprecated and has no effect. The restore
+	// preflight no longer compares the replication-password with the backup:
+	// a restored pod replicates as its node-local identity, which the operator
+	// converges from this database's Secret, so nothing in the backup decides
+	// it (ADR-027). Still accepted so that manifests which set it keep
+	// applying; it will be removed in the next API version.
 	// +optional
 	SkipReplicationPasswordCheck bool `json:"skipReplicationPasswordCheck,omitempty"`
 }

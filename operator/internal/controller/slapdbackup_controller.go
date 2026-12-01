@@ -338,7 +338,7 @@ func (r *SlapdBackupReconciler) probeSourceSuffix(ctx context.Context, ns string
 	if tlsEnabled {
 		port = ldapsContainerPort
 	}
-	bindDNs := csnBindDNs(sd.Name, sd.Spec.Suffix)
+	bindDNs := csnBindDNs(sd.Name)
 	bindPW, err := r.replicationPassword(ctx, ns, sd)
 	if err != nil {
 		return suffixProbeError, err.Error()
@@ -358,9 +358,8 @@ func (r *SlapdBackupReconciler) probeSourceSuffix(ctx context.Context, ns string
 	}
 	defer closeConn(ctx, conn)
 	conn.SetTimeout(ldapRequestTimeout)
-	// Same candidate order as the CSN queries (csnBindDNs): the node-local
-	// identity first, the legacy one as the fallback that keeps this working
-	// against a pod the cutover has not reached yet.
+	// Same identities as the CSN queries of this cluster's own pods
+	// (csnBindDNs): the node-local replication identity.
 	var bindErr error
 	for _, dn := range bindDNs {
 		if bindErr = conn.Bind(dn, bindPW); bindErr == nil {
@@ -394,7 +393,7 @@ func (r *SlapdBackupReconciler) readSourceContextCSN(ctx context.Context, ns str
 		return nil, err
 	}
 	return queryContextCSN(ctx, host, port, tlsEnabled, sd.Spec.Suffix,
-		csnBindDNs(sd.Name, sd.Spec.Suffix), bindPW)
+		csnBindDNs(sd.Name), bindPW)
 }
 
 // replicationPassword reads a database's replication bind password from its
