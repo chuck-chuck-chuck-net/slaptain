@@ -41,18 +41,20 @@ SHARED_REPL_PW="${SHARED_REPL_PW:-mig-repl-$(openssl rand -hex 6 2>/dev/null || 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Image tag: git tag or short commit hash (with -dirty suffix).
+# GIT_TAG is what HEAD is, IMAGE_TAG how its images are addressed
+# (docs/VERSIONING.md): v0.2.1 -> 0.2.1, 09ecf10 -> sha-09ecf10. Same rule and
+# same overrides as tests/e2e.sh, from the same script, so an image `make push`
+# produced is the image this test pulls. An IMAGE_TAG from the environment is
+# used verbatim (dev images, ADR-046, carry a branch slug no GIT_TAG derives).
 if [[ -z "${GIT_TAG:-}" ]]; then
-    if exact=$(git -C "$PROJECT_ROOT" describe --tags --exact-match 2>/dev/null) && [[ -n "$exact" ]]; then
-        GIT_TAG="$exact"
-    else
-        hash=$(git -C "$PROJECT_ROOT" rev-parse --short HEAD)
-        if ! git -C "$PROJECT_ROOT" diff --quiet HEAD 2>/dev/null; then
-            GIT_TAG="${hash}-dirty"
-        else
-            GIT_TAG="$hash"
-        fi
-    fi
+    GIT_TAG="$("$PROJECT_ROOT/scripts/image-tag.sh")"
+fi
+if [[ -n "${IMAGE_TAG:-}" ]]; then
+    :
+elif [[ "$GIT_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    IMAGE_TAG="${GIT_TAG#v}"
+else
+    IMAGE_TAG="sha-${GIT_TAG}"
 fi
 
 PULL_SECRET_FILE="$SCRIPT_DIR/image-pull-secret.yaml"
@@ -74,9 +76,20 @@ EOF
 
 # ── Discovery ────────────────────────────────────────────────────────────────
 
+# The address the runner reaches NodePorts on. A node's InternalIP is the right
+# default only on single-homed nodes; on a dual-homed lab it can sit on a network
+# the runner has no route to. Same precedence as tests/e2e.sh: E2E_NODE_ACCESS_IP,
+# then the site's nodeAccessIP in lab.yaml (matched by context), then InternalIP.
 discover_node_ip() {
-    NODE_IP=$($KUBECTL get nodes \
-        -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+    NODE_IP="${E2E_NODE_ACCESS_IP:-}"
+    local lab="${E2E_CONFIG:-$PROJECT_ROOT/lab.yaml}"
+    if [[ -z "$NODE_IP" && -n "$CTX" && -f "$lab" ]] && command -v yq >/dev/null 2>&1; then
+        NODE_IP=$(CTX="$CTX" yq -r '.sites[] | select((.context // .name) == strenv(CTX)) | .nodeAccessIP // ""' "$lab")
+    fi
+    if [[ -z "$NODE_IP" ]]; then
+        NODE_IP=$($KUBECTL get nodes \
+            -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+    fi
     [[ -z "$NODE_IP" ]] && die "Could not discover node IP"
     log "Node IP: $NODE_IP"
 }
@@ -98,7 +111,7 @@ setup_operator() {
     $HELM upgrade --install slaptain "$PROJECT_ROOT/charts/operator" \
         --namespace "$NAMESPACE_OPERATOR" --create-namespace \
         --set "image.repository=$REGISTRY/$PROJECT/operator" \
-        --set "image.tag=$GIT_TAG" \
+        --set "image.tag=$IMAGE_TAG" \
         "${PULL_SECRET_HELM_ARGS[@]}"
     $KUBECTL -n "$NAMESPACE_OPERATOR" rollout status deployment/slaptain --timeout=120s
 }
@@ -221,7 +234,7 @@ EOF
 
 apply_slaptain_consumer() {
     log "Deploying slaptain (consumer-only) SlapdCluster + SlapdDatabase..."
-    # The externalPeer uses an in-cluster service DNS pointing at fake-prod's
+    # The externalPeer uses an in-cluster service DNS name pointing at fake-prod's
     # ClusterIP Service (default port 389) and plain syncrepl.
     cat <<EOF | $KUBECTL apply -f -
 ---
@@ -243,7 +256,12 @@ spec:
     mode: consumer-only
     externalPeers:
       - name: fake-prod
-        uri: "ldap://fakeprod.${NAMESPACE_FAKEPROD}.svc.cluster.local:389"
+        # Domain-relative: the pod's resolver search path supplies the
+        # cluster domain, which is not cluster.local everywhere (ADR-015).
+        uri: "ldap://fakeprod.${NAMESPACE_FAKEPROD}.svc:389"
+        # The link's coordinate in the RID matrix (ADR-031). Required on a
+        # hand-written peer; any free index below maxSites will do.
+        siteIndex: 1
         bindDN: "cn=replication,$SUFFIX"
         bindPasswordSecretName: mig-replication-pw
         syncMode: plain
