@@ -4585,3 +4585,50 @@ Reported by Dominik, 2026-11-29, while designing soliton's in-place restore (its
 **Proposed fix:** refuse instead of queueing. A `SlapdRestore` created while another restore (or a `bootstrapFrom`) is active for the cluster goes terminal at once, `Failed` with "another restore is running: <name>". It never starts, and nothing is touched. Whoever still wants it creates a new one after looking at the result of the first. The refusal is decided at pick-up, so ordering by creation time no longer matters.
 
 **Done when:** an e2e spec creates two `SlapdRestore`s back to back; the first completes, the second ends `Failed` with the reason, and the directory holds the first one's artifact. `docs/BACKUP.md` says "refused" instead of "queue".
+
+---
+
+## The default session-log source names a journal that does not exist
+
+Unset `spec.replication.syncprovSessionlogSource` resolves to `Accesslog`
+(`3328355`), and `desiredSessionlog` checks neither `deltaSync` nor
+`replication.enabled`. A database without delta-syncrepl has no
+`cn=accesslog-<db>`, yet `<cluster>-startup-config` declares it as the source.
+
+Observed 2026-12-02 on the e2e-migration fixture: the `deltaSync: false`
+`fakeprod-db` reports `StartupConfigConverged=False/RestartRequired` (live
+`<absent>`, declared `cn=accesslog-fakeprod-db`).
+
+- **Not dangerous at startup:** the init container refuses the value ("names
+  no configured database", `startup_config.py` R4) and slapd starts with the
+  configuration it had. `planSessionlog` keeps the in-memory log, because the
+  replacement never arrives.
+- **But a false condition that no restart can clear.** It tells the operator
+  of a plain-syncrepl database to restart a pod for a change that cannot land.
+- **The CRD documentation contradicts the code.** It still calls `InMemory`
+  the default and "what an unset field means".
+- **Unchecked:**
+  - whether a non-replicated database is affected the same way;
+  - whether the consumer-only `slaptain-db`'s `NoReachablePod` for overlays
+    it does not have (`StartupConfigConverged`, `AccesslogPurgeConverged`) is
+    the same family.
+
+Likely fix: the unset default resolves to `Accesslog` only where a journal
+exists (replicated, delta), otherwise to `InMemory` — decided in
+`desiredSessionlog`, so the startup table and the live half cannot disagree.
+Needs the root-cause pass first.
+
+---
+
+## e2e-migration.sh's teardown deletes every slaptain CRD on the cluster
+
+`teardown_all` (and therefore `all`) deletes the `slapdclusters`,
+`slapddatabases` and `slapdschemas` CRDs, which deletes every resource of
+those kinds in every namespace. It also installs the operator as release
+`slaptain` in `slaptain-system`, the release `tests/e2e.sh` uses for the
+mesh fixture, with no site name. So running it on a site that holds anything
+else either destroys that or replaces the site's operator.
+
+Harmless only while it runs on an otherwise empty cluster. It has to be
+scoped (own namespaces only, no CRD deletion, and a shared operator or one of
+its own) before it can run as part of a routine suite on a mesh site.
