@@ -575,3 +575,26 @@ does: genesis waits for every declared site to answer, even empty. The e2e lane
 installs every site and never hits it. The interim escape is writing
 `olcReadOnly: FALSE` by hand, which the operator reads as released; it works
 and leaves no audit trail, which is what `SlapdForceWritable` adds.
+
+## Amendment (2026-12-03): what the repro has to build
+
+Test discipline item 1 asks for a write "the instant it answers". That alone
+does not reproduce the defect, measured on a three-pod single site: a write
+that landed in the middle of the rebuilt pod's first refresh lost nothing,
+because that refresh had started with an empty cookie and delivered everything
+its provider held. Only the refreshes started after the write carried a cookie
+with the write's CSN under the pod's own serverID, and from then on no provider
+sent an older entry under it.
+
+So an entry is lost when the provider that served the first refresh did not
+yet have it: the pod died while its latest writes had reached some peers and
+not others. That is ordinary replication lag, and it matches the 2026-10-16
+measurement, whose missing entries were written "shortly before its disk was
+destroyed", under load.
+
+The e2e builds that lag with NetworkPolicies on three RW pods. The pod to be
+rebuilt writes while one peer is cut off, its last writes reach the other peer
+only, and after the rebuild its only reachable provider is the peer that lacks
+them. The cut is proven on the path it blocks, with a canary entry, before the
+spec relies on it: a policy governs new connections only, and on the lab a
+label change took over 15 s to reach a pod's identity on one node.

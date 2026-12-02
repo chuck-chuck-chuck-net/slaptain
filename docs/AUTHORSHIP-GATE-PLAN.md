@@ -72,12 +72,15 @@ ordinal not listed), so a hold-everything implementation cannot pass.
 6. **The write endpoint** fills `heldReadOnly` in `eligibleForWrites`
    (`writeservice.go`) from that list, so the rotating writer skips a held pod.
 
-**Red first (e2e):** destroy **pod-0**'s three PVCs (`dataloss_recovery_test.go`
-targets `slapd-1` today), write to it the instant a write is accepted, and
-assert that the entries pod-0 authored before the loss come back. Shown red on
-current code, the 2026-10-16 measurement as a test. A second spec asserts the
-held state is legible: the condition names the pod while it is held, and a
-write to it is refused with `unwillingToPerform`.
+**Red first (e2e):** `tests/e2e/authorship_gate_test.go`. Writing early on a
+rebuilt pod-0 is not enough: measured green on current code, because a write
+landing mid-refresh loses nothing (ADR-036 amendment of 2026-12-03). The spec
+builds the lag with NetworkPolicies on three RW pods: pod-0 writes while
+slapd-2 is cut off, so its entries reach slapd-1 only; slapd-1 then refuses the
+rebuilt pod-0, whose only provider is slapd-2; pod-0 takes a write; the cuts go;
+the entries must come back. The cuts select pods by a role label the spec sets,
+because Cilium leaves the StatefulSet's per-pod labels out of identity, and the
+cut is proven with a canary entry before the spec relies on it.
 
 ## Phase 3: the init container stamps a lost data volume
 
