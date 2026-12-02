@@ -16,6 +16,15 @@ limitations under the License.
 
 package controller
 
+import (
+	"fmt"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
+)
+
 // The authorship gate's decision (ADR-036 decisions 2 and 3, as amended
 // 2026-12-02).
 //
@@ -169,4 +178,93 @@ func sidValue(csns []string, sid int) (string, bool) {
 		}
 	}
 	return best, true
+}
+
+// ── What to write, and what to say ──────────────────────────────────────────
+
+// conditionAuthorshipRecovered is the SlapdDatabase condition naming the pods
+// whose data database is held read-only (ADR-036 decision 7, as amended).
+const conditionAuthorshipRecovered = "AuthorshipRecovered"
+
+// Condition reasons.
+const (
+	authorshipCondHeld        = "Held"
+	authorshipCondNotAssessed = "NotAssessed"
+	authorshipCondRecovered   = "Recovered"
+)
+
+// readOnlyWrite decides the value to write to a data database's olcReadOnly
+// on a read-write pod, or "" for no write. It is the attribute's only writer,
+// so ADR-010's consumer-only mode and ADR-036's gate compose as one predicate:
+//
+//	desired TRUE  ⇔  consumerOnly  ∨  (current = TRUE  ∧  ¬released)
+//
+// olcReadOnly is itself the gate's state. A database is born TRUE (the ADD,
+// the init container's stamp, the restore Job's stamp) and released here, once,
+// by writing FALSE; release is one-way (decision 4), so FALSE or unset means
+// released and is never re-gated, and FALSE is never written over FALSE.
+//
+// verdict is nil when the gate was not evaluated this pass, which changes
+// nothing.
+func readOnlyWrite(consumerOnly bool, current string, verdict *authorshipVerdict) string {
+	held := strings.EqualFold(current, olcTrue)
+	switch {
+	case consumerOnly && !held:
+		return olcTrue
+	case consumerOnly:
+		return ""
+	case held && verdict != nil && verdict.Release:
+		return olcFalse
+	default:
+		return ""
+	}
+}
+
+// authorshipCondition renders this pass's holds as the AuthorshipRecovered
+// condition. unassessed names read-write pods whose olcReadOnly could not be
+// read this pass: they never count toward True (ADR-025's rule), and a
+// positive hold elsewhere is reported first.
+func authorshipCondition(holds []ldapv1alpha1.AuthorshipHold, unassessed []string) metav1.Condition {
+	cond := metav1.Condition{
+		Type:               conditionAuthorshipRecovered,
+		LastTransitionTime: metav1.Now(),
+	}
+	var notAssessed string
+	if len(unassessed) > 0 {
+		notAssessed = fmt.Sprintf("not assessed this pass: %s", strings.Join(unassessed, ", "))
+	}
+	switch {
+	case len(holds) > 0:
+		parts := make([]string, 0, len(holds)+1)
+		for _, h := range holds {
+			parts = append(parts, describeHold(h))
+		}
+		if notAssessed != "" {
+			parts = append(parts, notAssessed)
+		}
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = authorshipCondHeld
+		cond.Message = "read-only until the pod's own history is back (ADR-036): " +
+			strings.Join(parts, "; ")
+	case notAssessed != "":
+		cond.Status = metav1.ConditionUnknown
+		cond.Reason = authorshipCondNotAssessed
+		cond.Message = notAssessed
+	default:
+		cond.Status = metav1.ConditionTrue
+		cond.Reason = authorshipCondRecovered
+		cond.Message = "no read-write pod is held read-only"
+	}
+	return cond
+}
+
+func describeHold(h ldapv1alpha1.AuthorshipHold) string {
+	s := fmt.Sprintf("%s (serverID %d): %s", h.Pod, h.ServerID, h.Reason)
+	if h.WaitingFor != "" {
+		s += fmt.Sprintf(", waiting for %s reported by %s", h.WaitingFor, h.ReportedBy)
+	}
+	if len(h.Missing) > 0 {
+		s += fmt.Sprintf(", could not ask %s", strings.Join(h.Missing, ", "))
+	}
+	return s
 }

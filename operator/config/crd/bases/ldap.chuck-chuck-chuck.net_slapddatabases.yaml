@@ -823,6 +823,58 @@ spec:
                 items:
                   type: string
                 type: array
+              authorshipHolds:
+                description: |-
+                  authorshipHolds lists the read-write pods on which this database is held
+                  read-only because the pod has not yet recovered the entries it authored
+                  itself (ADR-036). Empty when nothing is held. Recomputed every pass; the
+                  SlapdCluster controller reads it to keep held pods out of the rotating
+                  write endpoint (ADR-037).
+                items:
+                  description: |-
+                    AuthorshipHold is one pod on which a database is held read-only by the
+                    authorship gate (ADR-036): it was created, rebuilt or restored, and not every
+                    witness has yet shown that the pod's own history is back.
+                  properties:
+                    missing:
+                      description: |-
+                        missing names the witnesses that could not be asked: local pods, then
+                        declared remote sites.
+                      items:
+                        type: string
+                      type: array
+                    ordinal:
+                      description: ordinal is the pod's StatefulSet ordinal.
+                      format: int32
+                      type: integer
+                    pod:
+                      description: pod is the read-write pod's name.
+                      type: string
+                    reason:
+                      description: |-
+                        reason is Behind (a witness remembers a later write under this serverID),
+                        WitnessesMissing (a witness could not be asked) or NoServerID.
+                      type: string
+                    reportedBy:
+                      description: reportedBy names the witness that reported waitingFor.
+                      type: string
+                    serverID:
+                      description: serverID is the pod's olcServerID, whose contextCSN
+                        value is compared.
+                      format: int32
+                      type: integer
+                    waitingFor:
+                      description: |-
+                        waitingFor is the contextCSN value under this serverID the pod has to
+                        reach, set when reason is Behind.
+                      type: string
+                  required:
+                  - ordinal
+                  - pod
+                  - reason
+                  - serverID
+                  type: object
+                type: array
               conditions:
                 description: conditions holds standard Kubernetes condition entries.
                 items:

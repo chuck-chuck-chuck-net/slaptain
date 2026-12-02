@@ -17,9 +17,16 @@ limitations under the License.
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/go-ldap/ldap/v3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
 // gateCSN spells a contextCSN value the way slapd writes one: a timestamp,
@@ -249,6 +256,140 @@ func TestDecideAuthorship(t *testing.T) {
 			got := decideAuthorship(tc.ev)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("decideAuthorship()\n got  %+v\n want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// readOnlyWrite is the one writer of olcReadOnly (ADR-036 Consequences, "one
+// predicate in one place"): consumer-only is always read-only, a peer-mode
+// database is read-only only while it is held, and release is one-way.
+func TestReadOnlyWrite(t *testing.T) {
+	release := &authorshipVerdict{Release: true}
+	hold := &authorshipVerdict{Reason: authorshipReasonBehind}
+
+	cases := []struct {
+		name         string
+		consumerOnly bool
+		current      string
+		verdict      *authorshipVerdict
+		want         string
+	}{
+		{"consumer-only, unset: made read-only", true, "", nil, olcTrue},
+		{"consumer-only, FALSE: made read-only (demotion)", true, olcFalse, nil, olcTrue},
+		{"consumer-only, already TRUE: nothing", true, olcTrue, nil, ""},
+		{"consumer-only is never released by the gate", true, olcTrue, release, ""},
+		{"peer, held, gate releases: FALSE", false, olcTrue, release, olcFalse},
+		{"peer, held, gate holds: nothing", false, olcTrue, hold, ""},
+		{"peer, held, not assessed this pass: nothing", false, olcTrue, nil, ""},
+		{"peer, held, lower-case value still counts as held", false, "true", release, olcFalse},
+		// One-way: a released database is never re-gated, whatever a verdict
+		// would say, and FALSE is never written redundantly.
+		{"peer, released (FALSE): nothing, even on a hold", false, olcFalse, hold, ""},
+		{"peer, released (unset): nothing", false, "", release, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readOnlyWrite(tc.consumerOnly, tc.current, tc.verdict); got != tc.want {
+				t.Errorf("readOnlyWrite(%v, %q, %+v) = %q, want %q",
+					tc.consumerOnly, tc.current, tc.verdict, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAuthorshipCondition(t *testing.T) {
+	held := ldapv1alpha1.AuthorshipHold{
+		Pod: testPod0, Ordinal: 0, ServerID: 1, Reason: authorshipReasonBehind,
+		WaitingFor: "20261203000000.000000Z#000000#001#000000", ReportedBy: testPod1,
+	}
+	missing := ldapv1alpha1.AuthorshipHold{
+		Pod: testPod2, Ordinal: 2, ServerID: 3, Reason: authorshipReasonIncomplete,
+		Missing: []string{testPod1, testSite2},
+	}
+
+	cases := []struct {
+		name       string
+		holds      []ldapv1alpha1.AuthorshipHold
+		unassessed []string
+		status     metav1.ConditionStatus
+		reason     string
+		mentions   []string
+	}{
+		{"nothing held", nil, nil, metav1.ConditionTrue, authorshipCondRecovered, nil},
+		{"a pod behind names pod, serverID, target and witness",
+			[]ldapv1alpha1.AuthorshipHold{held}, nil, metav1.ConditionFalse, authorshipCondHeld,
+			[]string{testPod0, "serverID 1", held.WaitingFor, testPod1}},
+		{"a pod missing witnesses names them",
+			[]ldapv1alpha1.AuthorshipHold{missing}, nil, metav1.ConditionFalse, authorshipCondHeld,
+			[]string{testPod2, testPod1, testSite2}},
+		{"held wins over unassessed, and still names the unassessed",
+			[]ldapv1alpha1.AuthorshipHold{held}, []string{testPod2}, metav1.ConditionFalse, authorshipCondHeld,
+			[]string{testPod0, testPod2}},
+		// Unreadable evidence never counts toward True (ADR-025's rule).
+		{"nothing held but a pod unassessed: Unknown, naming it",
+			nil, []string{testPod2}, metav1.ConditionUnknown, authorshipCondNotAssessed,
+			[]string{testPod2}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := authorshipCondition(tc.holds, tc.unassessed)
+			if c.Type != conditionAuthorshipRecovered || c.Status != tc.status || c.Reason != tc.reason {
+				t.Fatalf("got %s=%s/%s, want %s=%s/%s (message %q)",
+					c.Type, c.Status, c.Reason, conditionAuthorshipRecovered, tc.status, tc.reason, c.Message)
+			}
+			for _, m := range tc.mentions {
+				if !strings.Contains(c.Message, m) {
+					t.Errorf("message %q does not mention %q", c.Message, m)
+				}
+			}
+		})
+	}
+}
+
+// heldOrdinals feeds the write endpoint: any database of THIS cluster holding
+// a pod read-only takes that pod out of the writer rotation.
+func TestHeldOrdinals(t *testing.T) {
+	db := func(cluster string, ordinals ...int32) ldapv1alpha1.SlapdDatabase {
+		var d ldapv1alpha1.SlapdDatabase
+		d.Spec.ClusterRef = cluster
+		for _, o := range ordinals {
+			d.Status.AuthorshipHolds = append(d.Status.AuthorshipHolds, ldapv1alpha1.AuthorshipHold{Ordinal: o})
+		}
+		return d
+	}
+	got := heldOrdinals([]ldapv1alpha1.SlapdDatabase{
+		db("slapd", 0), db("slapd", 2), db("slapd"), db("other", 1),
+	}, "slapd")
+	want := map[int32]bool{0: true, 2: true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("heldOrdinals = %v, want %v (another cluster's hold must not count)", got, want)
+	}
+}
+
+// A witness without the database, or with an empty one, answers noSuchObject
+// and holds nothing; any other failure is no answer at all, and holds.
+func TestWitnessFrom(t *testing.T) {
+	noSuch := fmt.Errorf("search contextCSN: %w", ldap.NewError(ldap.LDAPResultNoSuchObject, errors.New("no such object")))
+	refused := fmt.Errorf("dial: %w", errors.New("connection refused"))
+	busy := fmt.Errorf("search: %w", ldap.NewError(ldap.LDAPResultBusy, errors.New("busy")))
+	csns := []string{gateCSN("20261203000000", 1)}
+
+	cases := []struct {
+		name string
+		csns []string
+		err  error
+		want witnessReading
+	}{
+		{"a vector", csns, nil, witnessReading{Name: "w", Answered: true, ContextCSN: csns}},
+		{"noSuchObject, wrapped, is an empty answer", nil, noSuch, witnessReading{Name: "w", Answered: true}},
+		{"a refused dial is no answer", nil, refused, witnessReading{Name: "w"}},
+		{"any other LDAP error is no answer", nil, busy, witnessReading{Name: "w"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := witnessFrom("w", tc.csns, tc.err); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("witnessFrom = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

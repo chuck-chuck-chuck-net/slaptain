@@ -170,10 +170,19 @@ func (r *SlapdClusterReconciler) reconcileWriteService(
 	// slot's purge is still running, so a connection no older than the lead
 	// never delivers into the purge that starts at the boundary.
 	slot := writerSlot(now, plan.LeadTime, plan.SlotLength, plan.Replicas)
-	// heldReadOnly is ADR-036's authorship gate. It is Proposed and populates
-	// nothing, so the term is inert; it is passed rather than omitted so the
-	// day it lands is a change at one call site.
-	writer, ok := writeTarget(slot, plan.Replicas, plan.SlotsFromWriteToPurge, eligibleForWrites(ready, nil))
+	// ADR-036's authorship gate: a pod holding any of this cluster's databases
+	// read-only would refuse the writes the endpoint sends it. Unreadable
+	// databases add no hold; readiness already guards the pod, and a hold
+	// missed here costs refused writes, never lost ones.
+	held := map[int32]bool{}
+	dbs := &ldapv1alpha1.SlapdDatabaseList{}
+	if err := r.List(ctx, dbs, client.InNamespace(sc.Namespace)); err != nil {
+		log.Info("could not read the databases' authorship holds; no pod is excluded for one",
+			"cluster", sc.Name, "err", err)
+	} else {
+		held = heldOrdinals(dbs.Items, sc.Name)
+	}
+	writer, ok := writeTarget(slot, plan.Replicas, plan.SlotsFromWriteToPurge, eligibleForWrites(ready, held))
 
 	// The requeue fires when the WRITER changes — one lead before the next slot
 	// boundary — not when the purge grid turns over.
@@ -304,4 +313,19 @@ func (r *SlapdClusterReconciler) fleetWriteService(sc *ldapv1alpha1.SlapdCluster
 	}
 	svc.Spec.Selector = selectorLabels(sc.Name)
 	return svc
+}
+
+// heldOrdinals is the set of read-write ordinals on which any of the cluster's
+// databases is held read-only by the authorship gate (ADR-036).
+func heldOrdinals(dbs []ldapv1alpha1.SlapdDatabase, cluster string) map[int32]bool {
+	held := map[int32]bool{}
+	for _, db := range dbs {
+		if db.Spec.ClusterRef != cluster {
+			continue
+		}
+		for _, h := range db.Status.AuthorshipHolds {
+			held[h.Ordinal] = true
+		}
+	}
+	return held
 }

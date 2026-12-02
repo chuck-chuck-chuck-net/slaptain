@@ -75,6 +75,11 @@ type SlapdDatabaseReconciler struct {
 	// Prometheus collector to render on scrape (ADR-033 decision 3). Injected,
 	// never a package-level global; nil is legal and records nothing.
 	Observations *obsmetrics.Store[obsmetrics.DatabaseObservation]
+	// APIReader reads objects the cache does not hold and must not start
+	// holding: the data PVCs the authorship gate counts as witnesses
+	// (ADR-036, ADR-044). Nil means no PVC can be read, and a held database
+	// then stays held, naming the witnesses it could not count.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=ldap.chuck-chuck-chuck.net,resources=slapddatabases,verbs=get;list;watch;create;update;patch;delete
@@ -251,7 +256,7 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// reconcile completed: reconcileReplication writes syncrepl stanzas only
 	// to these — see the comment on its healthyPods parameter. startupObs
 	// carries one startup-only observation per READ-WRITE pod (ADR-034 R3).
-	appliedPods, failedPods, healthyPods, startupObs, purgeObs :=
+	appliedPods, failedPods, healthyPods, startupObs, purgeObs, authObs :=
 		r.applyToPods(ctx, sc, sd, configPW, rootPW)
 
 	// Track whether any step was incomplete — forces requeue even if database
@@ -383,6 +388,13 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	setCondition(&sd.Status.Conditions,
 		accesslogPurgeConvergedFor(sd, evaluateRotation(sc), purgeObs))
 
+	// ADR-036: which read-write pods hold this database read-only until their
+	// own history is back. Recomputed wholly from this pass (ADR-001); a pod
+	// whose olcReadOnly could not be read never counts toward True.
+	holds, unassessed := authorshipOutcome(authObs)
+	sd.Status.AuthorshipHolds = holds
+	setCondition(&sd.Status.Conditions, authorshipCondition(holds, unassessed))
+
 	// 11. Update status. The precedence lives in databasePhase, which is pure
 	//      and therefore assertable — inline here it was dead in every test,
 	//      because the envtest fixtures have no pods at all.
@@ -425,6 +437,7 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 	configPW, rootPW string,
 ) (appliedPods, failedPods []string, healthyPods map[string]bool,
 	startupObs []startupConfigObservation, purgeObs []purgePhaseObservation,
+	authObs []authorshipObservation,
 ) {
 	log := logf.FromContext(ctx)
 	// replicas is n, and it is spec.replicas — DECLARED, never observed. The
@@ -458,10 +471,12 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 			podName, headlessSvc, sc.Namespace, r.ClusterDomain)
 		obs := startupConfigObservation{pod: podName}
 		pobs := purgePhaseObservation{pod: podName}
+		aobs := authorshipObservation{pod: podName}
 		err := r.reconcilePodDatabase(ctx, host, configPW, rootPW, sd, sc, false, i, &obs,
-			rotation, &pobs)
+			rotation, &pobs, &aobs)
 		startupObs = append(startupObs, obs)
 		purgeObs = append(purgeObs, pobs)
+		authObs = append(authObs, aobs)
 		if err != nil {
 			log.Info("database reconcile skipped for pod (will retry)",
 				"pod", podName, "err", err)
@@ -485,7 +500,7 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 			// all (ADR-019 R3), so it has no purge phase to take and must never
 			// count toward either verdict.
 			if err := r.reconcilePodDatabase(ctx, host, configPW, rootPW, sd, sc, true, i, nil,
-				rotation, nil); err != nil {
+				rotation, nil, nil); err != nil {
 				log.Info("database reconcile skipped for read-only pod (will retry)",
 					"pod", podName, "err", err)
 				failedPods = append(failedPods, podName)
@@ -495,7 +510,7 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 			}
 		}
 	}
-	return appliedPods, failedPods, healthyPods, startupObs, purgeObs
+	return appliedPods, failedPods, healthyPods, startupObs, purgeObs, authObs
 }
 
 // reconcileSeed is step 8 for a database that still needs its seed. It
@@ -709,6 +724,7 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 	startupObs *startupConfigObservation,
 	rotation rotationPlan,
 	purgeObs *purgePhaseObservation,
+	authObs *authorshipObservation,
 ) error {
 	log := logf.FromContext(ctx)
 
@@ -788,7 +804,10 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 		log.Info("creating database", "host", host, "suffix", sd.Spec.Suffix,
 			"consumerOnly", sc.IsConsumerOnly())
 		ensureMonitorBeforeDBAdd(ctx, conn, host)
-		dataDN, err = r.createDatabase(conn, sd, sc, rootPW)
+		// A read-write pod's data database is born read-only (ADR-036
+		// decision 1): released below, in this same pass when nothing
+		// remembers this pod's serverID, which is every green-field case.
+		dataDN, err = r.createDatabase(conn, sd, sc, rootPW, sc.IsConsumerOnly() || !readOnly)
 		if err != nil {
 			return fmt.Errorf("create database at %s: %w", host, err)
 		}
@@ -880,16 +899,17 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 		}
 	}
 
-	// Align olcReadOnly on the data DB to the cluster's current mode. In
-	// consumer-only mode the data DB rejects client writes; in peer mode it
-	// accepts them. This is the load-bearing step for in-place mode
-	// promotion/demotion (ADR-010 3d) — at each reconcile, the current
-	// olcReadOnly value is read and ldapmodify'd to match desired only when
-	// it differs (idempotent).
+	// olcReadOnly on the data DB has one writer, deciding from two drivers
+	// (ADR-036 Consequences): consumer-only mode (ADR-010, the load-bearing
+	// step for in-place demotion) and the authorship gate, which releases a
+	// database born read-only once its pod's own history is back. Release is
+	// one-way, so a released database is never touched again.
 	if !readOnly {
-		desiredReadOnly := sc.IsConsumerOnly()
-		if err := r.ensureReadOnly(ctx, conn, host, dataDN, desiredReadOnly); err != nil {
-			return fmt.Errorf("ensure olcReadOnly at %s: %w", host, err)
+		if authObs == nil {
+			authObs = &authorshipObservation{pod: podName}
+		}
+		if err := r.convergeReadOnly(ctx, conn, host, dataDN, configPW, rootPW, sd, sc, ordinal, authObs); err != nil {
+			return fmt.Errorf("converge olcReadOnly at %s: %w", host, err)
 		}
 	}
 
@@ -1046,50 +1066,6 @@ func (r *SlapdDatabaseReconciler) convergeProviderInfra(
 	return dataDN, nil
 }
 
-// ensureReadOnly aligns the data DB's olcReadOnly attribute to the desired
-// state. Idempotent: reads the current value and modifies only when it differs.
-// In consumer-only mode (ADR-010) we set TRUE so clients can't write; in peer
-// mode we explicitly set FALSE so a demoted-then-promoted cluster doesn't
-// inherit a stale TRUE. The explicit "FALSE" write matters because slapd
-// treats missing and FALSE as equivalent, but ldapmodify Replace on a missing
-// attribute would error; we use Replace which slapd accepts as "set to this
-// value, creating if needed."
-func (r *SlapdDatabaseReconciler) ensureReadOnly(
-	ctx context.Context,
-	conn *ldap.Conn,
-	host, dataDN string,
-	desired bool,
-) error {
-	log := logf.FromContext(ctx)
-
-	sr, err := conn.Search(ldap.NewSearchRequest(
-		dataDN, ldap.ScopeBaseObject, ldap.NeverDerefAliases,
-		1, 0, false, "(objectClass=*)", []string{"olcReadOnly"}, nil,
-	))
-	if err != nil {
-		return fmt.Errorf("read olcReadOnly: %w", err)
-	}
-	if len(sr.Entries) == 0 {
-		return fmt.Errorf("no entry at %s", dataDN)
-	}
-
-	current := sr.Entries[0].GetEqualFoldAttributeValue("olcReadOnly")
-	desiredStr := olcFalse
-	if desired {
-		desiredStr = olcTrue
-	}
-	// slapd normalizes missing → FALSE for boolean attributes; treat the two
-	// as equivalent so we don't write FALSE on every reconcile.
-	if (current == "" && !desired) || current == desiredStr {
-		return nil
-	}
-
-	log.Info("aligning olcReadOnly", "host", host, "from", current, "to", desiredStr)
-	modReq := ldap.NewModifyRequest(dataDN, nil)
-	modReq.Replace("olcReadOnly", []string{desiredStr})
-	return guardedModify(conn, modReq)
-}
-
 // createDatabase adds a new olcDatabase={N}mdb entry to cn=config.
 // In consumer-only mode (ADR-010), the new entry is marked olcReadOnly=TRUE
 // so client writes are rejected; data still arrives via syncrepl.
@@ -1098,6 +1074,7 @@ func (r *SlapdDatabaseReconciler) createDatabase(
 	sd *ldapv1alpha1.SlapdDatabase,
 	sc *ldapv1alpha1.SlapdCluster,
 	rootPW string,
+	bornReadOnly bool,
 ) (string, error) {
 	rootDN := sd.Spec.RootDN
 	if rootDN == "" {
@@ -1168,10 +1145,12 @@ func (r *SlapdDatabaseReconciler) createDatabase(
 	// searches on). spec.indices adds to this; it cannot take it away.
 	addReq.Attribute("olcDbIndex", planDataBaselineIndices(nil))
 
-	// Consumer-only mode: stamp olcReadOnly=TRUE on the data DB so the cluster
-	// rejects client writes while still accepting syncrepl updates from
-	// externalPeers. See ADR-010.
-	if sc.IsConsumerOnly() {
+	// Born read-only: in consumer-only mode for good (ADR-010), on any
+	// read-write pod until the authorship gate releases it (ADR-036). In the
+	// ADD itself, so there is no instant at which the database exists and
+	// accepts a write. Syncrepl writes through the backend, not the frontend,
+	// so the database keeps filling either way.
+	if bornReadOnly {
 		addReq.Attribute("olcReadOnly", []string{olcTrue})
 	}
 

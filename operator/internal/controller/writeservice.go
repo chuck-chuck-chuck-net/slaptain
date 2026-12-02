@@ -307,11 +307,10 @@ func nextSlotBoundary(now time.Time, t time.Duration) time.Duration {
 //
 // heldReadOnly is ADR-036's authorship gate: a rebuilt pod that has not
 // recovered its own authorship is read-only, and pointing writes at it would
-// produce exactly the unwillingToPerform the gate exists to produce. ADR-036 is
-// still PROPOSED and nothing populates this map, so the term is inert by
-// construction — an empty or nil map changes no outcome. It is written as a
-// seam, never as a dependency that blocks: the rotation must work today, and
-// must not need editing the day the gate lands.
+// produce exactly the unwillingToPerform the gate exists to produce. The
+// SlapdCluster controller fills it from the databases' status.authorshipHolds
+// (heldOrdinals); an empty or nil map changes no outcome, so a hold that could
+// not be read costs refused writes, never a rotation that stops.
 //
 // Decision 4's remaining promotion terms — a provider still working off its
 // purge backlog, its replication lag, or a recent absence — join here when they
@@ -335,9 +334,8 @@ func eligibleForWrites(ready map[int32]bool, heldReadOnly map[int32]bool) func(i
 		if !ready[ordinal] {
 			return false
 		}
-		// ADR-036's authorship gate. Nothing populates this map today, so a nil
-		// one and an empty one must change no outcome at all; the seam is inert
-		// by construction rather than by a branch.
+		// ADR-036's authorship gate. A nil map and an empty one change no
+		// outcome; the term is inert by construction rather than by a branch.
 		return !heldReadOnly[ordinal]
 	}
 }

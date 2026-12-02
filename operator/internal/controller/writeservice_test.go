@@ -654,7 +654,7 @@ func TestEligibleForWrites(t *testing.T) {
 		{
 			name:  "an empty authorship-hold map changes nothing",
 			ready: allReady(3), heldReadOnly: map[int32]bool{}, ordinal: 1, want: true,
-			because: "ADR-036 is Proposed and populates nothing; the seam must be inert, never a dependency that blocks",
+			because: "an empty hold map is what a pass with no held pod, or no readable hold, passes; it must change no outcome",
 		},
 		{
 			name:  "a pod held read-only by the authorship gate may not take writes",
@@ -692,8 +692,8 @@ func TestEligibleForWrites(t *testing.T) {
 }
 
 // The ADR-036 seam is inert, swept over the whole grid rather than sampled.
-// Nothing populates heldReadOnly today, so a nil map and an empty map must
-// choose the same writer for every fleet size, slot and offset — otherwise the
+// A pass with no held pod passes an empty map, and a nil one must mean the
+// same: both must choose the same writer for every fleet size, slot and offset — otherwise the
 // rotation's behaviour depends on which of two spellings of "nothing" the
 // caller happened to pass, which is the kind of difference that only ever shows
 // up in production.
@@ -709,8 +709,7 @@ func TestEligibleForWritesAuthorshipSeamIsInert(t *testing.T) {
 				gotEmpty, okEmpty := writeTarget(slot, n, d, eligibleForWrites(ready, empty))
 				if gotNil != gotEmpty || okNil != okEmpty {
 					t.Fatalf("n=%d slot=%d d=%d: nil heldReadOnly chose (%d, %v) and an empty one chose "+
-						"(%d, %v) — ADR-036's gate is Proposed and populates neither, so it must change "+
-						"no outcome at all", n, slot, d, gotNil, okNil, gotEmpty, okEmpty)
+						"(%d, %v) — neither holds a pod, so they must not differ", n, slot, d, gotNil, okNil, gotEmpty, okEmpty)
 				}
 			}
 		}

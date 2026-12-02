@@ -20,6 +20,16 @@ rules:
       - get
       - list
       - watch
+  # persistentvolumeclaims: the authorship gate counts a pod as a witness only
+  # if its data PVC exists (ADR-036). Read directly, never watched: the PVCs
+  # carry no cluster label, so a cache could only hold them cluster-wide
+  # (ADR-044).
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumeclaims
+    verbs:
+      - get
   - apiGroups:
       - ""
     resources:

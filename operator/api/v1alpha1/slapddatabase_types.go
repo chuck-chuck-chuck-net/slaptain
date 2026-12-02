@@ -767,6 +767,13 @@ type SlapdDatabaseStatus struct {
 	// whether to write anything — in particular it is NOT an input to seeding.
 	// +optional
 	DataObserved bool `json:"dataObserved,omitempty"`
+	// authorshipHolds lists the read-write pods on which this database is held
+	// read-only because the pod has not yet recovered the entries it authored
+	// itself (ADR-036). Empty when nothing is held. Recomputed every pass; the
+	// SlapdCluster controller reads it to keep held pods out of the rotating
+	// write endpoint (ADR-037).
+	// +optional
+	AuthorshipHolds []AuthorshipHold `json:"authorshipHolds,omitempty"`
 	// observedGeneration is the .metadata.generation the controller last reconciled.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -775,6 +782,32 @@ type SlapdDatabaseStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// AuthorshipHold is one pod on which a database is held read-only by the
+// authorship gate (ADR-036): it was created, rebuilt or restored, and not every
+// witness has yet shown that the pod's own history is back.
+type AuthorshipHold struct {
+	// pod is the read-write pod's name.
+	Pod string `json:"pod"`
+	// ordinal is the pod's StatefulSet ordinal.
+	Ordinal int32 `json:"ordinal"`
+	// serverID is the pod's olcServerID, whose contextCSN value is compared.
+	ServerID int32 `json:"serverID"`
+	// reason is Behind (a witness remembers a later write under this serverID),
+	// WitnessesMissing (a witness could not be asked) or NoServerID.
+	Reason string `json:"reason"`
+	// waitingFor is the contextCSN value under this serverID the pod has to
+	// reach, set when reason is Behind.
+	// +optional
+	WaitingFor string `json:"waitingFor,omitempty"`
+	// reportedBy names the witness that reported waitingFor.
+	// +optional
+	ReportedBy string `json:"reportedBy,omitempty"`
+	// missing names the witnesses that could not be asked: local pods, then
+	// declared remote sites.
+	// +optional
+	Missing []string `json:"missing,omitempty"`
 }
 
 // +kubebuilder:object:root=true
