@@ -319,7 +319,9 @@ legible, not mute; the whole defect being fixed here is one that said nothing.
   `s` in `(B, T]` — the remote site's own convergence lag — rather than the whole
   history. That is a real silent loss and is recorded as one. It is also strictly
   better than today, which has no gate at all.
-- **A cluster that lost every pod's data freezes read-only**, because no pod can
+- **A cluster that lost every pod's data freezes read-only** *(corrected
+  2026-12-02: true for a whole mesh, not for a single site, which releases
+  vacuously — see that amendment)*, because no pod can
   ever reach dominance. That is the correct outcome — the data is gone and a
   human must restore from backup (ADR-012's "inaction with surfaced
   observability") — and decision 7 is what keeps it from being a mystery.
@@ -440,3 +442,136 @@ and founder-only, ADR-025) and client writes, which are what the gate exists for
 This ADR's design never depended on the removal, as stated; what changes is that
 the statement is now true.
 
+
+## Amendment (2026-12-02): the gate, read against the code
+
+Reading this ADR against the controllers it touches found one hole that misses
+the likeliest case, one wrong Consequence, a second hole in the restore path,
+and a completeness rule that needs refining. The decisions stand; this
+amendment says where each one lands and corrects what does not survive.
+`docs/AUTHORSHIP-GATE-PLAN.md` is the implementation breakdown.
+
+### A lost data volume alone bypasses decision 1
+
+Decision 1 stamps `olcReadOnly: TRUE` into the ADD that creates the data
+database. That ADD happens only when the **config** volume is lost too, as in
+the 2026-10-16 run, which deleted all three. Lose only `data-<cluster>-<k>` and
+`cn=config` still carries the database entry with `olcReadOnly: FALSE`; slapd
+opens a fresh, empty `data.mdb`, and the pod is writable from its first
+instant. No ADD, no gate.
+
+So a database incarnation is born read-only in **two** places:
+
+- the operator's ADD (decision 1, unchanged);
+- the **init container**, offline, before slapd starts: on a read-write pod,
+  every database on the `data-dirs` list whose `cn=config` entry exists and
+  whose directory holds no `data.mdb` gets `olcReadOnly: TRUE` by
+  `slapmodify -n 0`. The machinery is ADR-034's (`startup_config.py`), and
+  ADR-041 already makes the init container the component that reads
+  `data.mdb`. It fails closed, ADR-034's rule for a write it made: a stamp that
+  does not read back fails the pod.
+
+Read-only pods are out of scope: nothing binds to them and nothing writes to
+them.
+
+### Restore has the same hole
+
+The restore Job (ADR-014, `bootstrapFrom` and `SlapdRestore`) wipes and
+`slapadd`s offline but keeps `cn=config`, so the database comes back
+`olcReadOnly: FALSE` with the artifact's `contextCSN`. On a mesh, the other
+sites hold own-sid entries newer than the artifact; one local write after the
+restore makes them unsendable. The restore Job stamps `olcReadOnly: TRUE` in
+the same offline step, on every pod it loads. On a single site every pod is
+restored from the same artifact, the witnesses agree, and the gate releases at
+once.
+
+### "A cluster that lost every pod's data freezes read-only" is wrong for a single site
+
+With no witness holding a value for any pod's serverID, decision 2 releases
+vacuously. That is the right outcome and the Consequence is corrected, not the
+predicate: the data is gone, no witness will ever appear to release it, and a
+freeze would only add a hand edit before the restore. What the cluster reports
+is ADR-025's `DataPresent=False/DataMissing` (the CR's `seedApplied`,
+`restoreApplied` or `dataObserved` remembers that data existed), the seed does
+not re-run (ADR-012), and the way out is a restore from backup. A cluster whose
+CRs were lost too is re-seeded and is indistinguishable from a new one, which
+is also correct: nothing remembers otherwise.
+
+A **mesh** that lost every pod at every site freezes, as stated; that is
+whole-mesh loss, and the human answer is a restore.
+
+### Who counts as a witness (refines decision 3)
+
+A witness is a copy of the data the gate must read before releasing, because
+it may remember entries this pod authored under its serverID.
+
+- **Local:** ordinal `k ≠ own`, `k < spec.replicas`, whose
+  `data-<cluster>-<k>` PVC exists. A PVC that does not exist holds no history:
+  one created later is a new, empty volume. This replaces "every expected RW
+  pod", which held a green-field pod-0, and its seed, until the whole
+  StatefulSet existed (under `OrderedReady`, pod-1 is created only after pod-0
+  is Ready), and let a pod whose PVC was lost with its node hold every other
+  rebuild hostage while holding nothing. A witness PVC whose pod is down still
+  holds the release, which is correct: that volume may remember.
+- **Remote:** per declared site, at least one answering pod, compared on the
+  maximum over the pods that answered (decision 3 and its bounded residual).
+  A pod answering `noSuchObject` for the database has answered, and holds
+  nothing. Failed discovery or a failed read is missing, and missing holds.
+- **Read-only pods** are positive evidence only: one reporting a higher
+  `contextCSN[s]` holds the release; an unreachable one never does. A single
+  RW pod with read replicas has no other witness.
+
+Two residuals, stated:
+
+- **Data without a PVC object.** A PVC deleted while its PV has
+  `reclaimPolicy: Retain` leaves the data on a `Released` PV that a human may
+  bind again. The operator does not see PVs. Re-attached after this pod was
+  released, entries authored under its serverID that only that volume held are
+  lost. It takes a manual storage operation in exactly that order.
+- **Scaled-away volumes are excluded.** The operator sets no
+  `persistentVolumeClaimRetentionPolicy`, so a scale-down leaves the removed
+  ordinals' PVCs behind. Counting them would hold every later rebuild forever,
+  waiting on pods that do not exist; their history was replicated while they
+  ran. A reused one is an ordinary witness on scale-up.
+
+### `olcReadOnly` is the state
+
+One predicate, in one place (the Consequence on ADR-010 composition):
+
+```
+desired TRUE  ⇔  consumerOnly  ∨  (current = TRUE  ∧  ¬released(pod, db))
+```
+
+- Born `TRUE` in the two places above; released in exactly one, by the
+  operator writing `FALSE`. Release is one-way (decision 4), so `FALSE` means
+  released: no status latch, nothing stale across an operator restart, and an
+  upgrade changes nothing, since every existing database is already `FALSE`.
+- Today's `ensureReadOnly` writes `FALSE` on every peer-mode pass. It must stop
+  doing so, or it releases every held database on the next reconcile.
+- ADR-010 promotion composes: a promoted consumer-only cluster stays `TRUE`
+  until its pods' own serverIDs, which never wrote, release vacuously.
+- **A release is bound to the incarnation it observed.** The local
+  `olcReadOnly` and `contextCSN[s]` are read, and the `FALSE` modify sent, on
+  the same LDAP connection. A rebuilt pod is a new slapd process, so its
+  connection breaks and the modify fails rather than releasing a database
+  nobody read.
+- The gate is evaluated in the same pass as the ADD, so a standalone or
+  green-field database releases with no added latency and the seed path is
+  unchanged.
+
+### The condition lives on the SlapdDatabase (revises decision 7)
+
+The decision is per database, so the condition is too:
+`AuthorshipRecovered=False/Held`, naming the pod, its serverID, the
+`contextCSN[s]` it is waiting to reach and any missing witnesses. The cluster
+controller reads the held pods from there to keep them out of the rotating
+write endpoint (ADR-037; the hook is `eligibleForWrites`, waiting for this).
+
+### `SlapdForceWritable` comes last
+
+Decision 5 stands and is implemented last. Until then a mesh whose declared
+site never answers holds every rebuilt pod, and a new mesh's founder, until it
+does: genesis waits for every declared site to answer, even empty. The e2e lane
+installs every site and never hits it. The interim escape is writing
+`olcReadOnly: FALSE` by hand, which the operator reads as released; it works
+and leaves no audit trail, which is what `SlapdForceWritable` adds.
