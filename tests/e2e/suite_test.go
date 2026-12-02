@@ -52,10 +52,6 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func(ctx SpecContext) {
-	Expect(localLDAPAddr).NotTo(BeEmpty(),
-		"LDAP_ADDR is required (NodePort target host:port). The e2e scripts set this; if you "+
-			"are running tests directly, export LDAP_ADDR=<NODE_IP>:<NodePort> before invoking go test.")
-
 	By("Setting up Kubernetes client")
 	k8sClient = newK8sClient()
 
@@ -71,6 +67,12 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		By("E2E_MIGRATION=1 — skipping legacy slapd suite setup")
 		return
 	}
+
+	// After the migration return: that scenario dials its own two endpoints
+	// (E2E_MIGRATION_*_LDAP_ADDR) and never reads this one.
+	Expect(localLDAPAddr).NotTo(BeEmpty(),
+		"LDAP_ADDR is required (NodePort target host:port). The e2e scripts set this; if you "+
+			"are running tests directly, export LDAP_ADDR=<NODE_IP>:<NodePort> before invoking go test.")
 
 	By("Waiting for slapd StatefulSet to be ready")
 	Eventually(ctx, func() bool {
