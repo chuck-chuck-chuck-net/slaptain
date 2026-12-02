@@ -14,7 +14,7 @@ re-argue it.
 
 | phase | what it is | state |
 |---|---|---|
-| 1 | the release predicate, as a pure function | not started |
+| 1 | the release predicate, as a pure function | landed 2026-12-02: `decideAuthorship` (`authorship_gate.go`), 20 cases shown red against a hold-everything stub, three rules mutation-checked |
 | 2 | born read-only, released in one place, the condition, the write endpoint | not started |
 | 3 | the init container stamps a lost data volume | not started |
 | 4 | the restore Job stamps what it loads | not started |
