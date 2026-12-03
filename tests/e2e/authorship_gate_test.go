@@ -43,6 +43,13 @@ package e2e_test
 // return. With it, A is held while B (a witness whose data PVC exists) reports
 // a later value under A's serverID, the write is refused until the entries
 // have arrived, and then accepted.
+//
+// The scenario runs twice, differing only in what A loses in step 3. Losing
+// every volume, A comes back with no configuration and its databases are
+// created read-only by the operator. Losing only the data volume, A comes back
+// with its databases already in cn=config and empty LMDB environments under
+// them: nothing creates them, so it is the init container that has to stamp
+// them read-only before slapd starts (ADR-036 amendment of 2026-12-02).
 
 import (
 	"fmt"
@@ -68,238 +75,245 @@ import (
 )
 
 var _ = Describe("authorship gate (ADR-036)",
-	Label("resilience", "authorship-gate"), Ordered, func() {
-
-		const (
-			podA = "slapd-0" // rebuilt
-			podB = "slapd-1" // holds A's last writes
-			podC = "slapd-2" // serves A's first refresh, without them
-		)
-		const authored = 200
-		// How long the rebuilt A is given to accept a write while B is still
-		// cut off. Without the gate it accepts one within seconds of having a
-		// parent entry; with it, it must not.
-		const cutWindow = 90 * time.Second
-
-		var (
-			runID     string
-			ownDNs    []string
-			triggerDN string
-			authorSID string // podA's serverID as a CSN spells it
-		)
-
-		AfterAll(func(ctx SpecContext) {
-			deletePolicy(ctx, "authorship-cut-a")
-			deletePolicy(ctx, "authorship-cut-b")
-			for _, pod := range []string{podA, podB} {
-				setRole(ctx, pod, "")
-			}
-			refreshLDAPConn()
-			for _, dn := range append(ownDNs, triggerDN) {
-				if dn != "" {
-					_ = ldapConn.Del(ldap.NewDelRequest(dn, nil))
-				}
-			}
-		})
+	Label("resilience", "authorship-gate"), func() {
 
 		It("a rebuilt pod-0 gets back the entries it wrote that only one peer held",
 			func(ctx SpecContext) {
-				if pods := rwPodNames(ctx, "slapd"); len(pods) < 3 {
-					Skip(fmt.Sprintf("needs three RW pods (one rebuilt, one holding its last "+
-						"writes, one serving its first refresh), have %d", len(pods)))
-				}
-				runID = fmt.Sprintf("%d", time.Now().Unix())
+				authorshipScenario(ctx, "every volume", []string{"config", "data", "accesslog"})
+			}, NodeTimeout(25*time.Minute))
 
-				// B is read through a port-forward for the whole spec: its cut
-				// refuses the runner's NodePort dials too whenever the NodePort
-				// lands on another node (measured), and a port-forward reaches
-				// the pod from inside its own network namespace.
-				addrB, stopB := portForwardLDAP(podB)
-				defer stopB()
-
-				By("labelling " + podA + " and " + podB + " with their roles")
-				setRole(ctx, podA, "a")
-				setRole(ctx, podB, "b")
-
-				By("letting " + podA + " and " + podB + " admit only each other")
-				applyIngressCut(ctx, "authorship-cut-a", "a", "b")
-				applyIngressCut(ctx, "authorship-cut-b", "b", "a")
-				// A is written through a port-forward for the same reason B is
-				// read through one: it is under a cut too.
-				addrA, stopA := portForwardLDAP(podA)
-
-				By("restarting " + podC + " until a canary written on " + podA + " reaches " +
-					podB + " and not " + podC)
-				// A policy governs new connections only: Cilium leaves an
-				// established flow alone, and syncrepl holds its connections
-				// open indefinitely, so C has to reconnect under the cut. And
-				// the cut takes effect only once A's and B's new labels are part
-				// of their identities, which took over 15 s on one node of the
-				// lab and less on another: a C restarted too early opened one
-				// link before the policy bit and kept it (6, then 11 of the 200
-				// entries leaked over it). So the cut is proven on the path it
-				// has to block, not assumed after a fixed wait.
-				cutHolds := false
-				for attempt := 1; attempt <= 6 && !cutHolds; attempt++ {
-					restartPod(ctx, podC)
-					canary := fmt.Sprintf("authorship-%s-canary%d", runID, attempt)
-					cconn, err := ldap.DialURL("ldap://"+addrA, ldap.DialWithDialer(&netDialer))
-					Expect(err).NotTo(HaveOccurred())
-					Expect(cconn.Bind("cn=admin,"+baseDN, adminPW)).To(Succeed())
-					ownDNs = append(ownDNs, addReplTestUser(cconn, canary, 60900+attempt))
-					cconn.Close()
-					Eventually(ctx, func() bool { return existsAt(addrB, canary) }).
-						WithTimeout(time.Minute).WithPolling(2*time.Second).Should(BeTrue(),
-						"the canary must reach %s, which the cut admits", podB)
-					cutHolds = true
-					for range 5 {
-						time.Sleep(2 * time.Second)
-						if existsAt(podNodePortAddr(podC, "E2E_POD_NODEPORT_BASE"), canary) {
-							cutHolds = false
-							GinkgoLogr.Info("the canary leaked to C; the cut is not in effect yet",
-								"attempt", attempt)
-							time.Sleep(15 * time.Second)
-							break
-						}
-					}
-				}
-				Expect(cutHolds).To(BeTrue(),
-					"%s kept receiving from %s through six restarts. The NetworkPolicy is not "+
-						"enforced on this cluster, so this spec cannot build the replication lag "+
-						"it needs and would pass without testing anything", podC, podB)
-
-				By(fmt.Sprintf("writing %d entries directly on %s", authored, podA))
-				conn, err := ldap.DialURL("ldap://"+addrA, ldap.DialWithDialer(&netDialer))
-				Expect(err).NotTo(HaveOccurred())
-				Expect(conn.Bind("cn=admin,"+baseDN, adminPW)).To(Succeed())
-				for i := range authored {
-					ownDNs = append(ownDNs,
-						addReplTestUser(conn, fmt.Sprintf("authorship-%s-%03d", runID, i), 61000+i))
-				}
-				sids := map[string]bool{}
-				for _, e := range ldapSearch(conn, "ou=People,"+baseDN,
-					fmt.Sprintf("(&(uid=authorship-%s-*)(!(uid=*-canary*)))", runID), "entryCSN") {
-					sids[csnSIDField(e.GetAttributeValue("entryCSN"))] = true
-				}
-				conn.Close()
-				stopA()
-				Expect(sids).To(HaveLen(1),
-					"every entry written on %s should carry its serverID, got %v", podA, sids)
-				for sid := range sids {
-					authorSID = sid
-				}
-
-				By("waiting for all of them on " + podB)
-				Eventually(ctx, func() int { return countAt(addrB, runID) }).
-					WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Equal(authored),
-					"%s must hold every entry %s wrote", podB, podA)
-
-				By("checking " + podC + " has none of them: the cut is enforced")
-				Consistently(ctx, func() int { return countOnPod(podC, runID) }).
-					WithTimeout(15*time.Second).WithPolling(3*time.Second).Should(Equal(0),
-					"%s received entries it has no route to. The NetworkPolicy is not enforced "+
-						"on this cluster, so this spec cannot build the replication lag it needs "+
-						"and would pass without testing anything", podC)
-
-				By("letting " + podB + " admit nobody from the namespace")
-				// The rebuilt A is a new pod without a role, so it is refused
-				// along with C. The old A's policy goes with the old A.
-				applyIngressCut(ctx, "authorship-cut-b", "b")
-				deletePolicy(ctx, "authorship-cut-a")
-
-				By("destroying " + podA + "'s volumes and the pod")
-				var oldPod *corev1.Pod
-				oldPod, err = k8sClient.CoreV1().Pods(namespace).Get(ctx, podA, metav1.GetOptions{})
-				Expect(err).NotTo(HaveOccurred())
-				for _, pvc := range []string{"config-" + podA, "data-" + podA, "accesslog-" + podA} {
-					err := k8sClient.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, pvc, metav1.DeleteOptions{})
-					if err != nil && !kerrors.IsNotFound(err) {
-						Expect(err).NotTo(HaveOccurred(), "deleting pvc %s", pvc)
-					}
-				}
-				Expect(k8sClient.CoreV1().Pods(namespace).Delete(ctx, podA, metav1.DeleteOptions{})).To(Succeed())
-
-				By("waiting for the rebuilt " + podA + " to answer LDAP")
-				Eventually(ctx, func() error {
-					p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, podA, metav1.GetOptions{})
-					if err != nil || p.UID == oldPod.UID || p.Status.Phase != corev1.PodRunning {
-						return fmt.Errorf("%s not yet recreated", podA)
-					}
-					c, err := dialAdmin(podA)
-					if err != nil {
-						return err
-					}
-					c.Close()
-					return nil
-				}).WithTimeout(5*time.Minute).WithPolling(time.Second).Should(Succeed())
-
-				triggerDN = fmt.Sprintf("uid=authorship-%s-trigger,ou=People,%s", runID, baseDN)
-				By(fmt.Sprintf("writing on %s the instant a write is accepted, for up to %s, with %s still cut off",
-					podA, cutWindow, podB))
-				landedEarly, refused := tryTrigger(podA, triggerDN, cutWindow)
-				GinkgoLogr.Info("trigger while cut off", "landed", landedEarly, "refusedSeen", refused)
-
-				By("checking " + podA + " has none of the entries yet: " + podB + "'s cut is enforced")
-				Expect(countOnPod(podA, runID)).To(Equal(0),
-					"%s holds entries only %s had, with %s cut off from it. The NetworkPolicy "+
-						"is not enforced, so the spec did not build the lag it needs", podA, podB, podB)
-
-				By("checking the operator reports " + podA + " held, waiting for what " + podB + " reported")
-				Eventually(ctx, func(g Gomega) {
-					sd := databaseFor(ctx, g, baseDN)
-					cond := meta.FindStatusCondition(sd.Status.Conditions, "AuthorshipRecovered")
-					g.Expect(cond).NotTo(BeNil(), "no AuthorshipRecovered condition on %s", sd.Name)
-					g.Expect(cond.Status).To(Equal(metav1.ConditionFalse), "condition: %+v", cond)
-					g.Expect(cond.Reason).To(Equal("Held"), "condition: %+v", cond)
-					var hold *ldapv1alpha1.AuthorshipHold
-					for i := range sd.Status.AuthorshipHolds {
-						if sd.Status.AuthorshipHolds[i].Pod == podA {
-							hold = &sd.Status.AuthorshipHolds[i]
-						}
-					}
-					g.Expect(hold).NotTo(BeNil(), "%s not in status.authorshipHolds %+v", podA, sd.Status.AuthorshipHolds)
-					g.Expect(fmt.Sprintf("%03x", hold.ServerID)).To(Equal(authorSID), "hold: %+v", *hold)
-					g.Expect(hold.Reason).To(Equal("Behind"), "hold: %+v", *hold)
-					g.Expect(hold.ReportedBy).To(Equal(podB), "hold: %+v", *hold)
-					g.Expect(csnSIDField(hold.WaitingFor)).To(Equal(authorSID), "hold: %+v", *hold)
-				}).WithTimeout(time.Minute).WithPolling(3*time.Second).Should(Succeed())
-
-				By("removing every cut")
-				deletePolicy(ctx, "authorship-cut-b")
-
-				if !landedEarly {
-					By("writing on " + podA + " until a write is accepted")
-					landed, _ := tryTrigger(podA, triggerDN, 5*time.Minute)
-					Expect(landed).To(BeTrue(), "%s must accept a write once its history is back", podA)
-				}
-
-				By("requiring every entry " + podA + " wrote to come back")
-				var have int
-				Eventually(ctx, func() int {
-					have = countOnPod(podA, runID)
-					return have
-				}).WithTimeout(3*time.Minute).WithPolling(5*time.Second).Should(Equal(authored),
-					"%s came back holding %d of the %d entries it wrote before its volumes were lost; "+
-						"%s held all of them. A write landed on %s before they arrived "+
-						"(landedWhileCut=%v), so every later refresh carried a cookie claiming %s "+
-						"is current for its own serverID and no provider sent the rest (ADR-036).",
-					podA, have, authored, podB, podA, landedEarly, podA)
-
-				By("checking the operator no longer reports " + podA + " held")
-				Eventually(ctx, func(g Gomega) {
-					sd := databaseFor(ctx, g, baseDN)
-					cond := meta.FindStatusCondition(sd.Status.Conditions, "AuthorshipRecovered")
-					g.Expect(cond).NotTo(BeNil(), "no AuthorshipRecovered condition on %s", sd.Name)
-					g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "condition: %+v", cond)
-					g.Expect(sd.Status.AuthorshipHolds).To(BeEmpty())
-				}).WithTimeout(time.Minute).WithPolling(3*time.Second).Should(Succeed())
-
-				waitForCrossSiteReplication(ctx, "the pod-0 rebuild")
+		It("a pod-0 that lost only its data volume gets back the entries it wrote that only one peer held",
+			Label("authorship-stamp"),
+			func(ctx SpecContext) {
+				authorshipScenario(ctx, "the data volume", []string{"data"})
 			}, NodeTimeout(25*time.Minute))
 	})
 
-// restartPod deletes pod and waits for its replacement to answer LDAP. The
-// pod keeps its PVCs, so this is a restart, not a rebuild.
+const (
+	podA = "slapd-0" // rebuilt
+	podB = "slapd-1" // holds A's last writes
+	podC = "slapd-2" // serves A's first refresh, without them
+)
+
+const authored = 200
+
+// How long the rebuilt A is given to accept a write while B is still cut off.
+// Without the gate it accepts one within seconds of having a parent entry;
+// with it, it must not.
+const cutWindow = 90 * time.Second
+
+// authorshipScenario runs steps 1 to 5 above, destroying the PVCs of A named by
+// lost (volumeClaimTemplate names) in step 3.
+func authorshipScenario(ctx SpecContext, what string, lost []string) {
+	if pods := rwPodNames(ctx, "slapd"); len(pods) < 3 {
+		Skip(fmt.Sprintf("needs three RW pods (one rebuilt, one holding its last "+
+			"writes, one serving its first refresh), have %d", len(pods)))
+	}
+	runID := fmt.Sprintf("%d", time.Now().Unix())
+	var ownDNs []string
+	var triggerDN, authorSID string // authorSID: podA's serverID as a CSN spells it
+	DeferCleanup(func(ctx SpecContext) {
+		deletePolicy(ctx, "authorship-cut-a")
+		deletePolicy(ctx, "authorship-cut-b")
+		for _, pod := range []string{podA, podB} {
+			setRole(ctx, pod, "")
+		}
+		refreshLDAPConn()
+		for _, dn := range append(ownDNs, triggerDN) {
+			if dn != "" {
+				_ = ldapConn.Del(ldap.NewDelRequest(dn, nil))
+			}
+		}
+	})
+
+	// B is read through a port-forward for the whole spec: its cut
+	// refuses the runner's NodePort dials too whenever the NodePort
+	// lands on another node (measured), and a port-forward reaches
+	// the pod from inside its own network namespace.
+	addrB, stopB := portForwardLDAP(podB)
+	defer stopB()
+
+	By("labelling " + podA + " and " + podB + " with their roles")
+	setRole(ctx, podA, "a")
+	setRole(ctx, podB, "b")
+
+	By("letting " + podA + " and " + podB + " admit only each other")
+	applyIngressCut(ctx, "authorship-cut-a", "a", "b")
+	applyIngressCut(ctx, "authorship-cut-b", "b", "a")
+	// A is written through a port-forward for the same reason B is
+	// read through one: it is under a cut too.
+	addrA, stopA := portForwardLDAP(podA)
+
+	By("restarting " + podC + " until a canary written on " + podA + " reaches " +
+		podB + " and not " + podC)
+	// A policy governs new connections only: Cilium leaves an
+	// established flow alone, and syncrepl holds its connections
+	// open indefinitely, so C has to reconnect under the cut. And
+	// the cut takes effect only once A's and B's new labels are part
+	// of their identities, which took over 15 s on one node of the
+	// lab and less on another: a C restarted too early opened one
+	// link before the policy bit and kept it (6, then 11 of the 200
+	// entries leaked over it). So the cut is proven on the path it
+	// has to block, not assumed after a fixed wait.
+	cutHolds := false
+	for attempt := 1; attempt <= 6 && !cutHolds; attempt++ {
+		restartPod(ctx, podC)
+		canary := fmt.Sprintf("authorship-%s-canary%d", runID, attempt)
+		cconn, err := ldap.DialURL("ldap://"+addrA, ldap.DialWithDialer(&netDialer))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cconn.Bind("cn=admin,"+baseDN, adminPW)).To(Succeed())
+		ownDNs = append(ownDNs, addReplTestUser(cconn, canary, 60900+attempt))
+		cconn.Close()
+		Eventually(ctx, func() bool { return existsAt(addrB, canary) }).
+			WithTimeout(time.Minute).WithPolling(2*time.Second).Should(BeTrue(),
+			"the canary must reach %s, which the cut admits", podB)
+		cutHolds = true
+		for range 5 {
+			time.Sleep(2 * time.Second)
+			if existsAt(podNodePortAddr(podC, "E2E_POD_NODEPORT_BASE"), canary) {
+				cutHolds = false
+				GinkgoLogr.Info("the canary leaked to C; the cut is not in effect yet",
+					"attempt", attempt)
+				time.Sleep(15 * time.Second)
+				break
+			}
+		}
+	}
+	Expect(cutHolds).To(BeTrue(),
+		"%s kept receiving from %s through six restarts. The NetworkPolicy is not "+
+			"enforced on this cluster, so this spec cannot build the replication lag "+
+			"it needs and would pass without testing anything", podC, podB)
+
+	By(fmt.Sprintf("writing %d entries directly on %s", authored, podA))
+	conn, err := ldap.DialURL("ldap://"+addrA, ldap.DialWithDialer(&netDialer))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(conn.Bind("cn=admin,"+baseDN, adminPW)).To(Succeed())
+	for i := range authored {
+		ownDNs = append(ownDNs,
+			addReplTestUser(conn, fmt.Sprintf("authorship-%s-%03d", runID, i), 61000+i))
+	}
+	sids := map[string]bool{}
+	for _, e := range ldapSearch(conn, "ou=People,"+baseDN,
+		fmt.Sprintf("(&(uid=authorship-%s-*)(!(uid=*-canary*)))", runID), "entryCSN") {
+		sids[csnSIDField(e.GetAttributeValue("entryCSN"))] = true
+	}
+	conn.Close()
+	stopA()
+	Expect(sids).To(HaveLen(1),
+		"every entry written on %s should carry its serverID, got %v", podA, sids)
+	for sid := range sids {
+		authorSID = sid
+	}
+
+	By("waiting for all of them on " + podB)
+	Eventually(ctx, func() int { return countAt(addrB, runID) }).
+		WithTimeout(2*time.Minute).WithPolling(3*time.Second).Should(Equal(authored),
+		"%s must hold every entry %s wrote", podB, podA)
+
+	By("checking " + podC + " has none of them: the cut is enforced")
+	Consistently(ctx, func() int { return countOnPod(podC, runID) }).
+		WithTimeout(15*time.Second).WithPolling(3*time.Second).Should(Equal(0),
+		"%s received entries it has no route to. The NetworkPolicy is not enforced "+
+			"on this cluster, so this spec cannot build the replication lag it needs "+
+			"and would pass without testing anything", podC)
+
+	By("letting " + podB + " admit nobody from the namespace")
+	// The rebuilt A is a new pod without a role, so it is refused
+	// along with C. The old A's policy goes with the old A.
+	applyIngressCut(ctx, "authorship-cut-b", "b")
+	deletePolicy(ctx, "authorship-cut-a")
+
+	By(fmt.Sprintf("destroying %s's volumes %v and the pod", podA, lost))
+	var oldPod *corev1.Pod
+	oldPod, err = k8sClient.CoreV1().Pods(namespace).Get(ctx, podA, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	for _, volume := range lost {
+		pvc := volume + "-" + podA
+		err := k8sClient.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, pvc, metav1.DeleteOptions{})
+		if err != nil && !kerrors.IsNotFound(err) {
+			Expect(err).NotTo(HaveOccurred(), "deleting pvc %s", pvc)
+		}
+	}
+	Expect(k8sClient.CoreV1().Pods(namespace).Delete(ctx, podA, metav1.DeleteOptions{})).To(Succeed())
+
+	By("waiting for the rebuilt " + podA + " to answer LDAP")
+	Eventually(ctx, func() error {
+		p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, podA, metav1.GetOptions{})
+		if err != nil || p.UID == oldPod.UID || p.Status.Phase != corev1.PodRunning {
+			return fmt.Errorf("%s not yet recreated", podA)
+		}
+		c, err := dialAdmin(podA)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		return nil
+	}).WithTimeout(5 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
+	triggerDN = fmt.Sprintf("uid=authorship-%s-trigger,ou=People,%s", runID, baseDN)
+	By(fmt.Sprintf("writing on %s the instant a write is accepted, for up to %s, with %s still cut off",
+		podA, cutWindow, podB))
+	landedEarly, refused := tryTrigger(podA, triggerDN, cutWindow)
+	GinkgoLogr.Info("trigger while cut off", "landed", landedEarly, "refusedSeen", refused)
+
+	By("checking " + podA + " has none of the entries yet: " + podB + "'s cut is enforced")
+	Expect(countOnPod(podA, runID)).To(Equal(0),
+		"%s holds entries only %s had, with %s cut off from it. The NetworkPolicy "+
+			"is not enforced, so the spec did not build the lag it needs", podA, podB, podB)
+
+	By("checking the operator reports " + podA + " held, waiting for what " + podB + " reported")
+	Eventually(ctx, func(g Gomega) {
+		sd := databaseFor(ctx, g, baseDN)
+		cond := meta.FindStatusCondition(sd.Status.Conditions, "AuthorshipRecovered")
+		g.Expect(cond).NotTo(BeNil(), "no AuthorshipRecovered condition on %s", sd.Name)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse), "condition: %+v", cond)
+		g.Expect(cond.Reason).To(Equal("Held"), "condition: %+v", cond)
+		var hold *ldapv1alpha1.AuthorshipHold
+		for i := range sd.Status.AuthorshipHolds {
+			if sd.Status.AuthorshipHolds[i].Pod == podA {
+				hold = &sd.Status.AuthorshipHolds[i]
+			}
+		}
+		g.Expect(hold).NotTo(BeNil(), "%s not in status.authorshipHolds %+v", podA, sd.Status.AuthorshipHolds)
+		g.Expect(fmt.Sprintf("%03x", hold.ServerID)).To(Equal(authorSID), "hold: %+v", *hold)
+		g.Expect(hold.Reason).To(Equal("Behind"), "hold: %+v", *hold)
+		g.Expect(hold.ReportedBy).To(Equal(podB), "hold: %+v", *hold)
+		g.Expect(csnSIDField(hold.WaitingFor)).To(Equal(authorSID), "hold: %+v", *hold)
+	}).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+	By("removing every cut")
+	deletePolicy(ctx, "authorship-cut-b")
+
+	if !landedEarly {
+		By("writing on " + podA + " until a write is accepted")
+		landed, _ := tryTrigger(podA, triggerDN, 5*time.Minute)
+		Expect(landed).To(BeTrue(), "%s must accept a write once its history is back", podA)
+	}
+
+	By("requiring every entry " + podA + " wrote to come back")
+	var have int
+	Eventually(ctx, func() int {
+		have = countOnPod(podA, runID)
+		return have
+	}).WithTimeout(3*time.Minute).WithPolling(5*time.Second).Should(Equal(authored),
+		"%s came back holding %d of the %d entries it wrote before its volumes were lost; "+
+			"%s held all of them. A write landed on %s before they arrived "+
+			"(landedWhileCut=%v), so every later refresh carried a cookie claiming %s "+
+			"is current for its own serverID and no provider sent the rest (ADR-036).",
+		podA, have, authored, podB, podA, landedEarly, podA)
+
+	By("checking the operator no longer reports " + podA + " held")
+	Eventually(ctx, func(g Gomega) {
+		sd := databaseFor(ctx, g, baseDN)
+		cond := meta.FindStatusCondition(sd.Status.Conditions, "AuthorshipRecovered")
+		g.Expect(cond).NotTo(BeNil(), "no AuthorshipRecovered condition on %s", sd.Name)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "condition: %+v", cond)
+		g.Expect(sd.Status.AuthorshipHolds).To(BeEmpty())
+	}).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Succeed())
+
+	waitForCrossSiteReplication(ctx, "the pod-0 rebuild ("+what+")")
+}
+
 // databaseFor reads the SlapdDatabase of cluster "slapd" serving suffix.
 func databaseFor(ctx SpecContext, g Gomega, suffix string) ldapv1alpha1.SlapdDatabase {
 	list := &ldapv1alpha1.SlapdDatabaseList{}
@@ -504,7 +518,7 @@ func applyIngressCut(ctx SpecContext, name, role string, admitted ...string) {
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: byRole(role),
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{{From: from}},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: from}},
 		},
 	})
 }
