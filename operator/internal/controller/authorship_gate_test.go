@@ -394,3 +394,31 @@ func TestWitnessFrom(t *testing.T) {
 		})
 	}
 }
+
+// A witness that does not serve the database's suffix holds no history for it:
+// on a mesh, a database being added exists at one site before the others, and
+// there its replication identity does not exist either, so the bind could not
+// tell this case from a wrong password (ADR-036 amendment of 2026-12-03).
+func TestServesSuffix(t *testing.T) {
+	const suffix = "dc=hotadd,dc=test"
+	cases := []struct {
+		name     string
+		contexts []string
+		want     bool
+	}{
+		{"served", []string{sfxA, suffix}, true},
+		{"served, spelled differently", []string{"DC=HotAdd, dc=Test"}, true},
+		{"not served", []string{sfxA}, false},
+		{"a parent suffix is a different database", []string{"dc=test"}, false},
+		{"a child suffix is a different database", []string{"dc=sub,dc=hotadd,dc=test"}, false},
+		{"nothing served", nil, false},
+		{"an unparseable context is skipped, the match still counts", []string{"not a dn", suffix}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := servesSuffix(tc.contexts, suffix); got != tc.want {
+				t.Errorf("servesSuffix(%q) = %v, want %v", tc.contexts, got, tc.want)
+			}
+		})
+	}
+}

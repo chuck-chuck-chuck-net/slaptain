@@ -598,3 +598,22 @@ only, and after the rebuild its only reachable provider is the peer that lacks
 them. The cut is proven on the path it blocks, with a canary entry, before the
 spec relies on it: a policy governs new connections only, and on the lab a
 label change took over 15 s to reach a pod's identity on one node.
+
+## Amendment (2026-12-03): a witness that does not serve the database
+
+The 2026-12-02 rule says a pod answering `noSuchObject` holds nothing. A pod
+that has no such database never gets that far: the read binds as the
+database's replication identity, which is created with the database, so the
+bind fails with `invalidCredentials` and the witness counts as missing. Found
+on the first mesh cycle: a database added at one site held there until the
+other sites had it too, its seed was refused, and it never reached `Running`.
+Adding a database to a mesh is applied site by site, so a deployment would
+hit the same.
+
+A witness is therefore asked first, anonymously, which suffixes it serves
+(`namingContexts` on the rootDSE). One that does not serve the database's
+suffix has answered and holds nothing. Only one that serves it is bound to and
+read, and any failure there is missing, as before. A wrong password still
+holds; a rootDSE that cannot be read holds too. The same applies to local
+witnesses, where it shortens the hold while a sibling pod has not yet created
+the database.

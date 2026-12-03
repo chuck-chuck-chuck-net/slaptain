@@ -59,6 +59,16 @@ func queryContextCSNFromURI(ctx context.Context, uri, suffix string, bindDNs []s
 // returned as-is, because retrying a different DN against a server that never
 // answered proves nothing.
 func doCSNQuery(ctx context.Context, uri string, useTLS bool, suffix string, bindDNs []string, bindPW string) ([]string, error) {
+	conn, err := dialCSN(uri, useTLS)
+	if err != nil {
+		return nil, err
+	}
+	defer closeConn(ctx, conn)
+	return readCSNOnConn(conn, uri, suffix, bindDNs, bindPW)
+}
+
+// dialCSN opens a connection for a contextCSN read.
+func dialCSN(uri string, useTLS bool) (*ldap.Conn, error) {
 	dialOpts := []ldap.DialOpt{
 		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
 	}
@@ -72,9 +82,12 @@ func doCSNQuery(ctx context.Context, uri string, useTLS bool, suffix string, bin
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", uri, err)
 	}
-	defer closeConn(ctx, conn)
 	conn.SetTimeout(ldapRequestTimeout)
+	return conn, nil
+}
 
+// readCSNOnConn binds as the first accepted candidate and reads contextCSN.
+func readCSNOnConn(conn *ldap.Conn, uri, suffix string, bindDNs []string, bindPW string) ([]string, error) {
 	if bindPW != "" {
 		// Report EVERY candidate that was tried, not just the last one to fail:
 		// a message naming only the final candidate points a reader at the

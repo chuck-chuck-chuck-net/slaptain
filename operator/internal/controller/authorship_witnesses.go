@@ -169,9 +169,9 @@ func (r *SlapdDatabaseReconciler) gatherWitnesses(
 ) {
 	suffix := sd.Spec.Suffix
 	readLocal := func(name, headless string) witnessReading {
-		host := fmt.Sprintf("%s.%s.%s.svc.%s", name, headless, sc.Namespace, r.ClusterDomain)
-		csns, err := queryContextCSN(ctx, host, ldapContainerPort, false, suffix, []string{rootDN}, rootPW)
-		return witnessFrom(name, csns, err)
+		uri := fmt.Sprintf("%s://%s.%s.%s.svc.%s:%d",
+			schemeLDAP, name, headless, sc.Namespace, r.ClusterDomain, ldapContainerPort)
+		return readWitness(ctx, name, uri, suffix, []string{rootDN}, rootPW)
 	}
 
 	// Local: every other ordinal below spec.replicas whose data PVC exists. A
@@ -215,8 +215,7 @@ func (r *SlapdDatabaseReconciler) gatherWitnesses(
 		bindDN, bindPW := externalBindIdentity(ep.BindDN, ep.BindPasswordSecretName, password, sd.Name, replPassword)
 		uris := externalPeerURIs(ep, providerAddresses(externalPeerProviders(sc, ep)), sc.Spec.LDAP.TLS.Enabled)
 		for _, uri := range uris {
-			csns, err := queryContextCSNFromURI(ctx, uri, suffix, []string{bindDN}, bindPW)
-			site.Pods = append(site.Pods, witnessFrom(ep.Name+" "+uri, csns, err))
+			site.Pods = append(site.Pods, readWitness(ctx, ep.Name+" "+uri, uri, suffix, []string{bindDN}, bindPW))
 		}
 		ev.Sites = append(ev.Sites, site)
 	}
@@ -281,4 +280,47 @@ func dataRootDN(sd *ldapv1alpha1.SlapdDatabase) string {
 		return sd.Spec.RootDN
 	}
 	return "cn=admin," + sd.Spec.Suffix
+}
+
+// readWitness asks one witness for its contextCSN of suffix. It first reads
+// the rootDSE anonymously: a pod that does not serve the suffix has no such
+// database, so it holds no history for it, and the bind is never tried — on a
+// mesh, a database being added exists at one site before the others, and its
+// replication identity with it, so a failed bind there could not be told from
+// a wrong password. Only a pod that serves the suffix is bound to and read.
+func readWitness(ctx context.Context, name, uri, suffix string, bindDNs []string, bindPW string) witnessReading {
+	conn, err := dialCSN(uri, strings.HasPrefix(uri, schemeLDAPS+"://"))
+	if err != nil {
+		return witnessReading{Name: name}
+	}
+	defer closeConn(ctx, conn)
+
+	root, err := conn.Search(ldap.NewSearchRequest(
+		"", ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 5, false,
+		"(objectClass=*)", []string{"namingContexts"}, nil,
+	))
+	if err != nil || len(root.Entries) == 0 {
+		return witnessReading{Name: name}
+	}
+	if !servesSuffix(root.Entries[0].GetEqualFoldAttributeValues("namingContexts"), suffix) {
+		return witnessReading{Name: name, Answered: true}
+	}
+	csns, err := readCSNOnConn(conn, uri, suffix, bindDNs, bindPW)
+	return witnessFrom(name, csns, err)
+}
+
+// servesSuffix reports whether a rootDSE's namingContexts include suffix,
+// compared as DNs. A parent or child suffix is a different database.
+func servesSuffix(namingContexts []string, suffix string) bool {
+	want, err := ldap.ParseDN(suffix)
+	if err != nil {
+		return false
+	}
+	for _, nc := range namingContexts {
+		have, err := ldap.ParseDN(nc)
+		if err == nil && have.EqualFold(want) {
+			return true
+		}
+	}
+	return false
 }
