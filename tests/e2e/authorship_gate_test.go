@@ -223,32 +223,7 @@ func authorshipScenario(ctx SpecContext, what string, lost []string) {
 	applyIngressCut(ctx, "authorship-cut-b", "b")
 	deletePolicy(ctx, "authorship-cut-a")
 
-	By(fmt.Sprintf("destroying %s's volumes %v and the pod", podA, lost))
-	var oldPod *corev1.Pod
-	oldPod, err = k8sClient.CoreV1().Pods(namespace).Get(ctx, podA, metav1.GetOptions{})
-	Expect(err).NotTo(HaveOccurred())
-	for _, volume := range lost {
-		pvc := volume + "-" + podA
-		err := k8sClient.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, pvc, metav1.DeleteOptions{})
-		if err != nil && !kerrors.IsNotFound(err) {
-			Expect(err).NotTo(HaveOccurred(), "deleting pvc %s", pvc)
-		}
-	}
-	Expect(k8sClient.CoreV1().Pods(namespace).Delete(ctx, podA, metav1.DeleteOptions{})).To(Succeed())
-
-	By("waiting for the rebuilt " + podA + " to answer LDAP")
-	Eventually(ctx, func() error {
-		p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, podA, metav1.GetOptions{})
-		if err != nil || p.UID == oldPod.UID || p.Status.Phase != corev1.PodRunning {
-			return fmt.Errorf("%s not yet recreated", podA)
-		}
-		c, err := dialAdmin(podA)
-		if err != nil {
-			return err
-		}
-		c.Close()
-		return nil
-	}).WithTimeout(5 * time.Minute).WithPolling(time.Second).Should(Succeed())
+	rebuildPod(ctx, podA, lost)
 
 	triggerDN = fmt.Sprintf("uid=authorship-%s-trigger,ou=People,%s", runID, baseDN)
 	By(fmt.Sprintf("writing on %s the instant a write is accepted, for up to %s, with %s still cut off",
@@ -325,6 +300,36 @@ func databaseFor(ctx SpecContext, g Gomega, suffix string) ldapv1alpha1.SlapdDat
 	}
 	g.Expect(false).To(BeTrue(), "no SlapdDatabase of cluster slapd serves %s", suffix)
 	return ldapv1alpha1.SlapdDatabase{}
+}
+
+// rebuildPod deletes the named volumeClaimTemplate PVCs of pod and the pod
+// itself, and waits until the StatefulSet's replacement answers LDAP.
+func rebuildPod(ctx SpecContext, pod string, lost []string) {
+	By(fmt.Sprintf("destroying %s's volumes %v and the pod", pod, lost))
+	oldPod, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	for _, volume := range lost {
+		pvc := volume + "-" + pod
+		err := k8sClient.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, pvc, metav1.DeleteOptions{})
+		if err != nil && !kerrors.IsNotFound(err) {
+			Expect(err).NotTo(HaveOccurred(), "deleting pvc %s", pvc)
+		}
+	}
+	Expect(k8sClient.CoreV1().Pods(namespace).Delete(ctx, pod, metav1.DeleteOptions{})).To(Succeed())
+
+	By("waiting for the rebuilt " + pod + " to answer LDAP")
+	Eventually(ctx, func() error {
+		p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+		if err != nil || p.UID == oldPod.UID || p.Status.Phase != corev1.PodRunning {
+			return fmt.Errorf("%s not yet recreated", pod)
+		}
+		c, err := dialAdmin(pod)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		return nil
+	}).WithTimeout(5 * time.Minute).WithPolling(time.Second).Should(Succeed())
 }
 
 func restartPod(ctx SpecContext, pod string) {
