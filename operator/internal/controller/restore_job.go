@@ -60,6 +60,25 @@ type restorePodTarget struct {
 	loadData bool
 }
 
+// restoreStamp gives the database being restored olcReadOnly: TRUE (ADR-036,
+// amendment of 2026-12-02, "Restore has the same hole"). The restored pods'
+// own serverIDs may have written entries after the artifact was taken, which
+// only the peers still hold; the gate holds the database until they are back,
+// exactly as for a pod rebuilt from nothing. It runs between the wipe and the
+// load, when the database has no data.mdb, so the init image's own rule for a
+// lost data volume applies as written, reading this database's directory as
+// the whole list. It fails the Job when the stamp does not read back.
+//
+// An init image older than the stamp lacks the script. The restore still runs
+// and says so: refusing it would leave a cluster scaled to zero over a version
+// skew, and the database then starts writable, which is today's behaviour.
+const restoreStamp = `if [ -f /usr/local/bin/authorship_stamp.py ]; then
+  printf '%s\n' "$DATADIR" > /tmp/authorship-dirs
+  python3 /usr/local/bin/authorship_stamp.py /config/slapd.d /data /tmp/authorship-dirs
+else
+  echo "WARNING: this init image cannot stamp the restored database read-only; it starts writable (ADR-036)"
+fi`
+
 // buildRestoreJob constructs the per-pod restore Job (ADR-014 amendment,
 // "slapadd into every pod"). It runs while the cluster is scaled to 0, so pod-0
 // is gone and there is no PodAffinity — mounting the bound RWO PVCs drives the
@@ -140,8 +159,9 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 		// slapadd (-F) loads the whole cn=config; the accesslog DB's
 		// olcDbDirectory must exist or it aborts at config-load. Mount it when
 		// this (RW) pod has one.
+		// cn=config is writable because the stamp below writes olcReadOnly.
 		mounts := []corev1.VolumeMount{
-			{Name: volumeConfig, MountPath: configMountPath, ReadOnly: true},
+			{Name: volumeConfig, MountPath: configMountPath},
 			{Name: volumeData, MountPath: dataMountPath},
 			{Name: volumeStaging, MountPath: backupStagingPath, ReadOnly: true},
 		}
@@ -173,7 +193,8 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 			// The thread count slapadd uses for index building comes from
 			// olcToolThreads in the cn=config this reads with -F; the operator
 			// converges it from SlapdCluster.spec.tuning.toolThreads.
-			Command: []string{jobShell, "-c", "set -eo pipefail\n" + wipe + "\ngunzip -c " + restoreLDIFFile + ` | slapadd -q -F /config/slapd.d -b "$SUFFIX"`},
+			Command: []string{jobShell, "-c", "set -eo pipefail\n" + wipe + "\n" + restoreStamp +
+				"\ngunzip -c " + restoreLDIFFile + ` | slapadd -q -F /config/slapd.d -b "$SUFFIX"`},
 			Env: []corev1.EnvVar{
 				{Name: "SUFFIX", Value: sd.Spec.Suffix},
 				{Name: "DATADIR", Value: dataDir},

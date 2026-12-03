@@ -107,3 +107,49 @@ func TestBuildRestoreJobUsesBulkLoadAfterWiping(t *testing.T) {
 		t.Errorf("the wipe must target this database's directory (%s):\n%s", sd.Name, script)
 	}
 }
+
+// ADR-036 (amendment of 2026-12-02, "Restore has the same hole"): a restored
+// database must come back read-only, so the gate holds it until entries its
+// pod authored after the artifact are back from the peers that kept them. The
+// stamp runs after the wipe, when the database has no data and the init
+// image's rule applies as written, and before the load.
+func TestBuildRestoreJobStampsReadOnlyBetweenWipeAndLoad(t *testing.T) {
+	target := restorePodTarget{
+		jobName: "j", dataPVC: testDataPVC0, configPVC: testConfigPVC0,
+		accesslogPVC: testAccesslogPVC0, loadData: true,
+	}
+	script, _ := newRestoreJobFixture(target)
+
+	wipeAt := strings.Index(script, `rm -f "/data/$DATADIR/data.mdb"`)
+	stampAt := strings.Index(script, "authorship_stamp.py")
+	loadAt := strings.Index(script, "slapadd")
+	if stampAt < 0 {
+		t.Fatalf("the restore must stamp the database read-only:\n%s", script)
+	}
+	if wipeAt < 0 || loadAt < 0 || wipeAt > stampAt || stampAt > loadAt {
+		t.Errorf("the stamp must run after the wipe and before the load "+
+			"(wipe at %d, stamp at %d, load at %d):\n%s", wipeAt, stampAt, loadAt, script)
+	}
+
+	sc := &ldapv1alpha1.SlapdCluster{Name: testClusterName, Namespace: "ns"}
+	sc.Status.Restore = &ldapv1alpha1.SlapdClusterRestoreStatus{ID: "r1"}
+	sd := &ldapv1alpha1.SlapdDatabase{Name: "demo-db", Spec: ldapv1alpha1.SlapdDatabaseSpec{Suffix: "dc=demo,dc=example"}}
+	job := buildRestoreJob(sc, sd, ldapv1alpha1.S3StorageSpec{Bucket: "b", CredentialsSecretName: "s3"},
+		"k", "init:img", "op:img", target)
+	for _, c := range job.Spec.Template.Spec.Containers {
+		for _, m := range c.VolumeMounts {
+			if m.Name == volumeConfig && m.ReadOnly {
+				t.Errorf("container %s mounts cn=config read-only; the stamp writes it", c.Name)
+			}
+		}
+	}
+}
+
+// A read-only pod is wiped and refreshes from the restored writers; it is
+// read-only by configuration and carries no stamp.
+func TestBuildRestoreJobDoesNotStampReadOnlyPods(t *testing.T) {
+	script, _ := newRestoreJobFixture(restorePodTarget{jobName: "j", dataPVC: testDataPVC0})
+	if strings.Contains(script, "authorship_stamp") {
+		t.Errorf("a wipe-only pod must not be stamped:\n%s", script)
+	}
+}
