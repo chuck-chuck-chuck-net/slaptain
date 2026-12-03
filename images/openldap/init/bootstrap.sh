@@ -287,5 +287,18 @@ echo "Converging startup-only configuration (table: $STARTUP_CONFIG_PATH)"
 STARTUP_CONFIG_PATH="$STARTUP_CONFIG_PATH" \
     python3 /usr/local/bin/startup_config.py "$CONFIG_DIR/slapd.d"
 
+# ── Stamp a lost data volume read-only (ADR-036) ──────────────────────────────
+# A read-write pod whose data volume was lost and whose configuration survived
+# would start with empty, writable databases. Every listed database with no
+# data.mdb is given olcReadOnly: TRUE here, offline, and the operator releases
+# it once the pod's own history is back — the same gate a pod rebuilt from
+# nothing passes through. Read-only replicas are read-only by configuration
+# and never stamped. Unlike the table above, a stamp that does not take fails
+# the pod: an unstamped empty database is the defect this exists to prevent.
+if [[ "$READONLY_REPLICA" != "true" ]]; then
+    python3 /usr/local/bin/authorship_stamp.py \
+        "$CONFIG_DIR/slapd.d" "$DATA_DIR" "$DATABASE_DIRS_PATH/data-dirs"
+fi
+
 echo "Bootstrap complete."
 ls -R "$CONFIG_DIR/slapd.d"
