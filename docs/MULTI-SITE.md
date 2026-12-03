@@ -282,6 +282,11 @@ Then `slctl inspect -n slaptain slapd` at each site. `MeshResolved=True` means t
 operator found its mesh and derived its wiring; `ReplicationConverged=True` means
 the databases agree.
 
+Every data database starts read-only and is released once every declared site
+has answered, even empty, so the founder's seed lands only when the last site
+is up. Installing the founder alone, before its peer sites exist, needs one
+request from you: [Databases start read-only](#databases-start-read-only).
+
 **Optional, 8. Monitoring.** Everything above is readable through `slctl` and CR
 status alone. For Prometheus and Grafana, follow
 [MONITORING.md](MONITORING.md#install) at **every** site, from a checkout whose
@@ -598,6 +603,54 @@ Three things stand between you and that:
 
 `DataPresent` on each `SlapdDatabase` reports a glue suffix as
 `False/GlueSuffix` if one ever does occur — see below.
+
+## Databases start read-only
+
+A pod that comes back without its data — rebuilt, its data volume lost, or
+restored from a backup — keeps its serverID. If it takes a write before the
+entries it wrote earlier are back, those entries never come back, and no CSN
+check can see it ([ADR-036](adrs/adr-036-authorship-recovery-gate.md)). So such
+a database starts with `olcReadOnly: TRUE` and the operator releases it once
+every copy that may remember the pod's writes has answered and none is ahead:
+the other read-write pods whose data volume exists, and at least one pod of
+every declared site.
+
+While it is held, `AuthorshipRecovered=False/Held` on the `SlapdDatabase` and
+`status.authorshipHolds` name the pod, what it waits for and who reported it,
+and the write endpoint skips it.
+
+Evidence that never arrives holds forever, and two situations produce none:
+
+- **A new mesh's founder installed alone.** Its peer sites do not exist yet,
+  so nothing can answer for them. Install every site in one go (step 7) and
+  this never arises; otherwise assert that there is no history:
+
+  ```yaml
+  apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+  kind: SlapdForceWritable
+  metadata:
+    name: founder-genesis
+    namespace: slaptain
+  spec:
+    clusterRef: slapd
+    assertion: NoPriorHistory
+    reason: "site-a founds the mesh; site-b and site-c are installed next week"
+  ```
+
+  The operator checks the assertion: if any copy it can read remembers a write
+  under the serverID of a pod it would release, the request is `Refused` as
+  `Contradicted` and releases nothing.
+
+- **A site that lost every pod and cannot reach any other site.** Only you
+  can decide that its unreplicated writes are gone. `assertion:
+  AcceptHistoryLoss` releases the held pods without checking, and the
+  request's `status.evidence` records every copy asked and what it said, which
+  after the release is the only record of what was given up.
+
+A request is one-shot and its spec is immutable. It acts on what is held when
+it is first decided; if nothing is held then, it is `Refused` as
+`NothingHeld`. `databases` narrows it to named `SlapdDatabase`s. To ask again,
+create another.
 
 ---
 

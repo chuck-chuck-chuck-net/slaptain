@@ -617,3 +617,50 @@ read, and any failure there is missing, as before. A wrong password still
 holds; a rootDSE that cannot be read holds too. The same applies to local
 witnesses, where it shortens the hold while a sibling pod has not yet created
 the database.
+
+## Amendment (2026-12-03): the two stamps, and how `SlapdForceWritable` is honoured
+
+**The init container stamps a lost data volume.** On a read-write pod, before
+slapd starts, every database on the `data-dirs` list whose `cn=config` entry
+exists and whose directory holds no `data.mdb` gets `olcReadOnly: TRUE` through
+`slapmodify -n 0`. The rule reads the volume, not a marker: a database whose
+data is gone has no history on this pod, whatever happened to it. The stamp is
+read back and fails the pod when it did not take, unlike ADR-034's table,
+which may refuse and still boot, because an unstamped empty database is the
+defect itself. Measured red first on a three-site mesh: with only pod-0's data
+volume lost and its last writes held by one cut-off peer, the rebuilt pod
+accepted a write at once and the operator reported nothing held.
+
+**The restore Job reuses that rule.** It runs the same script between the wipe
+and `slapadd`, when the database has no data, with this database's directory
+as the whole list, so there is one rule for "this volume's history is gone"
+and not two. An init image older than the script logs a warning and restores
+anyway: refusing would leave the cluster scaled to zero over a version skew.
+
+**`SlapdForceWritable` has its own reconciler, and it writes `olcReadOnly`.**
+This is a second writer of the attribute, against the 2026-12-02 rule of one.
+`NoPriorHistory` is all-or-nothing: the request is refused if any held pod's
+history is contradicted, so every held pod of every named database is read
+before anything is released, which a per-database reconcile cannot do. The
+conflict the one-writer rule guards against does not arise: the request
+writes only `FALSE`, which is also the gate's release value, and the gate
+writes `TRUE` only in consumer-only mode, which the request refuses. The
+release is written on the connection that read the pod's local value, as the
+gate's is.
+
+How it is honoured, beyond decision 5:
+
+- **Honour time** is the first pass in which every named database exists on
+  every running read-write pod and every such pod could be read. Until then
+  the request is `Pending` and says why; a pod object that does not exist is
+  not waited for. This lets the request be applied together with a new
+  mesh's founder.
+- **Nothing held at honour time refuses the request** (`NothingHeld`). It is
+  one-shot: a request that waited for a hold would be the standing
+  permission decision 5 rejects.
+- **`NoPriorHistory` is contradicted** by any answering copy, the pod's own
+  included, that carries a `contextCSN` under the serverID of a pod being
+  released. A restored pod therefore cannot be released with it.
+- **The evidence** is one record per released pod and database: the serverID,
+  the hold's reason, the local value, and every witness asked, answered or
+  not, with its value under that serverID.

@@ -16,9 +16,9 @@ re-argue it.
 |---|---|---|
 | 1 | the release predicate, as a pure function | landed 2026-12-02: `decideAuthorship` (`authorship_gate.go`), 20 cases shown red against a hold-everything stub, three rules mutation-checked |
 | 2 | born read-only, released in one place, the condition, the write endpoint | landed 2026-12-03. Single site: the e2e red on the previous operator (0 of 200 back, and no `AuthorshipRecovered` condition), green on the gate (trigger refused while held, released 52 s after the cuts went, 200 of 200 back, the hold reported with the right serverID and reporter). Three-site mesh: 115/1 at `9802274`; the first mesh cycle found that a witness without the database counted as missing, which held every database added to a running mesh (fixed, ADR-036 amendment of 2026-12-03). The one failure, `startup-config`, read a pod seconds after restarting it and passed 3/3 run alone |
-| 3 | the init container stamps a lost data volume | not started |
-| 4 | the restore Job stamps what it loads | not started |
-| 5 | `SlapdForceWritable` | not started |
+| 3 | the init container stamps a lost data volume | landed 2026-12-03 (`authorship_stamp.py`): planner table red against a stub, the real `slapcat`/`slapmodify` path run in the init image; the e2e scenario with only the data volume lost red on the previous images (the write landed, nothing held), green on the mesh at `4f0f736` (refused, then 200 of 200) |
+| 4 | the restore Job stamps what it loads | landed 2026-12-03: the init image's stamp between wipe and load; unit red for absence and, by mutation, for placement; the backup and restore specs green on the mesh with it. **Not built:** the mesh e2e below that would show a restored site recovering entries it authored after the artifact |
+| 5 | `SlapdForceWritable` | built 2026-12-03, its own reconciler (ADR-036 amendment of 2026-12-03): decision table red against a stub; the e2e red on an operator without the kind, after its hold was proven to build. Green outstanding |
 
 Phases 2 to 4 change the replication path, so each gets a mesh cycle before
 merge, or its commit says plainly that multi-site is unvalidated.
