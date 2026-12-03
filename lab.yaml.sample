@@ -66,3 +66,19 @@ sites:
     nodeAccessIP: 198.51.100.20
     vms:
       - {name: site-b-node1, uri: qemu+ssh://user@hypervisor.example/system}
+
+# ── network faults ───────────────────────────────────────────────────────────
+# Commands that partition the sites, for the specs that need a site cut off
+# from the others (the restore spec of ADR-036). Each is an argv list, run as
+# given from the test runner, without a shell. Omit the block and those specs
+# skip themselves.
+#
+# cutOff.<site> must cut that site off from every other site, in both
+# directions, and return once the cut is in place; the spec then proves it from
+# the operator's side before relying on it. Keyed by site name (a context name
+# also matches). heal must undo every cut that cutOff made.
+faults:
+  cutOff:
+    site-a: [netctl, cut, site-a]
+    site-b: [netctl, cut, site-b]
+  heal: [netctl, heal]

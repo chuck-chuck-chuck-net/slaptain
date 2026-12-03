@@ -1155,6 +1155,19 @@ run_tests() {
         fi
     fi
 
+    # Network faults (lab.yaml `faults:`): the argv that cuts the LOCAL site off
+    # from every other one, and the argv that heals it, handed over as JSON
+    # lists. Absent, the specs that need a partition skip themselves.
+    if [[ "$MULTISITE" -eq 1 && -n "${E2E_CONFIG:-}" ]]; then
+        local fault_site="${SITE_NAMES[$ctx0]}" fault_cut fault_heal
+        fault_cut=$(yq -o=json -I=0 "(.faults.cutOff[\"$fault_site\"] // .faults.cutOff[\"$ctx0\"]) // \"\"" "$E2E_CONFIG")
+        fault_heal=$(yq -o=json -I=0 '.faults.heal // ""' "$E2E_CONFIG")
+        if [[ "$fault_cut" == \[* && "$fault_heal" == \[* ]]; then
+            log "[$ctx0] network faults configured for $fault_site — the partition specs can run"
+            test_env+=("E2E_FAULT_CUTOFF_LOCAL=$fault_cut" "E2E_FAULT_HEAL=$fault_heal")
+        fi
+    fi
+
     if [[ "$MULTISITE" -eq 1 ]]; then
         local ctx1="${CONTEXTS[1]}"
         local remote_ip="${NODE_ACCESS_IPS[$ctx1]}"
