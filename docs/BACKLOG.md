@@ -4632,3 +4632,50 @@ else either destroys that or replaces the site's operator.
 Harmless only while it runs on an otherwise empty cluster. It has to be
 scoped (own namespaces only, no CRD deletion, and a shared operator or one of
 its own) before it can run as part of a routine suite on a mesh site.
+
+Seen 2026-12-03: the run it made on 2026-12-02 left both of its fixtures on
+the site, `SlapdDatabase`s with their finalizers, PVCs, Secrets and a NodePort
+Service each. The next `tests/e2e.sh` cycle there hung in teardown (entry
+below) and then failed setup because `slaptain-external` still held NodePort
+30389.
+
+## `tests/e2e.sh teardown` can wait forever on a CRD delete — to investigate
+
+Teardown uninstalls the operator, then deletes every slaptain CRD, with no
+`--timeout`. A CR of those kinds anywhere on the cluster that still carries
+the `database-cleanup` finalizer is then never released, and
+`kubectl delete crd` waits on it indefinitely. Seen 2026-12-03 on a site that
+held the two migration fixtures from the entry above: the cycle sat for
+1 h 45 min until the finalizers were removed by hand.
+
+The routine order works on a site that holds only the suite's own fixture —
+those CRs go with the mesh release while the operator is still running. What
+needs deciding is whether teardown should bound the wait (a timeout feeding
+`teardown_stuck`, as the namespace delete already does) or refuse to delete
+CRDs that still have instances outside its own namespace.
+
+## Re-running `tests/e2e.sh setup` on an existing fixture fails on a field conflict — to investigate
+
+`teardown` → `setup` → `test` works. `setup` a second time over a fixture it
+created fails at the mesh release:
+
+```
+conflict with "manager" using ldap.chuck-chuck-chuck.net/v1alpha1:
+.spec.replication.accesslogPurge.retention
+```
+
+What the managed fields show (2026-12-03, on a fixture no spec had touched):
+Helm applies `retention: "48h"`, the stored value is `"48h0m0s"`, and the
+field — with `spec.credentials` — is owned by `manager`, the operator, via an
+`Update`. The likeliest writer is the finalizer add in the SlapdDatabase
+Reconcile (`r.Update(ctx, sd)` on the whole object), which re-serialises
+`metav1.Duration` in its canonical form; the next Helm apply of `"48h"` then
+changes a field another manager owns. Not confirmed: whether the Update is the
+writer, and whether `spec.credentials` is a defaulted struct taken over the
+same way.
+
+If confirmed, the fix is a patch that touches only `metadata.finalizers`
+(add and remove), which also stops the operator claiming user spec fields at
+all — worth checking for the other CR kinds that add a finalizer the same way.
+Not on any user path that is known to break: it bites whoever re-applies a
+chart over a running cluster, which is also what a GitOps controller does.
