@@ -5,8 +5,11 @@ metadata:
   labels:
     {{- include "operator.labels" . | nindent 4 }}
 rules:
+  # events.k8s.io: the new events API, which the SlapdForceWritable
+  # reconciler records its decisions through (ADR-036 decision 5).
   - apiGroups:
       - ""
+      - events.k8s.io
     resources:
       - events
     verbs:
@@ -70,6 +73,9 @@ rules:
       # generated config/rbac/role.yaml, so a kind added there must be added
       # here too or the deployed operator reads it as forbidden.
       - slapdmeshes
+      # slapdforcewritables: a human's one-shot release of pods the
+      # authorship gate holds read-only (ADR-036 decision 5).
+      - slapdforcewritables
     verbs:
       - create
       - delete
@@ -105,6 +111,7 @@ rules:
       - slapdschemas/status
       - slapdscheduledbackups/status
       - slapdrestores/status
+      - slapdforcewritables/status
     verbs:
       - get
       - patch

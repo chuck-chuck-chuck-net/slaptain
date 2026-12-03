@@ -244,7 +244,7 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "SlapdSchema")
 		os.Exit(1)
 	}
-	if err := (&controller.SlapdDatabaseReconciler{
+	databaseReconciler := &controller.SlapdDatabaseReconciler{
 		Client:          kubeClient,
 		Scheme:          mgr.GetScheme(),
 		ClusterDomain:   clusterDomain,
@@ -253,8 +253,20 @@ func main() {
 		OperatorImage:   os.Getenv("OPERATOR_IMAGE"),
 		Observations:    databaseObservations,
 		APIReader:       mgr.GetAPIReader(),
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if err := databaseReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SlapdDatabase")
+		os.Exit(1)
+	}
+	// Reads the authorship gate's evidence through the database reconciler, so
+	// a request is judged on exactly what the gate sees (ADR-036 decision 5).
+	if err := (&controller.SlapdForceWritableReconciler{
+		Client:   kubeClient,
+		Scheme:   mgr.GetScheme(),
+		Gate:     databaseReconciler,
+		Recorder: mgr.GetEventRecorder("slapdforcewritable-controller"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "SlapdForceWritable")
 		os.Exit(1)
 	}
 	if err := (&controller.SlapdBackupReconciler{
