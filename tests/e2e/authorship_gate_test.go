@@ -57,10 +57,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
 var _ = Describe("authorship gate (ADR-036)",
@@ -81,6 +85,7 @@ var _ = Describe("authorship gate (ADR-036)",
 			runID     string
 			ownDNs    []string
 			triggerDN string
+			authorSID string // podA's serverID as a CSN spells it
 		)
 
 		AfterAll(func(ctx SpecContext) {
@@ -180,6 +185,9 @@ var _ = Describe("authorship gate (ADR-036)",
 				stopA()
 				Expect(sids).To(HaveLen(1),
 					"every entry written on %s should carry its serverID, got %v", podA, sids)
+				for sid := range sids {
+					authorSID = sid
+				}
 
 				By("waiting for all of them on " + podB)
 				Eventually(ctx, func() int { return countAt(addrB, runID) }).
@@ -236,6 +244,26 @@ var _ = Describe("authorship gate (ADR-036)",
 					"%s holds entries only %s had, with %s cut off from it. The NetworkPolicy "+
 						"is not enforced, so the spec did not build the lag it needs", podA, podB, podB)
 
+				By("checking the operator reports " + podA + " held, waiting for what " + podB + " reported")
+				Eventually(ctx, func(g Gomega) {
+					sd := databaseFor(ctx, g, baseDN)
+					cond := meta.FindStatusCondition(sd.Status.Conditions, "AuthorshipRecovered")
+					g.Expect(cond).NotTo(BeNil(), "no AuthorshipRecovered condition on %s", sd.Name)
+					g.Expect(cond.Status).To(Equal(metav1.ConditionFalse), "condition: %+v", cond)
+					g.Expect(cond.Reason).To(Equal("Held"), "condition: %+v", cond)
+					var hold *ldapv1alpha1.AuthorshipHold
+					for i := range sd.Status.AuthorshipHolds {
+						if sd.Status.AuthorshipHolds[i].Pod == podA {
+							hold = &sd.Status.AuthorshipHolds[i]
+						}
+					}
+					g.Expect(hold).NotTo(BeNil(), "%s not in status.authorshipHolds %+v", podA, sd.Status.AuthorshipHolds)
+					g.Expect(fmt.Sprintf("%03x", hold.ServerID)).To(Equal(authorSID), "hold: %+v", *hold)
+					g.Expect(hold.Reason).To(Equal("Behind"), "hold: %+v", *hold)
+					g.Expect(hold.ReportedBy).To(Equal(podB), "hold: %+v", *hold)
+					g.Expect(csnSIDField(hold.WaitingFor)).To(Equal(authorSID), "hold: %+v", *hold)
+				}).WithTimeout(time.Minute).WithPolling(3*time.Second).Should(Succeed())
+
 				By("removing every cut")
 				deletePolicy(ctx, "authorship-cut-b")
 
@@ -257,12 +285,34 @@ var _ = Describe("authorship gate (ADR-036)",
 						"is current for its own serverID and no provider sent the rest (ADR-036).",
 					podA, have, authored, podB, podA, landedEarly, podA)
 
+				By("checking the operator no longer reports " + podA + " held")
+				Eventually(ctx, func(g Gomega) {
+					sd := databaseFor(ctx, g, baseDN)
+					cond := meta.FindStatusCondition(sd.Status.Conditions, "AuthorshipRecovered")
+					g.Expect(cond).NotTo(BeNil(), "no AuthorshipRecovered condition on %s", sd.Name)
+					g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "condition: %+v", cond)
+					g.Expect(sd.Status.AuthorshipHolds).To(BeEmpty())
+				}).WithTimeout(time.Minute).WithPolling(3*time.Second).Should(Succeed())
+
 				waitForCrossSiteReplication(ctx, "the pod-0 rebuild")
 			}, NodeTimeout(25*time.Minute))
 	})
 
 // restartPod deletes pod and waits for its replacement to answer LDAP. The
 // pod keeps its PVCs, so this is a restart, not a rebuild.
+// databaseFor reads the SlapdDatabase of cluster "slapd" serving suffix.
+func databaseFor(ctx SpecContext, g Gomega, suffix string) ldapv1alpha1.SlapdDatabase {
+	list := &ldapv1alpha1.SlapdDatabaseList{}
+	g.Expect(crdClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+	for _, sd := range list.Items {
+		if sd.Spec.ClusterRef == "slapd" && strings.EqualFold(sd.Spec.Suffix, suffix) {
+			return sd
+		}
+	}
+	g.Expect(false).To(BeTrue(), "no SlapdDatabase of cluster slapd serves %s", suffix)
+	return ldapv1alpha1.SlapdDatabase{}
+}
+
 func restartPod(ctx SpecContext, pod string) {
 	old, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 	Expect(err).NotTo(HaveOccurred())
