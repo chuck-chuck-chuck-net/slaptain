@@ -133,6 +133,8 @@ var _ = Describe("SlapdForceWritable (ADR-036)",
 				requests = append(requests, disaster)
 				sfw = waitDecided(ctx, disaster)
 				Expect(sfw.Status.Phase).To(Equal(ldapv1alpha1.ForceWritableHonoured), "status: %+v", sfw.Status)
+				Expect(sfw.Status.Message).To(ContainSubstring(unreachable),
+					"the decision must name the copy it could not read")
 
 				var rec *ldapv1alpha1.ForceWritableEvidence
 				for i := range sfw.Status.Evidence {

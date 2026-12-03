@@ -112,6 +112,7 @@ func (r *SlapdForceWritableReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	var held []heldCopy
+	var unassessed []string
 	defer func() {
 		for _, h := range held {
 			closeConn(ctx, h.conn)
@@ -126,7 +127,14 @@ func (r *SlapdForceWritableReconciler) Reconcile(ctx context.Context, req ctrl.R
 		for ordinal := range declaredReplicas(sc) {
 			h, waiting, err := r.readCopy(ctx, sc, sd, ordinal, configPW, rootPW)
 			if err != nil {
-				return pending("PodUnreadable", err.Error())
+				// Not released, and not waited for: a pod that cannot be read
+				// is what a lost node or a partition looks like, the cases
+				// this request exists for.
+				pod := fmt.Sprintf("%s-%d (%s)", sc.Name, ordinal, sd.Name)
+				log.Info("SlapdForceWritable: a copy could not be read and is not assessed",
+					"request", sfw.Name, "pod", pod, "err", err)
+				unassessed = append(unassessed, pod)
+				continue
 			}
 			if waiting != "" {
 				return pending("DatabaseNotOnPod", waiting)
@@ -141,7 +149,7 @@ func (r *SlapdForceWritableReconciler) Reconcile(ctx context.Context, req ctrl.R
 	for i, h := range held {
 		targets[i] = h.target
 	}
-	d := decideForceWritable(string(sfw.Spec.Assertion), targets)
+	d := decideForceWritable(string(sfw.Spec.Assertion), targets, unassessed)
 	if !d.Honour {
 		return r.decide(ctx, sfw, d, targets)
 	}

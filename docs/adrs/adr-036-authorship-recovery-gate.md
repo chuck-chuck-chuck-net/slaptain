@@ -651,10 +651,13 @@ gate's is.
 How it is honoured, beyond decision 5:
 
 - **Honour time** is the first pass in which every named database exists on
-  every running read-write pod and every such pod could be read. Until then
-  the request is `Pending` and says why; a pod object that does not exist is
-  not waited for. This lets the request be applied together with a new
-  mesh's founder.
+  every read-write pod that answers. Until then the request is `Pending` and
+  says why, which lets it be applied together with a new mesh's founder. A
+  pod that does not answer, or whose object does not exist, is not waited
+  for: it is not assessed, not released, and named in the decision. Waiting
+  for it would block the request in the cases it exists for, a lost node or
+  a partition; the first mesh run did exactly that, with the request
+  `Pending` behind the very pod whose silence caused the hold.
 - **Nothing held at honour time refuses the request** (`NothingHeld`). It is
   one-shot: a request that waited for a hold would be the standing
   permission decision 5 rejects.

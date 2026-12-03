@@ -34,13 +34,15 @@ type forceDecision struct {
 }
 
 // decideForceWritable decides a request from the pods held at honour time.
+// unassessed names the copies that could not be read: they are not released
+// and do not stop the others, and the message says so.
 //
 // Nothing held refuses: the request is one-shot, and one that waited for a
 // hold would be the standing permission decision 5 rejects. AcceptHistoryLoss
 // is uncheckable by nature and honoured. NoPriorHistory is checked: any copy
 // that answered with a contextCSN under the serverID of a pod being released,
 // that pod's own included, contradicts it, and the whole request is refused.
-func decideForceWritable(assertion string, held []forceTarget) forceDecision {
+func decideForceWritable(assertion string, held []forceTarget, unassessed []string) forceDecision {
 	if assertion != assertionNoPriorHistory && assertion != assertionAcceptHistoryLoss {
 		return forceDecision{Reason: forceReasonUnknownAssertion,
 			Message: fmt.Sprintf("assertion %q is neither %s nor %s",
@@ -49,7 +51,7 @@ func decideForceWritable(assertion string, held []forceTarget) forceDecision {
 	if len(held) == 0 {
 		return forceDecision{Reason: forceReasonNothingHeld,
 			Message: "no read-write pod of the named databases was held read-only at honour time; " +
-				"this request is spent and released nothing"}
+				"this request is spent and released nothing" + unassessedNote(unassessed)}
 	}
 	if assertion == assertionNoPriorHistory {
 		var seen []string
@@ -66,7 +68,16 @@ func decideForceWritable(assertion string, held []forceTarget) forceDecision {
 		}
 	}
 	return forceDecision{Honour: true, Reason: forceReasonHonoured,
-		Message: fmt.Sprintf("%s: released %d held database copies", assertion, len(held))}
+		Message: fmt.Sprintf("%s: released %d held database copies", assertion, len(held)) +
+			unassessedNote(unassessed)}
+}
+
+func unassessedNote(unassessed []string) string {
+	if len(unassessed) == 0 {
+		return ""
+	}
+	return "; not assessed, because they could not be read, and still held if they were: " +
+		strings.Join(unassessed, ", ")
 }
 
 // remembered names every copy that answered with a contextCSN under the held
