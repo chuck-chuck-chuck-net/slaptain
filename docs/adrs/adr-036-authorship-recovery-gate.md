@@ -1,6 +1,6 @@
 # ADR-036: A pod that has not recovered its own authorship is read-only
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-03; proposed 2026-10-16)
 **Date:** 2026-10-16
 
 ## Context
