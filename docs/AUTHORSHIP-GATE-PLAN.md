@@ -15,7 +15,7 @@ re-argue it.
 | phase | what it is | state |
 |---|---|---|
 | 1 | the release predicate, as a pure function | landed 2026-12-02: `decideAuthorship` (`authorship_gate.go`), 20 cases shown red against a hold-everything stub, three rules mutation-checked |
-| 2 | born read-only, released in one place, the condition, the write endpoint | not started |
+| 2 | born read-only, released in one place, the condition, the write endpoint | single site green 2026-12-03: the e2e red on the previous operator (0 of 200 back), green at `2e46b85` (trigger refused while held, released 52 s after the cuts went, 200 of 200 back; the uninvolved database on the same pod released at once). Mesh cycle outstanding |
 | 3 | the init container stamps a lost data volume | not started |
 | 4 | the restore Job stamps what it loads | not started |
 | 5 | `SlapdForceWritable` | not started |
