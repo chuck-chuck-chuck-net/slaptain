@@ -133,16 +133,33 @@ func (r *SlapdDatabaseReconciler) evaluateAuthorship(
 	sc *ldapv1alpha1.SlapdCluster,
 	ordinal int32,
 ) (authorshipVerdict, error) {
+	ev, err := r.authorshipEvidenceFor(ctx, conn, host, configPW, rootPW, sd, sc, ordinal)
+	if err != nil {
+		return authorshipVerdict{}, err
+	}
+	return decideAuthorship(ev), nil
+}
+
+// authorshipEvidenceFor reads everything the gate decides from for one
+// database on one pod: the local contextCSN on conn, and the witnesses.
+func (r *SlapdDatabaseReconciler) authorshipEvidenceFor(
+	ctx context.Context,
+	conn *ldap.Conn,
+	host, configPW, rootPW string,
+	sd *ldapv1alpha1.SlapdDatabase,
+	sc *ldapv1alpha1.SlapdCluster,
+	ordinal int32,
+) (authorshipEvidence, error) {
 	rootDN := dataRootDN(sd)
 	if err := conn.Bind(rootDN, rootPW); err != nil {
-		return authorshipVerdict{}, fmt.Errorf("bind %s at %s for the authorship gate: %w", rootDN, host, err)
+		return authorshipEvidence{}, fmt.Errorf("bind %s at %s for the authorship gate: %w", rootDN, host, err)
 	}
 	local, readErr := searchContextCSN(conn, sd.Spec.Suffix)
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
-		return authorshipVerdict{}, fmt.Errorf("rebind cn=admin,cn=config at %s: %w", host, err)
+		return authorshipEvidence{}, fmt.Errorf("rebind cn=admin,cn=config at %s: %w", host, err)
 	}
 	if readErr != nil {
-		return authorshipVerdict{}, fmt.Errorf("read the local contextCSN at %s: %w", host, readErr)
+		return authorshipEvidence{}, fmt.Errorf("read the local contextCSN at %s: %w", host, readErr)
 	}
 
 	ev := authorshipEvidence{
@@ -154,7 +171,7 @@ func (r *SlapdDatabaseReconciler) evaluateAuthorship(
 	if sc.Spec.Replication.Enabled && sd.ReplicationEnabled() {
 		r.gatherWitnesses(ctx, &ev, sd, sc, ordinal, rootDN, rootPW)
 	}
-	return decideAuthorship(ev), nil
+	return ev, nil
 }
 
 // gatherWitnesses fills the witness lists of ev (ADR-036 decision 3, as
