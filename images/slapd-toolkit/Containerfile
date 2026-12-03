@@ -4,6 +4,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ldap-utils \
         strace \
+        gdb \
+        elfutils \
         procps \
         iputils-ping \
         iproute2 \

@@ -189,6 +189,7 @@ distroless, read-only root FS) as secondary goal — pursued where it doesn't co
     ├── values.slapd-persistent.yaml # SlapdCluster values for the PVC-backed fixture (the only supported config per ADR-013)
     ├── e2e.sh                      # Unified e2e orchestration (no ctx / N=1 → single-site; N≥2 → multi-site)
     ├── e2e-migration.sh            # Migration-scenario e2e (independent: slaptain + fake-prod topology)
+    ├── freeze-watch.sh             # Watches a cluster's RW pods during a run; on a confirmed LDAP freeze (ADR-030) captures thread states, strace, gdb backtraces and a core before the pod is replaced
     ├── resources/
     │   ├── example/                # Open-source test fixtures (SlapdDatabase, SlapdSchema, Secrets)
     │   ├── versitygw.yaml          # Lean S3 server (Apache-2.0) for backup e2e — NOT minio
