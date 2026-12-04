@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -194,13 +197,16 @@ func runDebug(cmd *cobra.Command, args []string) error {
 		containerCmd = []string{"bash"}
 	}
 
-	kubeArgs := []string{"debug", podName, "-it", "-n", ns,
-		"--image=" + image,
-		"--image-pull-policy=" + debugPullPolicy,
-		"--target=" + debugTarget,
-		"--profile=" + profile,
-		"--custom=" + custom,
-	}
+	interactive := stdinIsTerminal()
+	debugName := fmt.Sprintf("debugger-%d", time.Now().UnixNano()%1_000_000_000)
+	kubeArgs := append([]string{"debug", podName, "--container=" + debugName}, debugAttachFlags(interactive)...)
+	kubeArgs = append(kubeArgs, "-n", ns,
+		"--image="+image,
+		"--image-pull-policy="+debugPullPolicy,
+		"--target="+debugTarget,
+		"--profile="+profile,
+		"--custom="+custom,
+	)
 	if kubeContext != "" {
 		kubeArgs = append(kubeArgs, "--context="+kubeContext)
 	}
@@ -220,12 +226,27 @@ func runDebug(cmd *cobra.Command, args []string) error {
 	c := exec.CommandContext(ctx, "kubectl", kubeArgs...)
 	c.Stdin = os.Stdin
 	c.Stdout = os.Stdout
+	if !interactive {
+		// stdout is the container's alone: a caller may be streaming a binary
+		// (a core dump) through it, and kubectl's own notices would corrupt it.
+		c.Stdout = os.Stderr
+	}
 	c.Stderr = os.Stderr
 	if err := c.Run(); err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			os.Exit(ee.ExitCode())
 		}
 		return err
+	}
+	if interactive {
+		return nil
+	}
+	code, err := followDebugContainer(ctx, coreClient, ns, podName, debugName)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		os.Exit(int(code))
 	}
 	return nil
 }
@@ -434,3 +455,76 @@ func init() {
 		"never escalate to privileged; use the read-only-mount mode even where privileged is allowed")
 	rootCmd.AddCommand(debugCmd)
 }
+
+// debugAttachFlags attaches an interactive session only to a terminal. Without
+// one there is nothing to attach: kubectl refuses a TTY with stderr ("tty and
+// stderr cannot both be true"), and a plain -i attach ends at stdin's EOF and
+// leaves the container running unread. That case runs detached and is
+// followed through its logs (followDebugContainer).
+func debugAttachFlags(stdinIsTerminal bool) []string {
+	if stdinIsTerminal {
+		return []string{"-i", "-t"}
+	}
+	return nil
+}
+
+// followDebugContainer waits for the ephemeral container to start, streams
+// its output until it ends, and returns its exit code.
+func followDebugContainer(ctx context.Context, coreClient kubernetes.Interface, ns, pod, name string) (int32, error) {
+	state := func() (*corev1.ContainerState, error) {
+		p, err := coreClient.CoreV1().Pods(ns).Get(ctx, pod, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for _, cs := range p.Status.EphemeralContainerStatuses {
+			if cs.Name == name {
+				return &cs.State, nil
+			}
+		}
+		return nil, nil
+	}
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		st, err := state()
+		if err != nil {
+			return 0, err
+		}
+		if st != nil && (st.Running != nil || st.Terminated != nil) {
+			break
+		}
+		if time.Now().After(deadline) {
+			return 0, fmt.Errorf("debug container %s did not start within 3m", name)
+		}
+		time.Sleep(time.Second)
+	}
+	logs := coreClient.CoreV1().Pods(ns).GetLogs(pod, &corev1.PodLogOptions{Container: name, Follow: true})
+	stream, err := logs.Stream(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("follow debug container %s: %w", name, err)
+	}
+	_, copyErr := io.Copy(os.Stdout, stream)
+	_ = stream.Close()
+	if copyErr != nil {
+		return 0, copyErr
+	}
+	for {
+		st, err := state()
+		if err != nil {
+			return 0, err
+		}
+		if st != nil && st.Terminated != nil {
+			return st.Terminated.ExitCode, nil
+		}
+		if time.Now().After(deadline.Add(time.Minute)) && st != nil && st.Running == nil {
+			return 0, fmt.Errorf("debug container %s: no exit status", name)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// stdinIsTerminal reports whether slctl's stdin is a terminal.
+func stdinIsTerminal() bool { return isTerminal(os.Stdin) }
+
+// isTerminal asks the terminal driver: a character device is not enough,
+// /dev/null is one.
+func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
