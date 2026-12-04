@@ -65,7 +65,7 @@ capture() {
     log "FREEZE on $pod — capturing into $dir"
     k get pod "$pod" -o yaml >"$dir/pod.yaml" 2>&1 || true
     k get events --field-selector "involvedObject.name=$pod" --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
-    k logs "$pod" -c slapd --tail=5000 >"$dir/slapd.log" 2>&1 || true
+    k logs "$pod" -c slapd --tail=-1 >"$dir/slapd.log" 2>&1 || true
     k logs "$pod" -c exporter --tail=500 >"$dir/exporter.log" 2>&1 || true
     kubectl --context "$CTX" -n slaptain-system logs deploy/slaptain --since=20m >"$dir/operator.log" 2>&1 || true
 
