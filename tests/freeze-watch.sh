@@ -23,7 +23,7 @@
 #   threads.txt   per thread: name, state, wchan and kernel stack
 #                 (/proc/1/task/*), then 5 s of strace -f on slapd
 #   gdb.txt       info threads + thread apply all bt (needs gdb in the toolkit)
-#   core.gz       gcore of slapd. Symbolise it offline against the -debug
+#   core.gz       gcore of slapd (sent as base64 and decoded here). Symbolise it offline against the -debug
 #                 image of the same tag (docs/DEBUG-IMAGES.md).
 # The process reads go through `slctl debug`, which adds an ephemeral toolkit
 # container with SYS_PTRACE in a privileged namespace; it stays on the pod
@@ -84,12 +84,14 @@ capture() {
         else
             echo "== gdb: not in this toolkit image"
         fi
-    ' >"$dir/threads.txt" 2>&1 || true
+    ' </dev/null >"$dir/threads.txt" 2>&1 || true
     awk '/^== gdb/{f=1} f' "$dir/threads.txt" >"$dir/gdb.txt"
+    # Container output reaches us through its log, which is line-oriented text
+    # and does not carry a binary intact: the core travels as base64.
     "${dbg[@]}" bash -c '
         command -v gcore >/dev/null || exit 3
-        gcore -o /tmp/slapd-core 1 >/dev/null 2>&1 && gzip -c /tmp/slapd-core.1 && rm -f /tmp/slapd-core.1
-    ' >"$dir/core.gz" 2>"$dir/core.err" || true
+        gcore -o /tmp/slapd-core 1 >/dev/null 2>&1 && gzip /tmp/slapd-core.1 && base64 -w 76 /tmp/slapd-core.1.gz
+    ' </dev/null 2>"$dir/core.err" | base64 -d >"$dir/core.gz" 2>>"$dir/core.err" || true
     [[ -s "$dir/core.gz" ]] || rm -f "$dir/core.gz"
     log "captured $pod: $(ls "$dir" | tr '\n' ' ')"
 }
