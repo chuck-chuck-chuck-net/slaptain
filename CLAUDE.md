@@ -56,6 +56,7 @@ distroless, read-only root FS) as secondary goal — pursued where it doesn't co
 │   ├── MIGRATION-PLAN.md           # Phased plan for replacing a legacy OpenLDAP with slaptain
 │   ├── MIGRATION-LEGACY-SOURCE.md  # Source-side (legacy slapd) prep for hot migration
 │   ├── BACKUP.md                   # S3 backup/restore user guide (ADR-014)
+│   ├── SLAPD-BEHAVIOUR.md          # USER guide (ADR-052): what slaptain inherits from slapd — each behaviour, why slapd does it, and whether slaptain configures, documents or (experimentally) mitigates it
 │   ├── MONITORING.md               # What slaptain exposes to Prometheus (both surfaces), the measured join keys, and what it still cannot tell you (ADR-033)
 │   ├── VERSIONING.md               # Where the `v` goes: git tags only; images/charts/appVersion bare
 │   ├── ITS-9398-REPRODUCTION.md    # Upstream-facing: the permanent stale-cookie loop on 2.7.1, in pure slapd terms

@@ -123,9 +123,9 @@ Chosen.
   dead connection) cleans it up before the next spec, so that an inherited
   behaviour is not read as a failure of whatever runs next.
 
-- **One user-facing document lists the inherited behaviour**: the purge stall,
-  the pause freeze, ITS#9398, ITS#9580, the live-modify crashes of ADR-024, and
-  what each costs. Written as a follow-up to this ADR.
+- **One user-facing document lists the inherited behaviour**:
+  `docs/SLAPD-BEHAVIOUR.md`, with what each costs and whether slaptain
+  configures, documents or mitigates it.
 
 ## Related
 
