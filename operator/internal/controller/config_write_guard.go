@@ -186,7 +186,8 @@ const conditionConfigWritesHeld = "ConfigWritesHeld"
 func configWritesHeldCondition(held map[string][]string) metav1.Condition {
 	if len(held) == 0 {
 		return metav1.Condition{Type: conditionConfigWritesHeld, Status: metav1.ConditionFalse,
-			Reason: "NotHeld", Message: "no pod's cn=config writes were held this pass"}
+			Reason: "NotHeld", Message: "no pod's cn=config writes were held this pass",
+			LastTransitionTime: metav1.Now()}
 	}
 	pods := make([]string, 0, len(held))
 	for p := range held {
@@ -198,6 +199,7 @@ func configWritesHeldCondition(held map[string][]string) metav1.Condition {
 		parts = append(parts, fmt.Sprintf("%s (waiting to write to %s)", p, strings.Join(held[p], ", ")))
 	}
 	return metav1.Condition{Type: conditionConfigWritesHeld, Status: metav1.ConditionTrue, Reason: "Held",
+		LastTransitionTime: metav1.Now(),
 		Message: "cn=config writes held on " + strings.Join(parts, "; ") +
 			": replication connections wait to write to addresses no living peer has, and a write " +
 			"now would pause slapd behind them; it lands once those connections are gone (ADR-052)"}

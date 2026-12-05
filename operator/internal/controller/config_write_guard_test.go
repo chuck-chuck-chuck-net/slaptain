@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // ADR-052: the cn=config write guard holds a pod's writes while a replication
@@ -58,12 +60,12 @@ func TestVanishedWriters(t *testing.T) {
 
 func TestConfigWritesHeldCondition(t *testing.T) {
 	held := configWritesHeldCondition(map[string][]string{
-		"slapd-2": {"192.0.2.9"}, "slapd-1": {"192.0.2.7", "192.0.2.8"},
+		"slapd-2": {"198.51.100.9"}, "slapd-1": {"198.51.100.7", "198.51.100.8"},
 	})
 	if held.Status != "True" || held.Reason != "Held" {
 		t.Fatalf("held: %+v", held)
 	}
-	for _, want := range []string{"slapd-1", "192.0.2.7", "192.0.2.8", "slapd-2", "192.0.2.9"} {
+	for _, want := range []string{"slapd-1", "198.51.100.7", "198.51.100.8", "slapd-2", "198.51.100.9"} {
 		if !strings.Contains(held.Message, want) {
 			t.Errorf("message %q does not name %s", held.Message, want)
 		}
@@ -74,5 +76,13 @@ func TestConfigWritesHeldCondition(t *testing.T) {
 	clear := configWritesHeldCondition(nil)
 	if clear.Status != "False" || clear.Reason != "NotHeld" {
 		t.Errorf("nothing held: %+v", clear)
+	}
+	// The CRD requires lastTransitionTime; a condition without one makes the
+	// API server reject the whole status patch, every condition with it. Seen
+	// on the mesh: with the guard on, the SlapdDatabase status stopped updating.
+	for _, c := range []metav1.Condition{held, clear} {
+		if c.LastTransitionTime.IsZero() {
+			t.Errorf("%s/%s has no lastTransitionTime", c.Type, c.Reason)
+		}
 	}
 }
