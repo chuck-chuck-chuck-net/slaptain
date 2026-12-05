@@ -992,6 +992,29 @@ type SlapdClusterSpec struct {
 	// negative. User guide: docs/PURGE-ROTATION.md.
 	// +optional
 	Rotation SlapdRotationConfig `json:"rotation,omitempty"`
+	// configWriteGuard holds the operator's cn=config writes on a pod while
+	// one of that pod's replication connections is stuck sending to an address
+	// that belongs to no living peer.
+	//
+	// Every cn=config write pauses slapd until all running operations finish.
+	// A thread sending changes to a consumer that vanished without closing its
+	// connection (a node lost, a pod destroyed behind a partition) never
+	// finishes until TCP gives up, 13 to 30 minutes later, and the pause makes
+	// the whole server answer nothing for that long. That is slapd's behaviour,
+	// not slaptain's (ADR-052); this guard is a mitigation, not a fix. With it,
+	// the operator reads cn=Monitor before writing, and while a replication
+	// connection (bound as cn=repl-<db>,cn=slaptain-auth) waits to write to an
+	// address that is no current slapd pod's and no discovered remote
+	// provider's, it skips that pod and retries later, reporting
+	// ConfigWritesHeld on the SlapdDatabase. The pod keeps serving; the
+	// configuration change lands after the dead connection is gone.
+	//
+	// EXPERIMENTAL, and off by default (ADR-039 tier 2, ADR-052). It does not
+	// catch a peer that still exists but cannot be reached (a partition): its
+	// address still looks alive. A cn=Monitor that cannot be read never holds
+	// a write. Unmeasured: how often it defers on a busy production server.
+	// +optional
+	ConfigWriteGuard SlapdConfigWriteGuard `json:"configWriteGuard,omitempty"`
 	// placement decides which nodes this cluster's pods may land on, and how
 	// evenly they are spread across them (ADR-043). It applies to BOTH pod
 	// templates — the read-write fleet and, when readReplicas > 0, the
@@ -1830,4 +1853,11 @@ func (sc *SlapdCluster) RestoreHoldsDown() bool {
 	return r != nil && (r.Phase == RestoreScalingDown ||
 		r.Phase == RestoreInProgress ||
 		r.Phase == RestoreFailed)
+}
+
+// SlapdConfigWriteGuard switches the cn=config write guard (ADR-052).
+type SlapdConfigWriteGuard struct {
+	// enabled turns the guard on. Default false.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
 }

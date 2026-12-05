@@ -132,6 +132,34 @@ spec:
                     minimum: 16
                     type: integer
                 type: object
+              configWriteGuard:
+                description: |-
+                  configWriteGuard holds the operator's cn=config writes on a pod while
+                  one of that pod's replication connections is stuck sending to an address
+                  that belongs to no living peer.
+
+                  Every cn=config write pauses slapd until all running operations finish.
+                  A thread sending changes to a consumer that vanished without closing its
+                  connection (a node lost, a pod destroyed behind a partition) never
+                  finishes until TCP gives up, 13 to 30 minutes later, and the pause makes
+                  the whole server answer nothing for that long. That is slapd's behaviour,
+                  not slaptain's (ADR-052); this guard is a mitigation, not a fix. With it,
+                  the operator reads cn=Monitor before writing, and while a replication
+                  connection (bound as cn=repl-<db>,cn=slaptain-auth) waits to write to an
+                  address that is no current slapd pod's and no discovered remote
+                  provider's, it skips that pod and retries later, reporting
+                  ConfigWritesHeld on the SlapdDatabase. The pod keeps serving; the
+                  configuration change lands after the dead connection is gone.
+
+                  EXPERIMENTAL, and off by default (ADR-039 tier 2, ADR-052). It does not
+                  catch a peer that still exists but cannot be reached (a partition): its
+                  address still looks alive. A cn=Monitor that cannot be read never holds
+                  a write. Unmeasured: how often it defers on a busy production server.
+                properties:
+                  enabled:
+                    description: enabled turns the guard on. Default false.
+                    type: boolean
+                type: object
               imagePullSecrets:
                 description: |-
                   imagePullSecrets references Secrets in the same namespace that the kubelet
