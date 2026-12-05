@@ -118,6 +118,12 @@ func authorshipScenario(ctx SpecContext, what string, lost []string) {
 		for _, pod := range []string{podA, podB} {
 			setRole(ctx, pod, "")
 		}
+		// B dropped the namespace's packets while C and A were restarted, so
+		// the closes of those connections never reached it: B can be left
+		// waiting to write to addresses no pod has, and slapd's next cn=config
+		// pause on B would wait for that until TCP gives up. A
+		// restart drops them, so the next spec does not inherit them.
+		restartPod(ctx, podB)
 		refreshLDAPConn()
 		for _, dn := range append(ownDNs, triggerDN) {
 			if dn != "" {

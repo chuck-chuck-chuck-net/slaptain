@@ -60,6 +60,10 @@ var _ = Describe("SlapdForceWritable (ADR-036)",
 				DeferCleanup(func(ctx SpecContext) {
 					deletePolicy(ctx, cut)
 					setRole(ctx, unreachable, "")
+					// The pod that admitted nothing missed the close of every
+					// connection to the rebuilt pod; a restart drops what it may
+					// still wait on, so the next spec does not inherit it.
+					restartPod(ctx, unreachable)
 					for _, name := range requests {
 						_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdForceWritable{
 							ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}})
