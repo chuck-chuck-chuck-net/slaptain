@@ -212,3 +212,41 @@ for filtering the watch, not an alternative to it. Tracked in `docs/BACKLOG.md`.
 - ADR-006: Schema lifecycle — additive-only model for schema management.
 - `docs/ONBOARDING.md` — see "ACLs" section and "The Operator Model" section for the
   user-facing explanation.
+
+## Amendment (2026-12-05): an experimental guard holds a pod's writes while one of its writers is stuck
+
+Every `cn=config` write the operator makes pauses that pod's slapd until all
+running operations have finished (`slap_pause_server`). A thread sending
+changes to a consumer that vanished without its connection closing waits for
+the socket with no limit, and the pause waits for it: the pod answers nothing
+until TCP gives up, 13 to 30 minutes later. Caught live on a mesh on
+2026-12-04, thread by thread; the trigger was a stanza rewrite after a
+replication-password rotation. This is slapd's behaviour, and under ADR-052
+it is documented, not owned; what follows is an opt-in mitigation.
+
+With `SlapdCluster.spec.configWriteGuard.enabled`, every per-pod pass that
+writes `cn=config` (the database pass, the stanza rewrite, a database's
+removal, the schema pass, the cluster tunables) first reads that pod's
+`cn=Connections,cn=Monitor` on the connection it already holds. If a
+connection bound as a node-local replication identity
+(`cn=repl-<db>,cn=slaptain-auth`) shows `w` in `monitorConnectionMask` and its
+peer address belongs to no current pod of the cluster, no replication-network
+IP and no discovered or declared external provider, the pass writes nothing on
+that pod and is retried like any other skipped pod. `ConfigWritesHeld` on the
+SlapdDatabase names the pod and the address.
+
+Why the address and not the `w` alone, measured on the lab: during a 20 MB
+write burst the provider's connections to two live remote sites showed `w`
+for minutes, as did a consumer held still with gdb. A pause waits only for the
+one change being sent, because syncprov sends one change at a time and frees
+its thread (`syncprov_qplay`), so a live but slower peer costs a pause seconds,
+while a dead one costs the TCP timeout. The per-connection counters
+(`monitorConnectionWrite`, `monitorConnectionOpsDeferWritewait`) stayed at 0
+for held and draining connections alike, so they cannot tell the two apart;
+whether the address still belongs to a peer can, and needs no number.
+
+Limits, stated: a peer that still exists but cannot be reached (a partition)
+keeps a live address and is not caught; a peer that is purging its accesslog
+holds a pause for the purge's duration and is not caught either (ADR-037's
+phase grid could, on the patched path). The guard fails open: a `cn=Monitor`
+or pod list it cannot read never holds a write.

@@ -31,6 +31,7 @@ import (
 	ldap "github.com/go-ldap/ldap/v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -90,6 +91,7 @@ type SlapdDatabaseReconciler struct {
 
 func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	ctx, heldConfigWrites := withHeldWrites(ctx)
 
 	// 1. Fetch the SlapdDatabase resource.
 	sd := &ldapv1alpha1.SlapdDatabase{}
@@ -394,6 +396,13 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	holds, unassessed := authorshipOutcome(authObs)
 	sd.Status.AuthorshipHolds = holds
 	setCondition(&sd.Status.Conditions, authorshipCondition(holds, unassessed))
+
+	// ADR-052: the experimental cn=config write guard, present only while on.
+	if sc.Spec.ConfigWriteGuard.Enabled {
+		setCondition(&sd.Status.Conditions, configWritesHeldCondition(heldConfigWrites.snapshot()))
+	} else {
+		meta.RemoveStatusCondition(&sd.Status.Conditions, conditionConfigWritesHeld)
+	}
 
 	// 11. Update status. The precedence lives in databasePhase, which is pure
 	//      and therefore assertable — inline here it was dead in every test,
@@ -767,6 +776,9 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
+	}
+	if err := checkConfigWrites(ctx, r.Client, conn, sc, podFromHost(host)); err != nil {
+		return err
 	}
 
 	// Check if database already exists.
@@ -3071,7 +3083,7 @@ func (r *SlapdDatabaseReconciler) reconcileReplication(
 			return true, nil, nil
 		}
 
-		if err := r.applySyncreplToPod(ctx, host, configPW, sd.Spec.Suffix, desired, multiProvider); err != nil {
+		if err := r.applySyncreplToPod(ctx, sc, host, configPW, sd.Spec.Suffix, desired, multiProvider); err != nil {
 			log.Info("replication reconcile skipped for pod (will retry)",
 				"ordinal", i, "host", host, "err", err)
 			skipped = true
@@ -3122,7 +3134,7 @@ func (r *SlapdDatabaseReconciler) reconcileReplication(
 				return true, nil, nil
 			}
 
-			if err := r.applySyncreplToPod(ctx, host, configPW, sd.Spec.Suffix, desired, ""); err != nil {
+			if err := r.applySyncreplToPod(ctx, sc, host, configPW, sd.Spec.Suffix, desired, ""); err != nil {
 				log.Info("replication reconcile skipped for read-only pod (will retry)",
 					"ordinal", i, "host", host, "err", err)
 				skipped = true
@@ -3533,6 +3545,7 @@ func buildDatabaseSyncReplRO(
 // applySyncreplToPod applies syncrepl + mirrormode to one pod's database entry.
 func (r *SlapdDatabaseReconciler) applySyncreplToPod(
 	ctx context.Context,
+	sc *ldapv1alpha1.SlapdCluster,
 	host, configPW, suffix string,
 	desired []string,
 	mirrorMode string,
@@ -3551,6 +3564,9 @@ func (r *SlapdDatabaseReconciler) applySyncreplToPod(
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind at %s: %w", host, err)
+	}
+	if err := checkConfigWrites(ctx, r.Client, conn, sc, podFromHost(host)); err != nil {
+		return err
 	}
 
 	dataDN, err := findDataDBDN(conn, suffix)
@@ -3714,7 +3730,7 @@ func (r *SlapdDatabaseReconciler) deleteFromAllPods(
 	var errs []error
 	for _, pod := range databasePodHosts(sc, r.ClusterDomain) {
 		addr := fmt.Sprintf("%s:%d", pod.Host, ldapContainerPort)
-		if err := r.deleteDatabaseFromPod(ctx, addr, configPW, sd); err != nil {
+		if err := r.deleteDatabaseFromPod(ctx, sc, addr, configPW, sd); err != nil {
 			log.Info("failed to delete database from pod (will retry)",
 				"pod", pod.Name, "err", err)
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
@@ -3746,6 +3762,7 @@ func (r *SlapdDatabaseReconciler) deleteFromAllPods(
 // teardown converges.
 func (r *SlapdDatabaseReconciler) deleteDatabaseFromPod(
 	ctx context.Context,
+	sc *ldapv1alpha1.SlapdCluster,
 	addr, configPW string,
 	sd *ldapv1alpha1.SlapdDatabase,
 ) error {
@@ -3761,6 +3778,9 @@ func (r *SlapdDatabaseReconciler) deleteDatabaseFromPod(
 	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
+		return err
+	}
+	if err := checkConfigWrites(ctx, r.Client, conn, sc, podFromHost(addr)); err != nil {
 		return err
 	}
 

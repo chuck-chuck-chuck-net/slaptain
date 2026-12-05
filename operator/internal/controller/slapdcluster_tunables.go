@@ -138,6 +138,9 @@ func (r *SlapdClusterReconciler) reconcilePodTunables(
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
 	}
+	if err := checkConfigWrites(ctx, r.Client, conn, sc, podFromHost(host)); err != nil {
+		return err
+	}
 
 	return r.reconcilePodInfrastructure(ctx, conn, host, sc)
 }
