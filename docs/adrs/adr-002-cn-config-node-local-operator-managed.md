@@ -250,3 +250,16 @@ keeps a live address and is not caught; a peer that is purging its accesslog
 holds a pause for the purge's duration and is not caught either (ADR-037's
 phase grid could, on the patched path). The guard fails open: a `cn=Monitor`
 or pod list it cannot read never holds a write.
+
+Validated 2026-12-05 by `tests/e2e/config_write_guard_test.go` on the
+three-site lab: the spec builds the dead connection on purpose (slapd-1 cut
+off, a 20 MB write, slapd-2 deleted behind the cut) and proves it before the
+trigger, a size limit unique to the run. Red on an operator without the guard:
+slapd-1 stopped answering 18 s after the write. Green with it: slapd-1 kept
+answering for the whole three minutes, the guard held its writes on every pass
+while the dead connection lasted, and the other pods took the write at once.
+
+Two consequences of holding the whole per-pod pass rather than single
+modifies: everything else that pass would do on the held pod waits too,
+including ADR-036's evaluation and release; and the hold is logged on every
+pass while it lasts.
