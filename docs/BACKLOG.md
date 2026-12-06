@@ -4770,3 +4770,16 @@ load, so nothing fails visibly; a deployment that configures the `sasldb` auxpro
 sasldb. Found by the ADR-054 loader gate, which is scoped to programs and slapd modules for
 that reason. Present before ADR-054. Either stage the plugins' dependencies (adds
 `libdb5.3t64`) and widen the gate to the plugin directory, or stop shipping `libsasldb.so`.
+
+## The chart's ClusterRole is maintained by hand, and nothing compares it with the generated role
+
+`charts/operator/templates/clusterrole.yaml` restates the rules that controller-gen writes to
+`operator/config/rbac/role.yaml` from the `+kubebuilder:rbac` markers. `make verify-generated`
+regenerates the latter and checks the CRD copy in `charts/operator/crds/`, but never compares the
+two roles, so a marker change reaches the chart only if someone remembers to copy it. A verb added
+to a marker and missed in the chart fails at run time as `forbidden`; a verb removed from a marker
+and left in the chart stays granted without a word. ADR-053 decision 5 edits both by hand.
+
+A fix renders the chart's rules from `role.yaml` (as the CRDs are synced), or adds a comparison of
+the rule sets to `hack/verify-generated.sh` — red first, against a chart rule the marker no longer
+grants.
