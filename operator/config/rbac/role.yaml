@@ -21,6 +21,13 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   verbs:
   - get
@@ -32,14 +39,6 @@ rules:
   - get
   - list
   - watch
-- apiGroups:
-  - ""
-  - events.k8s.io
-  resources:
-  - events
-  verbs:
-  - create
-  - patch
 - apiGroups:
   - apps
   resources:
@@ -84,7 +83,6 @@ rules:
   - slapdbackups/status
   - slapdclusters/status
   - slapddatabases/status
-  - slapdforcewritables/status
   - slapdmeshes/status
   - slapdrestores/status
   - slapdscheduledbackups/status
@@ -101,16 +99,6 @@ rules:
   - slapdschemas/finalizers
   verbs:
   - update
-- apiGroups:
-  - ldap.chuck-chuck-chuck.net
-  resources:
-  - slapdforcewritables
-  verbs:
-  - get
-  - list
-  - patch
-  - update
-  - watch
 - apiGroups:
   - ldap.chuck-chuck-chuck.net
   resources:

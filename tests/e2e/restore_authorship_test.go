@@ -262,3 +262,15 @@ func peerStates(ctx SpecContext, g Gomega) map[string]ldapv1alpha1.ExternalPeerR
 	}
 	return states
 }
+
+// holdOf returns pod's hold in the SlapdDatabase named db, or nil.
+func holdOf(ctx SpecContext, g Gomega, db, pod string) *ldapv1alpha1.AuthorshipHold {
+	sd := &ldapv1alpha1.SlapdDatabase{}
+	g.Expect(crdClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: db}, sd)).To(Succeed())
+	for i := range sd.Status.AuthorshipHolds {
+		if sd.Status.AuthorshipHolds[i].Pod == pod {
+			return &sd.Status.AuthorshipHolds[i]
+		}
+	}
+	return nil
+}
