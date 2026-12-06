@@ -163,12 +163,25 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
+	// The namespaces the operator is confined to, from the chart's
+	// watchNamespaces value; unset watches every namespace. ADR-053.
+	watchNamespaces, err := controller.ResolveWatchNamespaces()
+	if err != nil {
+		setupLog.Error(err, "invalid WATCH_NAMESPACE")
+		os.Exit(1)
+	}
+	if len(watchNamespaces) == 0 {
+		setupLog.Info("watching all namespaces")
+	} else {
+		setupLog.Info("watching namespaces", "namespaces", watchNamespaces)
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
-		Cache:                  controller.CacheOptions(),
+		Cache:                  controller.CacheOptions(watchNamespaces...),
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "7d911751.chuck-chuck-chuck.net",
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
