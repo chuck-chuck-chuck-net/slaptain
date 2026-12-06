@@ -12,7 +12,11 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"reflect"
+	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -21,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -38,9 +43,36 @@ var labelFilteredKinds = []client.Object{
 	&corev1.Pod{},
 }
 
+// ResolveWatchNamespaces reads WATCH_NAMESPACE, the namespaces the operator is
+// confined to (ADR-053). Nil means every namespace.
+func ResolveWatchNamespaces() ([]string, error) {
+	return parseWatchNamespaces(os.Getenv("WATCH_NAMESPACE"))
+}
+
+// parseWatchNamespaces turns a comma-separated list into the namespace set:
+// elements trimmed, empty ones dropped, duplicates removed in order of first
+// appearance. An empty result is nil, which watches every namespace. A name
+// that cannot be a namespace is an error naming it.
+func parseWatchNamespaces(raw string) ([]string, error) {
+	var namespaces []string
+	for ns := range strings.SplitSeq(raw, ",") {
+		ns = strings.TrimSpace(ns)
+		if ns == "" || slices.Contains(namespaces, ns) {
+			continue
+		}
+		if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+			return nil, fmt.Errorf("WATCH_NAMESPACE: %q is not a namespace name: %s", ns, strings.Join(errs, "; "))
+		}
+		namespaces = append(namespaces, ns)
+	}
+	return namespaces, nil
+}
+
 // CacheOptions restricts the manager's cache to labelled objects of the
-// filtered kinds (ADR-044).
-func CacheOptions() cache.Options {
+// filtered kinds (ADR-044) and, when namespaces are given, to those namespaces
+// (ADR-053). The label filter applies inside them unchanged: a ByObject entry
+// without Namespaces inherits DefaultNamespaces.
+func CacheOptions(namespaces ...string) cache.Options {
 	hasCluster, err := labels.NewRequirement(LabelCluster, selection.Exists, nil)
 	if err != nil {
 		panic(err) // a constant key; only a typo in LabelCluster gets here
@@ -50,7 +82,14 @@ func CacheOptions() cache.Options {
 	for _, obj := range labelFilteredKinds {
 		byObject[obj] = cache.ByObject{Label: labelled}
 	}
-	return cache.Options{ByObject: byObject}
+	opts := cache.Options{ByObject: byObject}
+	if len(namespaces) > 0 {
+		opts.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
+		for _, ns := range namespaces {
+			opts.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
+	return opts
 }
 
 // NewCacheFallbackClient reads through the cache and, for a filtered kind the
