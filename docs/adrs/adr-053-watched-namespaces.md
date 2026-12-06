@@ -78,8 +78,10 @@ Every rule in its role is for a namespaced kind.
    resolved in the referencing CR's own namespace, as the audit found. New API fields keep it
    that way: a field naming an object elsewhere would break decision 2 for every confined install.
    A reference into *another cluster* goes through that cluster's own credentials and grant.
-5. **The operator is granted no `delete` on Secrets**, in either mode. The kubebuilder marker
-   is split so Secrets carry only the verbs the code uses.
+5. **The operator is granted only the Secret verbs its code uses**, in either mode:
+   `get`, `list`, `watch`, `create`, `patch`. No code deletes or updates a Secret — it creates
+   two (`<name>-config-password`, `<db>-credentials`) and merge-patches labels onto one it owns
+   (ADR-044). The kubebuilder marker that granted `services;secrets;configmaps` together is split.
 
 ## Consequences
 
@@ -99,7 +101,11 @@ Every rule in its role is for a namespaced kind.
   `operator/config/rbac/role.yaml` as the CRDs are, so `make verify-generated` catches a chart
   that no longer matches the code. Until now the chart restated the rules by hand and nothing
   compared the two (`docs/BACKLOG.md`); decision 5 is the first change that would have needed
-  both edited.
+  both edited. Generating them also retires three places where the hand-written copy had
+  drifted from the markers: it granted create, update, patch and delete on `slapdmeshes` and
+  `slapdrestores`, which the operator only reads (it writes a SlapdRestore's status, never the
+  object, and neither kind owns anything), and it lacked the `slapdmeshes/status` grant the
+  markers carry.
 - **e2e:** a confined install over two namespaces, one listed and one not, asserts that the
   operator reconciles in the listed one and that its service account is refused a Secret read
   in the other. The refusal assertion goes red against today's cluster-wide install first.
