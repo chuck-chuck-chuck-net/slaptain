@@ -208,6 +208,18 @@ anywhere in the order; run it alone with `E2E_LABEL_FILTER=startup-config`.
 Observed red (2026-10-15) against an init image built before the converger
 landed: the attribute never appeared after the restart.
 
+**The write timeout (ADR-034, amendment of 2026-12-06).**
+`tests/e2e/write_timeout_test.go` (standard suite, label `write-timeout`) drives
+the table's server-global member. It sets `spec.tuning.writeTimeout: 60s` on the
+fixture cluster and asserts the record `olcWriteTimeout<TAB>cn=config<TAB>60` in
+`slapd-startup-config`, unchanged StatefulSet revisions, no `olcWriteTimeout` on
+any running pod, and `StartupConfigConverged=False/RestartRequired` on the
+SlapdCluster naming every pod, read-only ones included. It restarts the fleet one
+pod at a time and reads `olcWriteTimeout: 60` back from `cn=config` on every pod,
+then clears the field and asserts one more restart takes the attribute off. It
+leaves the field as it found it; run it alone with
+`E2E_LABEL_FILTER=write-timeout`.
+
 **ITS#9398 no-storm assertion.** `dataloss_recovery_test.go` also
 asserts that fewer than 50 `sync cookie is stale` lines follow the PVC-loss
 recovery across all RW pods (needs the `stats` log bit, 256 — the fixture's
@@ -307,6 +319,24 @@ E2E_BACKUP=1 ./tests/e2e.sh test <context>
 Lab-iteration tip: pin images to an already-pushed tag with `GIT_TAG=<tag>` for
 `./tests/e2e.sh setup <context>` (run setup once, then re-run `test`). See
 `docs/BACKUP.md` for the full feature guide.
+
+---
+
+## Partition specs
+
+One spec of ADR-036 needs the local site cut off from every other site. It
+runs on a mesh only (`E2E_EXTERNAL_REPL=1`, which `tests/e2e.sh` sets for two or
+more contexts) and only when `lab.yaml` carries a `faults:` block (schema in
+`lab.yaml.sample`): `tests/e2e.sh` hands the local site's `cutOff` command and
+`heal` to the suite as `E2E_FAULT_CUTOFF_LOCAL` and `E2E_FAULT_HEAL`. Without
+either, it skips itself and says why. It proves the cut from the
+operator's side (every peer `Unreachable`) before relying on it, and heals it
+in its cleanup whatever happened.
+
+- **`restore_authorship_test.go`** (`E2E_LABEL_FILTER=restore-authorship`, also
+  needs `E2E_BACKUP=1`) — a site restored in place while cut off is held,
+  refuses a write, and gets back the entries written after the artifact once
+  the cut heals.
 
 ---
 

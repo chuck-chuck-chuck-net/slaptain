@@ -307,6 +307,7 @@ back-mdb — no `slapindex` run, no downtime.
 |---|---|---|
 | `spec.tuning.noSync` | `false` | converged (per database) |
 | `spec.tuning.toolThreads` | 2 | converged |
+| `spec.tuning.writeTimeout` | none — slapd's 0, never | **startup-only** |
 | `spec.ldap.tls.protocolMin` | `3.3` (TLS 1.2), written whether or not TLS is on | converged |
 | `spec.ldap.tls.cipherSuite` | none — OpenSSL's own list | converged when set |
 | `spec.ldap.passwordHash` | `{SSHA}` | converged |
@@ -325,6 +326,39 @@ root passwords the operator generates are hashed by the operator before they rea
 slapd. Stronger schemes need their module in the runtime image, and slaptain's does
 not ship `pw-argon2` today — asking for `{ARGON2}` produces a slapd that rejects
 every password write.
+
+### The write timeout — `spec.tuning.writeTimeout`
+
+`spec.tuning.writeTimeout` sets slapd's `olcWriteTimeout`: how long a write to a
+client may wait before slapd closes that connection. Unset is slapd's default, 0,
+which never closes one. A Go duration in whole seconds, `1s` or more (`60s`, `5m`).
+
+What it is for: a `cn=config` change pauses slapd until every running operation has
+finished, and a thread waiting to send to a consumer that no longer reads does not
+finish while the timeout is 0, so a `cn=config` change made meanwhile stops the pod
+answering. With the timeout set, that wait ends after the timeout and so does the
+pause. [`docs/SLAPD-BEHAVIOUR.md`](SLAPD-BEHAVIOUR.md) has the mechanism and the
+measurement.
+
+- **It is global.** slapd closes any connection whose pending write has waited that
+  long, an ordinary client that is slow to read included. It is set on every pod of
+  the cluster, read-write and read-only.
+- **Size it to your consumers:** longer than the longest time a live consumer stops
+  reading, measured or estimated on your deployment. There is no default and we
+  recommend no value. The only value we have measured is 60 s, against a site that
+  was cut off; a consumer stalled by its own accesslog purge and a slow ordinary
+  client are not measured.
+- **It is startup-only.** A change of `olcWriteTimeout` on a running slapd hangs
+  it, so the operator never writes it there. The init container sets it offline at
+  pod start, and editing the field changes nothing until each pod restarts.
+  `kubectl get slapdcluster <name> -o yaml` shows `StartupConfigConverged`: `False`
+  with reason `RestartRequired` names the pods still running the old value, `True`
+  means every pod that could be read runs the declared one. The operator does not
+  restart them; delete the pods, one at a time, when it suits you. Clearing the
+  field works the same way: each pod returns to 0 at its next start.
+- **Keep the init image at the operator's version.** An init image pinned to a
+  release without this field starts the pod and leaves the timeout unset; the
+  condition keeps naming that pod.
 
 ### The purge rotation lives in its own guide
 
@@ -409,17 +443,16 @@ answer immediately either way.
 
 ### Deliberately not tunable
 
-- **`olcIdleTimeout` and `olcWriteTimeout`.** slapd's default for both is *never
-  close*, so a pod behind a stateful firewall accumulates dead connections until it
-  runs out of descriptors. The gap is real and there is no field for it, because an
-  `ldapmodify` of either against a running 2.7.1 does not fail and does not crash —
-  it **hangs** the process. The CSN is queued and never graduates, the pod answers
-  nothing at all, not even an anonymous rootDSE, and `SIGTERM` sticks. Reproduced
-  twice on a healthy three-pod cluster; recovery was restarting every pod. Both
-  values are fine when they come from the boot config, so the open path is
-  bootstrap-time via the init container. Until that lands there is no field: offering
-  one the operator cannot honour is what ADR-024 R4 forbids. See
-  [`docs/BACKLOG.md`](BACKLOG.md).
+- **`olcIdleTimeout`.** slapd's default is *never close*, so a pod behind a
+  stateful firewall accumulates dead connections until it runs out of descriptors.
+  The gap is real and there is no field for it. An `ldapmodify` of it against a
+  running 2.7.1 does not fail and does not crash — it **hangs** the process. The CSN
+  is queued and never graduates, the pod answers nothing at all, not even an
+  anonymous rootDSE, and `SIGTERM` sticks. Reproduced twice on a healthy three-pod
+  cluster; recovery was restarting every pod. `olcWriteTimeout` behaves the same on
+  a live modify and is offered all the same, as the startup-only
+  `spec.tuning.writeTimeout` above; nothing has asked for the idle timeout since,
+  so it has no field. See [`docs/BACKLOG.md`](BACKLOG.md).
 - **Thread and buffer counts** (`olcThreads`, `olcListenerThreads`,
   `olcConcurrency`, `olcSockbufMaxIncoming*`, `olcConnMaxPending`). Upstream's
   defaults are defensible and we have no measurement that asks for a different one.

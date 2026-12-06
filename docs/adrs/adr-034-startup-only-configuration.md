@@ -377,3 +377,101 @@ in-memory log, exactly as before; `planSessionlog` already holds the in-memory
 log in place until the replacement has actually arrived. The swap is one
 offline record at the restart, and the measured "wasteful operation" warning
 for carrying both stays absent.
+
+## Amendment, 2026-12-06: `olcWriteTimeout`, the second member and the first that is global
+
+`SlapdCluster.spec.tuning.writeTimeout` becomes `olcWriteTimeout` through this
+ADR's table. It is the lever ADR-052 names for slapd's pause freeze: a
+`cn=config` change pauses slapd until every running operation has finished, a
+thread sending to a consumer that no longer reads waits without limit while
+`olcWriteTimeout` is 0 (`slapd_wait_writer`, `daemon.c`), and with a timeout
+the wait ends and slapd closes the connection (`result.c`). ADR-002's amendment
+of the same date has the measurement.
+
+**Why this class.** A live modify of `olcWriteTimeout` hangs slapd 2.7
+(ADR-024, amendment of 2026-09-13). Read from `slapd.d` at startup the value is
+in force from the first connection: measured on 2.7.2, slapd starts with
+`olcWriteTimeout: 60` written by `slapmodify -n 0` and serves it back from
+`cn=config`, and starts the same with the attribute deleted. That is R1's
+membership criterion. R5 asked for live evidence per member; this is it, and
+the mesh run of 2026-12-06 had the value in force from process start.
+
+**The record.** The table's format is unchanged: three tab-separated fields.
+A server-global attribute has no database, so its second field is the entry
+that carries it, the literal `cn=config`:
+
+```
+olcWriteTimeout\tcn=config\t60
+```
+
+The value is whole seconds. `cn=config` cannot collide with a database: it is
+the suffix of the config backend and no mdb database can hold it. Which
+attributes are global is compiled into the converger, like every other
+property of an attribute; a global attribute whose second field is anything
+else is refused.
+
+**Unset is slapd's default, and it has two spellings on disk.** `slaptest`
+writes `olcWriteTimeout: 0` into every configuration it converts, so every pod
+this project has bootstrapped carries the literal zero. The converger and the
+operator both read `0` and absent as one state. No line in a present table
+means unset: a value other than 0 is deleted, a 0 is left as it is. Setting the
+field and clearing it again therefore returns a pod to slapd's default at its
+next start, by the same rule that removes the last `olcSpSessionlogSource`.
+
+**R4 for a value that names no backend.** A wrong `olcWriteTimeout` cannot make
+a pod unbootable the way a dangling log DN can, but `slapmodify` validates the
+integer syntax and exits non-zero on anything else, which fails the init
+container. So the converger writes only a whole number of 1 or more and refuses
+everything else, leaving the existing value alone.
+
+**Version skew.** The operator and the init image are released together, but a
+pod restarts on its own schedule and an init image can be pinned, so a
+converger can meet a table written by a newer operator. A converger that
+predates this member refuses the line (`olcWriteTimeout is not a managed
+startup-only attribute`), converges the rest of the table and exits 0: the pod
+starts, without the timeout. Tested against the converger of every release that
+has one (v0.4.0, v0.5.0, v0.6.0), and once with real tools: the released
+converger, the new table, a 2.7.2 `slapd.d`. Keeping three fields is what makes
+the refusal about the attribute; a fourth field would have been refused as a
+malformed line, which is also survivable but says less. The operator then
+reports those pods as not converged, which is true.
+
+The other direction is the rule every member already lives under: a new
+converger with a table from an older operator sees no line for
+`olcWriteTimeout` and treats it as unset. A value somebody put into `slapd.d`
+by hand is removed at that pod's next start. It cannot have arrived any other
+way, since the live write hangs.
+
+**The report is on the SlapdCluster.** `StartupConfigConverged` sat on the
+SlapdDatabase because its one member was per database. A global attribute has
+no database to report on, so the SlapdCluster carries a condition of the same
+type, computed by the same function under the same rules: False with reason
+`RestartRequired` naming the pods and the live and declared values, True with
+`Converged` or `NoStartupOnlyAttributes`, Unknown with `NoReachablePod`, and a
+pod that could not be read never counts toward False. The SlapdDatabase's
+condition is unchanged and still speaks only for its own database.
+
+**Read-only pods are included.** `olcWriteTimeout` is a property of the server,
+not of replication. A read-only pod sends search results to clients, takes
+`cn=config` writes from the operator (ACLs, its own syncrepl stanzas), and
+pauses for them in the same way. The table is one ConfigMap mounted by both
+StatefulSets, so both kinds of pod converge it and the condition reads both.
+A field that set the timeout on some pods of a cluster and not on others would
+also need its documentation to say which.
+
+**The guard refuses it.** `olcWriteTimeout` joins the deny-list of R2, for
+Modify and Add alike. The comment in `ensureGlobalTunables` that explains why
+the attribute is not converged live stays where it is.
+
+**No pod template changes** (ADR-013): the value travels in the ConfigMap that
+is already mounted by name.
+
+**No default and no recommended value.** The timeout is global: slapd closes
+any connection whose pending write has waited that long, an ordinary client
+that is slow to read included. The sizing rule is the field's documentation:
+longer than the longest time a live consumer stops reading, measured or
+estimated per deployment. What we have measured and what we have not is in
+`docs/SLAPD-BEHAVIOUR.md`.
+
+`olcIdleTimeout` hangs slapd on a live modify in the same way and is not
+offered.

@@ -567,3 +567,30 @@ and silently ignored edits.
 measured the write cost on their own workload and prefers the exposure is
 making a choice the operator should not override; R4's rule that a field which
 cannot be honoured is reported rather than ignored cuts both ways.
+
+## Amendment, 2026-12-06: `olcWriteTimeout` is startup-only and is offered
+
+The amendment of 2026-09-13 found that a live modify of `olcIdleTimeout` or
+`olcWriteTimeout` hangs slapd, placed both at "R2, bootstrap-time", and offered
+no field for either, because R4 forbids a field the operator cannot honour. The
+amendment of 2026-10-15 noted that what was described there (fine from the boot
+configuration, a hang over the wire) is the startup-only class, and listed both
+as candidates.
+
+`olcWriteTimeout` now moves. It is a member of the startup-only class, set by
+`SlapdCluster.spec.tuning.writeTimeout` and converged offline by the init
+container at every pod start (ADR-034, amendment of the same date). The
+classification of the live write is unchanged: the operator never sends it, and
+the ADR-034 guard refuses it before the wire. R4 is met the way the class meets
+it: the field is answered by `StartupConfigConverged` on the SlapdCluster,
+never silently dropped. R3's "unset means slaptain's default" has no default to
+apply here: unset is slapd's 0, and we recommend no value, because the right
+one depends on how long a live consumer of that deployment stops reading.
+
+It is the first member of the server-global family (R6, `spec.tuning`) that is
+not R1. The family is defined by where an attribute lives; the class by how
+slapd takes a change to it. The two are independent.
+
+`olcIdleTimeout` is unchanged: a live modify hangs slapd, nothing has asked for
+it since, and there is no field.
+

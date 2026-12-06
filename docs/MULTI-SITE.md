@@ -284,8 +284,9 @@ the databases agree.
 
 Every data database starts read-only and is released once every declared site
 has answered, even empty, so the founder's seed lands only when the last site
-is up. Installing the founder alone, before its peer sites exist, needs one
-request from you: [Databases start read-only](#databases-start-read-only).
+is up. A founder installed before its peer sites exist stays read-only until
+they answer, or until you release it by hand:
+[Databases start read-only](#databases-start-read-only).
 
 **Optional, 8. Monitoring.** Everything above is readable through `slctl` and CR
 status alone. For Prometheus and Grafana, follow
@@ -619,38 +620,83 @@ While it is held, `AuthorshipRecovered=False/Held` on the `SlapdDatabase` and
 `status.authorshipHolds` name the pod, what it waits for and who reported it,
 and the write endpoint skips it.
 
-Evidence that never arrives holds forever, and two situations produce none:
+A held pod stays Ready and stays in the `<name>` Service: it answers searches
+and binds, and refuses writes with `unwillingToPerform`. Clients that write
+through `<name>` therefore see a share of their writes refused while the hold
+lasts, and must retry. For a rebuilt pod with its peers up, that is the length
+of its first refresh.
 
-- **A new mesh's founder installed alone.** Its peer sites do not exist yet,
-  so nothing can answer for them. Install every site in one go (step 7) and
-  this never arises; otherwise assert that there is no history:
+Evidence that never arrives holds forever. A declared site that does not
+answer at all (lost, cut off, or declared in the mesh before it is installed)
+is a copy nobody can ask, and so is a local pod whose data volume exists and
+whose slapd stays down. Nothing inside the site can tell whether such a copy
+remembers writes the held pod no longer has. That decision is yours, and the
+release is one LDAP modify per held pod and database.
 
-  ```yaml
-  apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
-  kind: SlapdForceWritable
-  metadata:
-    name: founder-genesis
-    namespace: slaptain
-  spec:
-    clusterRef: slapd
-    assertion: NoPriorHistory
-    reason: "site-a founds the mesh; site-b and site-c are installed next week"
-  ```
+### Releasing a held database by hand
 
-  The operator checks the assertion: if any copy it can read remembers a write
-  under the serverID of a pod it would release, the request is `Refused` as
-  `Contradicted` and releases nothing.
+**1. Read the hold.** Each entry of `status.authorshipHolds` is one held pod:
 
-- **A site that lost every pod and cannot reach any other site.** Only you
-  can decide that its unreplicated writes are gone. `assertion:
-  AcceptHistoryLoss` releases the held pods without checking, and the
-  request's `status.evidence` records every copy asked and what it said, which
-  after the release is the only record of what was given up.
+```bash
+kubectl -n slaptain get slapddatabase <db> \
+  -o jsonpath='{range .status.authorshipHolds[*]}{.pod}{"\t"}{.reason}{"\twaitingFor="}{.waitingFor}{"\treportedBy="}{.reportedBy}{"\tmissing="}{.missing}{"\n"}{end}'
+```
 
-A request is one-shot and its spec is immutable. It acts on what is held when
-it is first decided; if nothing is held then, it is `Refused` as
-`NothingHeld`. `databases` narrows it to named `SlapdDatabase`s. To ask again,
-create another.
+The `AuthorshipRecovered` condition's message says the same in one line. The
+reason decides what you do:
+
+| `reason` | what it means | what to do |
+|---|---|---|
+| `Behind` | A copy the operator can read holds a later write under this pod's serverID than the pod does: `waitingFor` is that value, `reportedBy` the copy. The entries exist and are on their way. | **Wait. Never release.** A release here discards entries a reachable copy would have delivered. |
+| `WitnessesMissing` | Every copy that answered is level with the pod or behind it. `missing` names the local pods and the sites that could not be asked. | Bring them back if you can: the operator releases by itself once they answer. Release by hand only when they will not come back, or were never installed. |
+
+A `Behind` hold may list `missing` as well. It is still `Behind`.
+
+**2. Save the status.** Once a pod is released its hold leaves the status, and
+nothing else records which copies were never asked:
+
+```bash
+kubectl -n slaptain get slapddatabase -o yaml > authorship-holds-$(date -u +%Y%m%dT%H%M%SZ).yaml
+```
+
+Keep the file with the record of the incident.
+
+**3. Find the database's entry on the held pod.** `cn=config` is per pod, and so
+is the number in the entry's name; look it up on each pod you release:
+
+```console
+$ slctl ldapsearch -n slaptain --as config --pod <ordinal> -LLL \
+    -b cn=config -s one '(olcSuffix=<suffix>)' dn olcReadOnly
+dn: olcDatabase={2}mdb,cn=config
+olcReadOnly: TRUE
+```
+
+**4. Release it.**
+
+```bash
+slctl ldapmodify -n slaptain --as config --pod <ordinal> <<'EOF'
+dn: olcDatabase={2}mdb,cn=config
+changetype: modify
+replace: olcReadOnly
+olcReadOnly: FALSE
+EOF
+```
+
+Once per held pod and per database. The pod accepts writes at once. On its next
+pass the operator reads `FALSE` as released: the hold leaves
+`status.authorshipHolds`, the write endpoint takes the pod back, and the
+operator does not set `TRUE` again.
+
+**What a release means.** Entries the pod wrote before it lost its data, and
+that only the copies you could not ask still hold, are lost for good. The pod's
+next write puts its serverID ahead of them; when the missing copies return, no
+provider sends an older entry under that serverID, and no CSN check shows the
+gap. If those entries matter more than the outage, do not release: wait for the
+missing copies, or restore from a backup that contains them
+([BACKUP.md](BACKUP.md)).
+
+A consumer-only cluster is read-only by mode, not held; there the operator
+writes `TRUE` back.
 
 ---
 

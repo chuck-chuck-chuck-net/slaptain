@@ -731,3 +731,20 @@ ITS#9398.
   own, which rejected Options 2 and 3.
 - ADR-028 — the mesh layer; `serverIDIndex` is the site coordinate this ADR
   reuses.
+
+## Amendment (2026-12-06): a withhold leaves a pod that has no stanzas without any
+
+Decision 6 withholds a database's whole stanza set rather than write a short
+one, and the same rule covers an external peer that cannot be resolved: the
+pods keep the stanzas they have. That reasoning assumes the pod has stanzas.
+
+Measured on a three-site mesh with one site's links cut: a read-write pod of
+the cut-off site, rebuilt during the cut, was given no `olcSyncRepl` at all,
+in-cluster stanzas included, until 11 s after the links returned. It could not
+refill from the pods beside it and stayed empty for the length of the cut,
+held read-only by ADR-036's gate.
+
+So the withhold has a cost the decision did not state: a site cut off from its
+peers cannot restore its own redundancy after losing a pod. The decision stands
+as written; whether a pod with no stanzas should receive the in-cluster part of
+the set is open and recorded in `docs/BACKLOG.md`.

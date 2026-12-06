@@ -3,6 +3,38 @@
 **Status:** Accepted (2026-12-03; proposed 2026-10-16)
 **Date:** 2026-10-16
 
+## As built (2026-12-06)
+
+The mechanism as it stands after every amendment below. The sections that
+follow give the reasons and the history.
+
+- **Born read-only, in three places.** A data database with no history on its
+  read-write pod starts `olcReadOnly: TRUE`: in the operator's ADD that creates
+  it; by the init container, offline, when its `cn=config` entry exists and its
+  directory holds no `data.mdb` (a lost data volume); and by the restore Job,
+  between the wipe and the load.
+- **Released by the operator**, which writes `FALSE` on the connection that
+  read the pod's own `contextCSN`, once every witness has answered and none
+  reports a value under the pod's serverID above the pod's own. Release is
+  one-way: `FALSE` is never re-gated. Consumer-only mode (ADR-010) holds
+  `TRUE` by the same predicate.
+- **Witnesses** are the other read-write ordinals below `spec.replicas` whose
+  data PVC exists, each of which must answer; every declared remote site, of
+  which one pod must answer; and the read-only pods, which can hold a release
+  but never block it by silence. A witness is first asked anonymously for
+  `namingContexts`: one that does not serve the suffix has answered and holds
+  nothing.
+- **Reported on the `SlapdDatabase`**: the condition `AuthorshipRecovered`, and
+  `status.authorshipHolds` with one entry per held pod carrying its serverID
+  and a reason, `Behind` (with the value awaited and who reported it) or
+  `WitnessesMissing` (with who could not be asked).
+- **A held pod** answers searches and binds, replicates, and refuses writes;
+  the rotating write endpoint (ADR-037) skips it.
+- **The undecidable case is released by hand**: `olcReadOnly: FALSE` written
+  to the database's entry in that pod's `cn=config`. The operator reads it as
+  released and does not write over it. Runbook: `docs/MULTI-SITE.md`,
+  "Databases start read-only".
+
 ## Context
 
 A pod that loses its volumes and is rebuilt under the same `olcServerID` never
@@ -667,3 +699,87 @@ How it is honoured, beyond decision 5:
 - **The evidence** is one record per released pod and database: the serverID,
   the hold's reason, the local value, and every witness asked, answered or
   not, with its value under that serverID.
+
+## Amendment (2026-12-06): the hand release is the release
+
+Decision 5 keeps its substance and loses its vehicle. The undecidable case
+still gets a human, because nothing inside the site can decide it. The
+`SlapdForceWritable` kind, its reconciler and its RBAC are removed. What
+releases a pod the gate cannot is the hand-written `olcReadOnly: FALSE` that
+the 2026-12-02 amendment described as the interim escape: one LDAP modify per
+held pod and database, as the config admin. The kind was in no release.
+
+Why:
+
+- **The genesis ceremony is gone.** The `namingContexts` amendment
+  (2026-12-03) lets a site that does not serve a database yet answer for it,
+  and hold nothing. A mesh installed site by site, and a database added to a
+  running one, release on evidence. What still holds without end is a declared
+  site that does not answer at all, and that is a declared disaster, or a site
+  declared before it is installed. A kind was justified by the first step of
+  every new mesh; it is not justified by this.
+- **The gate already honours the hand release.** `readOnlyWrite` writes `TRUE`
+  only in consumer-only mode and never writes over `FALSE` in peer mode, so a
+  database released by hand reads as released on the next pass and stays so.
+- **One writer again.** The kind needed a second writer of `olcReadOnly`,
+  against this ADR's own rule, and an argument for why the two could not
+  disagree. The operator's single predicate is the only writer again. The
+  other hand on the attribute is the human's, which ADR-002 sanctions for
+  `cn=config`.
+- **`NoPriorHistory` could check only the copies that answered**, and the
+  hold reports that same distinction before anyone asks: `Behind` means a
+  reachable copy is ahead, so the answer is to wait and never to release;
+  `WitnessesMissing` names who could not be asked, which is the question only
+  a human can answer.
+- **It is an event, not desired state.** Declarative management gains nothing
+  from a kind that is spent on its first reconcile. Unlike `SlapdBackup` and
+  `SlapdRestore`, it also needs nothing run inside the cluster next to a
+  volume.
+
+What is given up, stated plainly:
+
+- **The evidence record.** `status.evidence` kept, in the cluster, every
+  witness asked and its value at the moment of release. Nothing records that
+  now unless the human does: the runbook has them save the `SlapdDatabase`
+  status first, which carries each hold's reason, serverID and missing
+  witnesses, but not a value per witness. Nor is there an event carrying the
+  reason for the release.
+- **The checked assertion.** A `NoPriorHistory` request was refused when a
+  reachable copy contradicted it. A hand release on a `Behind` hold is refused
+  by nothing; the runbook says not to, and the entries then lost are the ones
+  this ADR exists to keep.
+
+One writer of `olcReadOnly` (the operator), plus the human: that is the model.
+The pass that finds `FALSE` does not evaluate the gate for that database, so
+the hold leaves `status.authorshipHolds` and the write endpoint takes the pod
+back.
+
+Superseded by this amendment, and left as written above: decision 5's API
+block and its two assertions; decision 6's closing sentence on what the kind
+and `spec.assertion` name; the Consequences "Multi-site genesis gains one
+ceremony" and the genesis assertion in "Seeding is ordered behind release";
+item 3 of the test discipline; "`SlapdForceWritable` comes last" in the
+2026-12-02 amendment; and everything on how the request is honoured in the
+last 2026-12-03 amendment, whose two paragraphs on the stamps stand.
+
+No e2e spec is dedicated to the hand release. To the operator a hand release
+is its own release: both leave `olcReadOnly: FALSE`, and `readOnlyWrite` never
+writes over it in peer mode. `TestReadOnlyWrite` pins that, and goes red under
+a mutation that re-gates a released database; every spec that writes to a
+released database depends on the same rule.
+
+A mesh spec that rebuilt one pod while its site was cut off could not build a
+`WitnessesMissing` hold, measured on a three-site mesh: while a peer site is
+unresolved the operator withholds a database's whole stanza set (ADR-031
+decision 6, amendment of 2026-12-06), so the rebuilt pod has no stanzas, does
+not refill from its local peers, and is held `Behind` for the length of the
+cut. That is the hold the runbook says never to release, and it is the right
+answer there: the local peers are ahead.
+
+**Two corrections to "What does not change".** That Consequence says "No image
+change" and lists RBAC as untouched. Neither survived the implementation. The
+init image gained the stamp script (`authorship_stamp.py`), which the init
+container and the restore Job both run, so the stamps need an init image that
+carries it. And the operator gained `get` on `persistentvolumeclaims`, read
+directly from the API server, because a local witness is an ordinal whose
+data PVC exists.

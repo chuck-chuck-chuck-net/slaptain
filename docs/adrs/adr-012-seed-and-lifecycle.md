@@ -292,3 +292,23 @@ this from being possible at all — by not owning the Secret, so its lifetime
 matches the PVC's, or by detecting the mismatch and saying so — is recorded in
 docs/BACKLOG.md rather than decided here, because it changes what `helm
 uninstall` leaves behind.
+
+## Amendment (2026-12-06): case 2 recovers a pod's own writes only behind ADR-036's gate
+
+Case 2 says a pod that loses its volumes is restored by syncrepl from its peers.
+That holds for everything its peers wrote. It holds for the entries the pod
+wrote itself only if no local write reaches the pod before they are back: one
+write makes its sync cookie claim it is current for its own serverID, and every
+provider then withholds exactly those entries
+([ADR-036](adr-036-authorship-recovery-gate.md), measured 2026-10-16: 0 of 50
+recovered, with every CSN check reading clean).
+
+ADR-036 closes this. A data database with no history on its pod is read-only
+until every copy that may remember the pod's writes has answered and none is
+ahead. Case 2 therefore stands as written, with one visible difference: the
+rebuilt pod refuses writes until it is released, and
+`AuthorshipRecovered` on the `SlapdDatabase` says why.
+
+The e2e named above destroys `slapd-1` and asserts convergence. The assertion
+that the destroyed pod's own entries come back is
+`tests/e2e/authorship_gate_test.go`.

@@ -73,7 +73,9 @@ Record the baselines — they set the sizing for the real cutover.
 - *Hot:* follow the ADR-011 stages, driven by [`MIGRATION-HOT.md`](MIGRATION-HOT.md) —
   stand up slaptain `consumer-only` pulling from the source, soak until converged,
   promote to `peer` (the source adds reciprocal wiring), soak bidirectionally, cut
-  clients over one at a time, then drain the source nodes.
+  clients over one at a time, then drain the source nodes. Remove the source from
+  `externalPeers` when you drain it: a declared peer that no longer answers keeps
+  any pod rebuilt afterwards read-only (ADR-036).
 
 **D — Drill first.** Rehearse the chosen path end-to-end in a lab that mirrors the source
 (same schemas, ACLs, representative data) before touching the real deployment. Measure

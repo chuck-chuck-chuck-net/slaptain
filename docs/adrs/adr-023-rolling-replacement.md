@@ -246,3 +246,23 @@ delta-sync source.
 - `docs/BACKLOG.md` — "A version-crossing image change on a populated cluster
   fails without explanation"; the free-form-tag constraint that rules out
   inferring this operation.
+
+## Amendment (2026-12-06): the per-step gate is ADR-036's release, not `ReplicationConverged`
+
+The second per-step gate, "`ReplicationConverged` holds", cannot see the failure
+a rolling replacement is most exposed to. A replaced pod returns under its old
+serverID; if it takes a write before the entries it wrote are back, they never
+come back, and its `contextCSN` is then genuinely equal to its peers'
+([ADR-036](adr-036-authorship-recovery-gate.md)). The machine would declare each
+ordinal converged while it is short its own history, once per ordinal.
+
+The gate becomes: **no database is held on the replaced pod**
+(`AuthorshipRecovered` on every `SlapdDatabase` of the cluster does not name
+it). ADR-036 holds a rebuilt pod's databases read-only until every copy that may
+remember its writes has answered and none is ahead, which is the condition this
+step needs. `ReplicationConverged` stays as an additional gate; it is necessary
+and not sufficient.
+
+One consequence for the redundancy gate: a held pod serves reads and refuses
+writes, so during its step the cluster has one writer fewer than its Ready count
+says.

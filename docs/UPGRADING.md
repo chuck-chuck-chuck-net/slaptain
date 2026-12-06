@@ -64,6 +64,46 @@ before this release restores into a cluster with a different password without
 complaint. `skipReplicationPasswordCheck` on `bootstrapFrom` and `SlapdRestore`
 is deprecated and has no effect; leave it or remove it, both apply.
 
+## Unreleased — a database with no history on its pod starts read-only (ADR-036)
+
+Nothing changes for a running cluster at the upgrade: every existing database
+is writable and is never gated again.
+
+From then on, a data database that has no history on its pod starts with
+`olcReadOnly: TRUE`: on a rebuilt pod, on a pod that lost its data volume, and
+after a restore. The operator releases it once every copy that may remember the
+pod's writes has answered and none is ahead; on a new cluster that is within
+the pass that creates the database. While a pod is held it serves reads and
+refuses writes, and `AuthorshipRecovered` on the `SlapdDatabase` says why.
+
+- **Apply the CRDs** (`make operator-crd-apply`): `SlapdDatabase` gains
+  `status.authorshipHolds`.
+- **Keep the init image at the operator's version.** The init container and
+  the restore Job write the read-only stamp for a lost data volume and for a
+  restore. An init image pinned to an older tag does not: such a pod starts
+  writable, and a restore says so in the Job log.
+- **A declared peer that never answers holds a rebuilt pod.** Check
+  `externalPeers` (or the `SlapdMesh`) for sites that no longer exist before
+  you upgrade.
+
+## Unreleased — `spec.tuning.writeTimeout` (ADR-034)
+
+Nothing changes at the upgrade. The field is new and unset, and an unset field
+leaves `olcWriteTimeout` at slapd's default on every pod.
+
+- **Apply the CRDs** (`make operator-crd-apply`): `SlapdCluster` gains
+  `spec.tuning.writeTimeout`, and a `StartupConfigConverged` condition in its
+  status. On a cluster that does not set the field the condition is `True`,
+  reason `NoStartupOnlyAttributes`.
+- **When you set it, it takes effect per pod at that pod's next start.** No pod
+  is rolled. Until a pod has restarted, `StartupConfigConverged` on the
+  SlapdCluster is `False`, reason `RestartRequired`, and names it. Restart the
+  pods one at a time when it suits you. Clearing the field returns each pod to
+  slapd's default the same way.
+- **Keep the init image at the operator's version.** The init container writes
+  the value. One pinned to an older tag starts the pod and leaves the timeout
+  unset, and the condition keeps naming that pod.
+
 ---
 
 ## v0.6.0 — one rolling restart, pods that spread, and a default checkpoint

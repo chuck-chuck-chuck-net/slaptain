@@ -879,8 +879,8 @@ Two things to settle before that field exists:
   ADR-037 the *schedule* half lives on the cluster while retention stays on the
   database, so the two halves of the constraint are declared in two places.
 - **The artifact is the local site's.** Cross-site restore stays a human
-  operation; whole-site loss is ADR-036's explicitly undecidable case, where
-  `SlapdForceWritable` carries the human assertion.
+  operation; whole-site loss is ADR-036's explicitly undecidable case, which a
+  human decides and releases by hand.
 
 **One correction worth recording**, because the opposite is the intuitive
 reading: a restored artifact is **not** a false receipt by construction.
@@ -2047,7 +2047,7 @@ Shape of a fix, in increasing order of nerve:
    `kubectl delete pod` escape. Pure observability, no new risk, and it closes
    the gap between "the operator knows" and "the user knows".
 2. **Offer it.** An explicit, imperative, one-shot request (the
-   `SlapdRollingReplace`/`SlapdForceWritable` shape) that carries the human's
+   `SlapdRollingReplace`/`SlapdRestore` shape) that carries the human's
    assertion and does the delete.
 3. **Do it.** Automatically delete a pod that is crashlooping on a stale
    revision past some threshold. Needs the heuristic above to be right, and
@@ -2287,7 +2287,66 @@ the 106 log lines never gave anyone.
 
 ---
 
+## A pod rebuilt while a peer site is unreachable gets no syncrepl stanzas
+
+**What:** while an external peer of a cluster cannot be resolved, the operator
+withholds a database's whole `olcSyncRepl` set, the in-cluster stanzas
+included (`PeerProvidersUndiscovered`, ADR-031 decision 6): the set is written
+with one atomic `Replace`, so a set without that peer's links would delete
+them from every pod. Pods that have stanzas keep them. A pod rebuilt during
+the outage has none to keep, and gets none.
+
+**Measured** on a three-site mesh, 2026-12-06, with one site's links cut and
+one of its read-write pods rebuilt inside the cut: the operator logged the
+withhold on every pass (162 lines in under eight minutes), the rebuilt pod's
+data databases carried `olcReadOnly: TRUE` and no `olcSyncRepl` while its
+neighbour carried four stanzas per database, and its first `olcSyncRepl`
+modify came 11 s after the links returned. For the whole cut the pod was
+empty and held by the authorship gate as `Behind` (ADR-036), which is the
+gate reading the situation correctly.
+
+**What it costs:** a site that is cut off from its peers and then loses a pod
+does not restore its own redundancy until the partition ends. The pod is
+Ready, answers searches from an empty database, and refuses writes.
+
+**Not decided.** The withhold protects stanzas a pod has; a pod with no
+stanzas has nothing a short set could delete, so an in-cluster-only set for
+such a pod is the obvious candidate. It needs its own root-cause pass first:
+what the later full `Replace` does to the in-cluster sessions, how a pod with
+"no stanzas" is told from one whose read failed, and what ADR-036's witnesses
+see while only part of the set is in place.
+
+---
+
 ## The `cn=config` pause freeze: mechanism known, trigger unreproduced
+
+**Status, 2026-12-06: reproduced, and bounded by a setting.** The state that
+arms it is the one the last paragraph of "What is NOT known" guessed at: a
+provider thread waiting to send to a consumer that no longer reads
+(`slapd_wait_writer`, `daemon.c`), which waits without limit while
+`olcWriteTimeout` is 0. Reproduced on a three-site mesh by cutting one site's
+links: 314 s frozen at timeout 0, 45.5 s with 60 s in force.
+`SlapdCluster.spec.tuning.writeTimeout` sets the timeout, startup-only, no
+default (ADR-034 and ADR-002, amendments of 2026-12-06;
+`docs/SLAPD-BEHAVIOUR.md`). What stays open here:
+
+- the liveness assertion class below is still unbuilt;
+- a consumer stalled by its own accesslog purge, a slow ordinary client and
+  values other than 60 s are unmeasured;
+- a pod vanishing with its node is unmeasured. A pod replacement alone leaves
+  no half-open session (ten replacements, 0 of 160 sockets left on any peer);
+  the 337 s freeze on the operator's stanza rewrite needed sessions orphaned
+  by a link cut first (ADR-002, amendment of 2026-12-06);
+- the stanza rewrite after a cross-site pod replacement pauses the rewritten
+  pod for up to the stanza's `network-timeout` (10 s) when it lands during a
+  connect attempt to the old address: 4 of 28 rewrites in a quiet mesh (2.5 to
+  9.8 s), and 69 of 201 under the e2e suite's pod churn (2.1 to 10.0 s, 47
+  over 9 s), never above the 10 s. The
+  value is the operator's own; whether to shorten it for cross-site stanzas,
+  or to order the rewrite differently, is undecided;
+- the upstream report (ADR-052 decision 6).
+
+The entry below is kept as written.
 
 **What:** any write to `cn=config` pauses the whole server until every other
 threadpool task is idle (`slap_pause_server` → `ldap_pvt_thread_pool_pause`,
@@ -2481,7 +2540,12 @@ re-entered below with their evidence.
 
 - **Connection lifetimes cannot be converged — `olcIdleTimeout` and
   `olcWriteTimeout`** (degrades; was the urgent half of the review's finding
-  10). slapd's default for both is *never close*, so a pod behind a stateful
+  10). *Half resolved 2026-12-06:* `olcWriteTimeout` is offered as the
+  startup-only `spec.tuning.writeTimeout`, converged offline at every pod
+  start (ADR-034 amendment), not through the R2 route sketched at the end of
+  this item. `olcIdleTimeout` is unchanged and has no field; the same route
+  is open to it when something asks for it. The evidence below stands for
+  both. slapd's default for both is *never close*, so a pod behind a stateful
   firewall accumulates connections whose peer is long gone until it runs out of
   file descriptors. The gap is real. The **placement was wrong**: an
   `ldapmodify` of either attribute against a running OpenLDAP 2.7.1 does not
@@ -3973,7 +4037,7 @@ multiplies a default while the nodes idle.
 - **Determine the placement class first, empirically, before any field
   exists.** This family has already produced two directives that hang slapd
   outright on a live `ldapmodify` — `olcIdleTimeout` and `olcWriteTimeout`,
-  which is why they have no field either. Test `olcThreads` against a live pod,
+  which is why the first has no field and the second is startup-only. Test `olcThreads` against a live pod,
   then pick ADR-024 R1 (converged), R2 (bootstrap-time) or ADR-034
   (startup-only, converged offline at pod start). Offering a field the operator
   cannot honour is what ADR-024 R4 forbids.

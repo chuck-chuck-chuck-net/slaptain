@@ -542,3 +542,21 @@ The first case decided this way: ADR-034 carries its startup-only table in a
 ConfigMap named for what it holds and accepts the single roll at the upgrade
 that introduces it, rather than hiding the table inside this ADR's own
 `database-dirs` ConfigMap to avoid the restart.
+
+## Amendment, 2026-12-06: the convergence probe's premise is withdrawn, its deferral stands
+
+This ADR deferred a data-convergence readiness probe because, with persistent
+storage required, the class it protects against is "UX wart during rolling
+updates (brief stale-or-empty reads), not data correctness".
+[ADR-036](adr-036-authorship-recovery-gate.md) refutes that premise by
+measurement: a pod that takes a write before it has caught up loses the entries
+it wrote itself, permanently, and no CSN check sees it. It is data correctness.
+
+The deferral stands for a different reason. A readiness probe is the wrong
+lever: it removes a pod from one Service and leaves every other write path
+open, and a kubelet-local probe cannot tell a rebuilt pod from pod-0 of a new
+cluster (ADR-036 option C, ADR-030). ADR-036 answers the convergence question
+on the database instead, with `olcReadOnly`, and builds no probe.
+
+Per ADR-035 neither ADR wins by number: this one keeps its cost argument
+against a probe and loses the premise.

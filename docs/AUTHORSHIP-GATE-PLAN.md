@@ -18,7 +18,7 @@ re-argue it.
 | 2 | born read-only, released in one place, the condition, the write endpoint | landed 2026-12-03. Single site: the e2e red on the previous operator (0 of 200 back, and no `AuthorshipRecovered` condition), green on the gate (trigger refused while held, released 52 s after the cuts went, 200 of 200 back, the hold reported with the right serverID and reporter). Three-site mesh: 115/1 at `9802274`; the first mesh cycle found that a witness without the database counted as missing, which held every database added to a running mesh (fixed, ADR-036 amendment of 2026-12-03). The one failure, `startup-config`, read a pod seconds after restarting it and passed 3/3 run alone |
 | 3 | the init container stamps a lost data volume | landed 2026-12-03 (`authorship_stamp.py`): planner table red against a stub, the real `slapcat`/`slapmodify` path run in the init image; the e2e scenario with only the data volume lost red on the previous images (the write landed, nothing held), green on the mesh at `4f0f736` (refused, then 200 of 200) |
 | 4 | the restore Job stamps what it loads | landed 2026-12-03, validated 2026-12-04: the init image's stamp between wipe and load; unit red for absence and, by mutation, for placement. The mesh e2e `restore_authorship_test.go` (site 1 restored in place while cut off from the other sites by the lab's fault hook) was red on `9802274`, before the stamps (the restored pod-0 took a write at once and nothing was held), and green on `4f0f736` and `5bf87ee` (refused while held, every entry written after the artifact back after the heal) |
-| 5 | `SlapdForceWritable` | landed 2026-12-03, its own reconciler (ADR-036 amendment of 2026-12-03): decision table red against a stub; the e2e red on an operator without the kind, after its hold was proven to build. The full mesh cycle at `fd25d2f` (119/1) found the request waiting behind the unreadable pod that caused the hold; fixed (not assessed, named, not waited for) and green on the mesh at `33a5e1b` |
+| 5 | the undecidable case: released by hand | documented 2026-12-06 (ADR-036 amendment of that date): the runbook in `docs/MULTI-SITE.md`; `readOnlyWrite` never writes over `FALSE` in peer mode (`TestReadOnlyWrite`). No dedicated e2e: to the operator a hand release is its own release |
 
 Phases 2 to 4 change the replication path, so each gets a mesh cycle before
 merge, or its commit says plainly that multi-site is unvalidated.
@@ -110,24 +110,23 @@ entries the restored pods authored after the artifact, held only by the other
 sites, come back. Single-site: the restore completes and the gate releases at
 once, which the existing restore specs then cover.
 
-## Phase 5: `SlapdForceWritable`
+## Phase 5: the undecidable case is released by hand
 
-ADR-036 decision 5 as written: imperative, one-shot, immutable spec,
-`assertion: NoPriorHistory | AcceptHistoryLoss`, evidence recorded at honour
-time, `NoPriorHistory` refused against a reachable peer that reports a
-`contextCSN[s]`. Then `docs/MULTI-SITE.md` gains step 0 for a new mesh's
-founder.
+A hold whose witnesses can never answer is decided by a human (ADR-036
+decision 5, as amended 2026-12-06). The release is `olcReadOnly: FALSE`
+written to the database's entry in the held pod's `cn=config`, as the config
+admin, once per held pod and database. The operator adds nothing for it: the
+predicate of phase 2 already reads `FALSE` as released and never writes over
+it in peer mode, and the hold's reason already says whether a release is ever
+right (`WitnessesMissing`) or never (`Behind`). The runbook is in
+`docs/MULTI-SITE.md`, "Databases start read-only".
 
-**Red first:** unit tests for the refusal and the evidence record; a mesh e2e
-that holds a site by leaving one declared site unreachable and releases it
-with `AcceptHistoryLoss`.
-
-## Until phase 5
-
-A mesh whose declared site never answers holds every rebuilt pod, and a new
-mesh's founder, until it does. The escape is a hand-written
-`olcReadOnly: FALSE`, which the operator reads as released, with no audit
-trail. The e2e mesh lane installs every site and does not hit it.
+**No dedicated e2e.** To the operator a hand release is its own release, and
+`TestReadOnlyWrite` pins that `FALSE` is never written over in peer mode (red
+under a mutation that re-gates a released database). A mesh spec that rebuilt
+one pod inside a site cut could not build the hold it needed: the rebuilt pod
+gets no syncrepl stanzas while a peer site is unresolved (ADR-031, amendment of
+2026-12-06) and is held `Behind`, not `WitnessesMissing`.
 
 ## What does not change
 
@@ -135,7 +134,7 @@ trail. The e2e mesh lane installs every site and does not hit it.
 shape, credential model, PVC layout and pod template stay as they are. A
 database that exists before the upgrade is `FALSE` and is never re-gated.
 
-**One RBAC addition.** The witness inventory needs `get`/`list` on
+**One RBAC addition.** The witness inventory needs `get` on
 `persistentvolumeclaims`, which the operator does not hold today (it never
 touched a PVC: the StatefulSet owns them). Phase 2 adds it as a kubebuilder
 marker, regenerates `role.yaml` and the chart copy, and decides how the read

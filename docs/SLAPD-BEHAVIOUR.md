@@ -15,33 +15,86 @@ Three kinds of answer appear (ADR-052):
 - **Experimental mitigation**: opt-in, off by default, best-effort (ADR-039
   tier 2). It reduces the impact; the cause stays in slapd.
 
-## A `cn=config` write can stop the whole server for minutes
+## A `cn=config` change can stop the whole server for minutes
 
-**What you see.** A pod stops answering every LDAP operation, including its
-own readiness probe, for 10 to 30 minutes, then recovers by itself. It
-happens right after the operator writes that pod's configuration (a stanza
-change, a password rotation, a new index), and it happens when a replication
-consumer of that pod disappeared shortly before.
+**What you see.** A pod stops answering every LDAP operation, its own
+readiness probe included, for minutes, and then recovers by itself. It happens
+right after something changes that pod's `cn=config` while one of its
+replication consumers has stopped reading: the consumer's site is cut off, or
+the consumer went away without its connection being closed.
 
-**Why.** Every `cn=config` write makes slapd pause: it stops taking new work
-and waits until every running operation has finished. A thread that is
-sending changes to a consumer that disappeared without its connection being
-closed (its node lost power, a network partition dropped the close) waits
-for the socket with no limit, because slapd's `olcWriteTimeout` defaults to
-0. The pause waits for that thread, and the thread waits until TCP gives up
-on the connection, which takes 13 to 30 minutes with Linux defaults.
+**Why.** Two things have to coincide on one pod.
 
-**What slaptain does.** Documented. `olcWriteTimeout` stays at slapd's
-default: any value would also cut a live consumer that stops reading for a
-while (for example while it purges its own accesslog), so it would have to be
-sized per deployment.
+1. *A `cn=config` change.* For every one, slapd pauses: it takes no new work
+   and waits until every running operation has finished
+   (`slap_pause_server`).
+2. *A thread waiting to send to a peer that no longer reads.* Once the
+   connection's buffers are full the thread waits for the socket
+   (`slapd_wait_writer`, `daemon.c`), and with `olcWriteTimeout` at slapd's
+   default of 0 it waits without limit.
 
-**Experimental mitigation:** `SlapdCluster.spec.configWriteGuard.enabled`.
-Before writing a pod's configuration, the operator reads that pod's
-`cn=Monitor`; while a replication connection waits to write to an address no
-current peer has, it holds the write and reports `ConfigWritesHeld` on the
-SlapdDatabase. It does not catch a partition, where the peer's address still
-exists. See ADR-002 (amendment of 2026-12-05).
+The pause waits for that thread, and the server answers nothing until the peer
+reads again or the connection is torn down. The change is the trigger; the
+unbounded wait is the cause. Neither alone does harm: a blocked thread without
+a `cn=config` change costs nothing visible, and a `cn=config` change on a
+healthy pod pauses it for well under a second.
+
+Measured on a three-site mesh with one site's links cut, the write timeout at
+0: a write to the cut-off site's consumer blocked after about 125 kB had been
+sent. A `cn=config` modify on that pod then froze it for 314 s, until 15 s
+after the link returned. Every read-write pod at the two connected sites held
+such a blocked thread for the whole cut; only the pod that received a
+`cn=config` change froze. Where the connection never comes back, the wait
+lasts until TCP gives up, 13 to 30 minutes with Linux defaults.
+
+**What slaptain does.** Configured, when you ask for it:
+`SlapdCluster.spec.tuning.writeTimeout` sets slapd's `olcWriteTimeout`. A
+pending write that has waited that long fails and slapd closes the connection
+(`result.c`), so the pause ends. Unset is slapd's default, 0; slaptain sets no
+default and recommends no value.
+
+Measured on the same mesh with `writeTimeout: 60s` in force from process start:
+the blocked write failed 60.05 s after it blocked. A `cn=config` change made
+14.5 s into the block froze the pod for 45.5 s, the rest of the timeout; one
+made after the timeout had fired paused it for 3.9 s. After the link returned,
+replication recovered the same way with and without the timeout: the consumer
+reconnected and replayed the changes it had missed, with no stale cookie and
+no full refresh.
+
+What to know before setting it:
+
+- **It is global.** slapd closes any connection whose pending write has waited
+  that long: a replication consumer, and equally an ordinary client that is
+  slow to read its search results. It applies to read-write and read-only pods
+  alike.
+- **Sizing: longer than the longest time a live consumer stops reading**,
+  measured or estimated on your deployment. A consumer that is busy is alive
+  and must not be cut. Under a write burst we saw live consumers that were
+  slower than the provider wait to be written to for up to 57 s at a stretch;
+  they were not cut at 60 s.
+- **It takes effect at each pod's next start.** A change of `olcWriteTimeout`
+  on a running slapd hangs it, so the operator never writes it there; the init
+  container sets it at pod start (ADR-034). Until a pod has restarted, the
+  SlapdCluster reports `StartupConfigConverged=False`, reason
+  `RestartRequired`, and names it. The operator does not restart pods.
+- **No log line names the timeout.** slapd logs
+  `send_search_entry: conn N  ber write failed.` when it gives up on the
+  write, and nothing that says `writetimeout`.
+
+Not measured: a consumer stalled by its own accesslog purge (see the next
+entry; a purge can last longer than a timeout you would otherwise choose), a
+slow ordinary client, any value other than 60 s, and what it costs when slapd
+cuts a consumer that is alive. In the runs above the consumers' own keepalive
+had already dropped the connections in both arms.
+
+With the field unset, one piece of advice holds: avoid `cn=config` changes on
+a cluster while one of its sites is unreachable. The operator itself wrote no
+`cn=config` during the measured partition, because it withholds syncrepl
+stanzas while a peer is unresolved. A change of your own (a new index, an ACL,
+a schema, a password rotation) is such a write on every pod.
+
+See ADR-052, ADR-034 (amendment of 2026-12-06) and ADR-002 (amendment of
+2026-12-06).
 
 ## A provider's accesslog purge stalls its writes
 
@@ -91,8 +144,9 @@ which is one reason it exists (ADR-037).
 
 **What you see.** Nothing, because slaptain does not attempt it.
 
-**Why.** A live modify of `olcDbMaxSize` or `olcDbEnvFlags` crashes slapd, and
-a live write of `olcSpSessionlogSource` frees memory twice (ADR-024, ADR-034).
+**Why.** A live modify of `olcDbMaxSize` or `olcDbEnvFlags` crashes slapd, a
+live write of `olcSpSessionlogSource` frees memory twice, and a live modify of
+`olcWriteTimeout` or `olcIdleTimeout` hangs it (ADR-024, ADR-034).
 
 **What slaptain does.** Configured around: those values are set when a
 database is created, or converged offline by the init container at pod start

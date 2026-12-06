@@ -257,6 +257,17 @@ just driven by the operator. The cluster, while restoring, reports
 5. If a restore Job fails, the cluster is **held at 0 replicas** with a loud
    status for inspection rather than scaling up a half-restored directory.
 
+**A restored database comes back read-only** on every pod
+([ADR-036](adrs/adr-036-authorship-recovery-gate.md)). The restored pods keep
+their serverIDs, and the artifact may be older than entries they wrote that
+other copies still hold; a write accepted before those are back would lose
+them. The operator releases each pod once every copy that may remember its
+writes has answered and none is ahead. On a single site that is as soon as all
+pods are up, since they were loaded from one artifact. On a mesh member it is
+once every declared site has answered and the pods have received what the
+other sites hold. Until then the pods serve reads and refuse writes, and
+`AuthorshipRecovered` on the `SlapdDatabase` names who is held and why.
+
 `bootstrapFrom` populates a *new* database only — it never overwrites a
 populated one. To roll back an **existing** database to a backup, use a
 `SlapdRestore` (below). A no-downtime online (`ldapadd`-based) restore mode for

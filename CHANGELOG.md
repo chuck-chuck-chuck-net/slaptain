@@ -31,6 +31,45 @@ reader go somewhere else to learn what to set is a release note that failed.
 
 ## Unreleased
 
+### slapd's write timeout can be set (`spec.tuning.writeTimeout`, ADR-034)
+
+`SlapdCluster.spec.tuning.writeTimeout` sets `olcWriteTimeout`: how long a write
+to a client may wait before slapd closes that connection. Nothing changes
+unless you set it; unset is slapd's default, which never closes one.
+
+It bounds a behaviour of slapd. A `cn=config` change pauses slapd until every
+running operation has finished, and a thread waiting to send to a consumer that
+no longer reads does not finish. Measured on a three-site mesh with one site
+cut off: without a timeout a `cn=config` change froze a pod for 314 s; with
+`60s` the blocked write failed after 60.05 s and a change made 14.5 s into the
+block froze the pod for 45.5 s. One run per arm.
+
+The timeout is global: it closes any connection whose pending write waits
+longer, an ordinary slow client included. Size it longer than the longest time
+a live consumer of yours stops reading. There is no default and no recommended
+value; what is and is not measured is in `docs/SLAPD-BEHAVIOUR.md`.
+
+It takes effect per pod at that pod's next start. A live change of
+`olcWriteTimeout` hangs slapd, so the init container sets it offline and the
+operator reports the pods still waiting, as `StartupConfigConverged` on the
+SlapdCluster. The operator restarts nothing.
+
+### A pod that has not recovered its own writes is read-only (ADR-036)
+
+A pod rebuilt under its old serverID never got back the entries it had written
+itself if anything wrote to it before it had caught up: one local write makes
+its sync cookie claim it is current for its own serverID, and every provider
+then withholds exactly those entries. Measured: 0 of 50 recovered, 1260 entries
+short, with `ReplicationConverged` true and `slctl inspect` clean.
+
+A data database with no history on its pod now starts `olcReadOnly: TRUE`
+(created so by the operator, stamped so by the init container when the data
+volume is gone, and by the restore Job) and is released once every copy that
+may remember the pod's writes has answered and none is ahead. A new cluster
+releases at once. A held pod serves reads, replicates and refuses writes;
+`AuthorshipRecovered` and `status.authorshipHolds` on the `SlapdDatabase` name
+it. Existing databases are unaffected. Procedure: `docs/UPGRADING.md`.
+
 ### The legacy replication identity is retired (ADR-027 step 4)
 
 **BREAKING for a mesh with a site on v0.1.0 or earlier**, or with an

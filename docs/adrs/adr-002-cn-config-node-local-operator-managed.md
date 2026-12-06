@@ -263,3 +263,92 @@ Two consequences of holding the whole per-pod pass rather than single
 modifies: everything else that pass would do on the held pod waits too,
 including ADR-036's evaluation and release; and the hold is logged on every
 pass while it lasts.
+
+## Amendment (2026-12-06): the guard is withdrawn; slapd's write timeout covers the cause
+
+The amendment of 2026-12-05 stays above as written. The guard it describes is
+removed: `spec.configWriteGuard`, the `ConfigWritesHeld` condition and the
+check before each per-pod pass. It was in no release.
+
+A freeze needs two things on one pod: a `cn=config` change, for which slapd
+pauses until every running operation has finished, and a thread waiting to send
+to a consumer that no longer reads, which waits without limit while
+`olcWriteTimeout` is 0 (`slapd_wait_writer`, `daemon.c`). The change is the
+trigger and the unbounded wait is the root. The guard avoided the trigger by
+guessing at the root from `cn=Monitor`. Three reasons to drop it:
+
+- **It covers only the operator's writes.** Any other `cn=config` change on
+  that pod (an administrator's `ldapmodify`, another tool) meets the same
+  blocked thread and freezes the pod.
+- **Its criterion misses the common causes.** "Waiting to write to an address
+  no current peer has" is false during a partition and false for a peer whose
+  pod object still exists, and those are the cases in which a consumer stops
+  reading. The 2026-12-05 text states the first limit; the second is the same
+  limit for a peer inside the cluster.
+- **slapd has a setting for the root.** With `olcWriteTimeout` set, the blocked
+  write fails after that long and slapd closes the connection (`result.c`),
+  whatever the cause and whoever makes the `cn=config` change. Under ADR-052 a
+  flaw of slapd is fixed in slapd, by its configuration where a setting exists.
+
+The setting is offered as `SlapdCluster.spec.tuning.writeTimeout`, startup-only
+(ADR-034, amendment of the same date), with no default.
+
+**Measured on a three-site mesh with a real cut of one site's links,
+2026-12-06, one run per arm.**
+
+- *Timeout 0.* A write to the cut-off site's consumer blocked after about
+  125 kB. A `cn=config` modify on that pod then froze it for 314 s, until 15 s
+  after the link returned. Every read-write pod at the two connected sites held
+  a blocked thread for the whole cut; only the one that received a `cn=config`
+  change froze. The operator itself wrote no `cn=config` during the partition:
+  it withholds syncrepl stanzas while a peer is unresolved.
+- *Timeout 60 s, in force from process start.* The blocked write failed
+  60.05 s after it blocked. A `cn=config` change made 14.5 s into the block
+  froze the pod for 45.5 s; one made after the timeout had fired paused it for
+  3.9 s.
+- Recovery after the link returned was the same in both arms: reconnect, delta
+  replay, no stale cookie, no present phase. The consumers' own keepalive had
+  dropped the connections in both arms, so this run does not isolate what it
+  costs when slapd cuts a consumer that is alive.
+- slapd logs no `writetimeout` text. The line is
+  `send_search_entry: conn N  ber write failed.`
+- Under a write burst, live consumers that were slower than the provider
+  showed "waiting to write" in `cn=Monitor` for up to 57 s of consecutive
+  samples, and were not cut at 60 s.
+
+Not measured: a consumer stalled by its own accesslog purge, a slow ordinary
+client, and any value other than 60 s.
+
+**A freeze the operator triggered itself, and what it takes.** In the same
+session, after a pod was replaced, a pod at another site kept half-open
+sessions to the replaced pod's old addresses. A write blocked on one of them,
+and the operator's own stanza rewrite for the new address froze that pod for
+337 s. The guard was built for this case. The timeout should bound it as well,
+since the blocked write is the same wait; that is reasoned, not measured.
+
+A pod replacement alone does not produce it. Measured the same day with no
+link cut: over ten replacements (graceful, forced, and slapd ended in place)
+every session to the old address was gone from every peer within 0.5 s, 0 of
+160 sockets remained, no write blocked and no pod froze. The half-open
+sessions came from the cut: a session whose far end closed while the link was
+down stays established at the near end, and once the far pod is replaced its
+address answers nothing. So this freeze needs a peer that went away without
+its close arriving (a cut, and by expectation a lost node, which was not run),
+then that peer's replacement, then a write, then the rewrite.
+
+**The rewrite has a bounded pause of its own.** Until its stanza is rewritten,
+a cross-site consumer of the replaced pod keeps trying the old address, which
+answers nothing, so each attempt lasts the stanza's `network-timeout` (10 s).
+An `olcSyncRepl` modify that arrives during an attempt waits for it: 4 of 28
+rewrites took 2.5 to 9.8 s in a quiet mesh, the others 2 to 95 ms. Under the
+e2e suite, which replaces pods at one site many times over, 69 of 201 rewrites
+at the other two sites took 2.1 to 10.0 s, 47 of them over 9 s; none exceeded
+the 10 s. It is bounded by a value
+the operator writes, well below the readiness probe's 60 s, and recorded in
+`docs/BACKLOG.md`.
+
+What remains true of the 2026-12-05 amendment: the description of the pause,
+the observation that `w` in `monitorConnectionMask` does not separate a dead
+peer from a slow one, and the `syncprov_qplay` reason why a live but slower
+peer costs a pause only one change.
+
