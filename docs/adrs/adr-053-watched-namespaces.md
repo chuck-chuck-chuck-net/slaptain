@@ -95,9 +95,11 @@ Every rule in its role is for a namespaced kind.
   `cn=config` and data admin passwords by design (Credential & Password Architecture), as every
   database operator holds its database's superuser. Confinement bounds the damage to the
   directory's namespaces; it cannot bound it further.
-- **`charts/operator/templates/clusterrole.yaml` is maintained by hand**, beside the generated
-  `operator/config/rbac/role.yaml`, and `make verify-generated` does not compare them. Decision 5
-  edits both; the drift risk is filed in `docs/BACKLOG.md`.
+- **The chart's ClusterRole rules are generated from the markers**, synced from
+  `operator/config/rbac/role.yaml` as the CRDs are, so `make verify-generated` catches a chart
+  that no longer matches the code. Until now the chart restated the rules by hand and nothing
+  compared the two (`docs/BACKLOG.md`); decision 5 is the first change that would have needed
+  both edited.
 - **e2e:** a confined install over two namespaces, one listed and one not, asserts that the
   operator reconciles in the listed one and that its service account is refused a Secret read
   in the other. The refusal assertion goes red against today's cluster-wide install first.
