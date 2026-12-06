@@ -1,0 +1,111 @@
+# ADR-053: The operator can be confined to a list of namespaces, and the namespace is the boundary
+
+**Status:** Proposed
+**Date:** 2026-12-07
+
+## Context
+
+The operator runs under one ClusterRole bound by one ClusterRoleBinding.
+On `secrets` it holds `get`, `list`, `watch`, `create`, `update`, `patch` and `delete`
+in every namespace of the cluster.
+
+Two facts shape what can be done about that.
+
+**`delete` on Secrets is granted and never used.**
+No code path deletes a Secret: what the operator creates carries a controller reference
+and the garbage collector removes it with its owner.
+The verb arrived because one kubebuilder marker
+(`slapdcluster_controller.go`, `services;secrets;configmaps`) grants the three kinds together.
+
+**Inside a namespace, the Secret verbs are not the boundary.**
+The operator creates StatefulSets and Jobs, and anything that can create a pod
+can mount any Secret of that namespace into it.
+Narrowing `secrets` to `get` on named objects would change the role's text and not its reach.
+Kubernetes RBAC cannot filter by label either:
+ADR-044's label filter decides what the operator *caches*, not what it is *allowed* to read,
+and its cache-miss fallback reads from the API server with whatever the role grants.
+The unit RBAC can actually confine is the namespace.
+
+### Audit: what the operator reads, and where
+
+Every reference the operator follows was traced to the namespace it is resolved in
+(commit `03b3a72`).
+
+| Reference | Resolved in |
+|---|---|
+| `<name>-config-password`, `spec.ldap.cnConfigCredentials.secretName` | the SlapdCluster's namespace |
+| `<db>-credentials`, `SlapdDatabase.spec.credentials.secretName` | the SlapdDatabase's namespace |
+| TLS Secret (`spec.ldap.tls.secretName`, ADR-029 gate) | the SlapdCluster's namespace |
+| S3 credentials (`SlapdBackup`, `SlapdScheduledBackup`, `bootstrapFrom`, `SlapdRestore`) | the referencing CR's namespace |
+| `externalPeers[].bindPasswordSecretName` | the SlapdCluster's namespace |
+| `externalPeers[].discovery.kubeconfigSecret` | the SlapdCluster's namespace (documented on the type) |
+| `externalPeers[].discovery.namespace` | the **remote** cluster, through the remote kubeconfig — not this operator's grant. The remote side grants a namespaced Role (`pods: get, list`, `scripts/mesh-authorize-peers.sh`) |
+| `meshRef`, `clusterRef`, `databaseRef`, `backupRef` | the referencing CR's namespace |
+| PVC probe (ADR-036 local witnesses) | the SlapdCluster's namespace |
+| Pod lists (status, ADR-037 write endpoint), Job reaping (ADR-018) | `InNamespace(<CR namespace>)` |
+| Leader election | the operator's release namespace, already a Role (`charts/operator/templates/role.yaml`) |
+
+The operator reads no cluster-scoped object: no Node, Namespace, CRD or webhook.
+Every rule in its role is for a namespaced kind.
+
+## Options considered
+
+| Option | Why not |
+|---|---|
+| Cluster-wide only, as today | Correct as the default and the ecosystem's (OLM v1 recommends `AllNamespaces`), but it leaves an administrator no way to keep the operator out of namespaces that hold nothing of ours. |
+| Narrower verbs or `resourceNames` on `secrets` | Pod creation reaches every Secret of the namespace anyway (above). `resourceNames` cannot restrict `create` at all. |
+| The operator creates its own RoleBindings as CRs appear | Needs `bind`/`escalate` on RBAC, which is more authority than the problem it solves. |
+| Watched namespaces as the **default** | A CR in an unlisted namespace is then ignored without a word (ADR-044 rejected it as the memory fix for the same reason). The confinement is the administrator's choice, so they should make it on purpose. |
+| Several operator instances owning disjoint namespace sets | They share one cluster-scoped CRD set, so every instance has to agree on the schema and the versions drift. Not supported; the setting confines one operator, it does not partition a cluster. |
+
+## Decision
+
+1. **The default stays cluster-wide.** An install that sets nothing renders the same
+   ClusterRole and ClusterRoleBinding as before.
+2. **`watchNamespaces` on `charts/operator` confines the operator.** A non-empty list renders
+   the *same* ClusterRole, bound by one RoleBinding in each listed namespace and no
+   ClusterRoleBinding. A ClusterRole bound through a RoleBinding grants its rules in that
+   namespace only, so the permissions are written once and granted per namespace.
+   The manager receives the list and sets controller-runtime's `cache.Options.DefaultNamespaces`,
+   so its informers list only those namespaces; ADR-044's label filter applies inside them unchanged.
+   Leader election stays in the release namespace. The release namespace is watched only when
+   it is listed.
+3. **The namespace is the boundary, and the documentation says so.** Inside a watched namespace
+   the operator can read every Secret, by the argument above. The directory belongs in a
+   namespace of its own; a namespace shared with other workloads extends the operator's reach
+   to their Secrets, and no role the operator could hold prevents that.
+4. **No reference crosses a namespace.** Every Secret, CR and object the operator follows is
+   resolved in the referencing CR's own namespace, as the audit found. New API fields keep it
+   that way: a field naming an object elsewhere would break decision 2 for every confined install.
+   A reference into *another cluster* goes through that cluster's own credentials and grant.
+5. **The operator is granted no `delete` on Secrets**, in either mode. The kubebuilder marker
+   is split so Secrets carry only the verbs the code uses.
+
+## Consequences
+
+- **A CR in an unwatched namespace does nothing, and nothing says so.** The operator has no
+  right to write its status there, by construction. This is the behaviour of every operator
+  that offers the mode; the chart's value documentation and `docs/` state it.
+- **Adding a namespace is a `helm upgrade` and an operator restart.** controller-runtime fixes
+  the cache's namespaces at start (ADR-044).
+- **A listed namespace without its binding stops the manager at start**: the informer's list
+  is forbidden and the cache never syncs. The chart renders the list and the bindings from one
+  value, so this happens only to hand-built installs, and the error names the namespace.
+- **A compromised operator is a compromised directory, in either mode.** It holds the
+  `cn=config` and data admin passwords by design (Credential & Password Architecture), as every
+  database operator holds its database's superuser. Confinement bounds the damage to the
+  directory's namespaces; it cannot bound it further.
+- **`charts/operator/templates/clusterrole.yaml` is maintained by hand**, beside the generated
+  `operator/config/rbac/role.yaml`, and `make verify-generated` does not compare them. Decision 5
+  edits both; the drift risk is filed in `docs/BACKLOG.md`.
+- **e2e:** a confined install over two namespaces, one listed and one not, asserts that the
+  operator reconciles in the listed one and that its service account is refused a Secret read
+  in the other. The refusal assertion goes red against today's cluster-wide install first.
+
+## Related
+
+- ADR-044 — the label-filtered cache; filters memory, not authority, and rejected watched
+  namespaces as the *default*
+- ADR-018 — co-located Jobs, created in the CR's namespace
+- ADR-007, ADR-028 — cross-cluster discovery, authorised by the remote cluster's namespaced Role
+- ADR-027 — the node-local replication identity, whose credentials Secret is per database and per namespace
