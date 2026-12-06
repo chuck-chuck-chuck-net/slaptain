@@ -236,7 +236,7 @@ endif
 # `images` MUST be here: there is a directory called images/, so without it
 # make takes the target as an up-to-date file and builds nothing.
 .PHONY: images
-.PHONY: all build-slaptain push-slaptain build-init build-slapd build-init-ol26 build-slapd-ol26 build-ol26 build-init-ol26src build-slapd-ol26src build-ol26src build-init-ol2616 build-slapd-ol2616 build-ol2616 import-init-ol2616 import-slapd-ol2616 import-ol2616 push-init-ol2616 push-slapd-ol2616 push-ol2616 import-init-ol26src import-slapd-ol26src import-ol26src build-slapd-debug build-slapd-asan import-slapd-debug import-slapd-asan push-slapd-debug push-slapd-asan build-toolkit build-operator build-exporter build-slctl install-slctl push gencert helm-deploy cluster-helm-install cluster-helm-uninstall mesh-helm-install mesh-helm-uninstall operator-crd-apply operator-helm-install operator-helm-uninstall operator-chart-package operator-chart-push charts-package charts-push test test-uninstall operator-generate operator-manifests operator-sync-crd e2e e2e-run e2e-resilience e2e-external-replication e2e-multisite e2e-multisite-setup e2e-multisite-test e2e-multisite-teardown e2e-migration e2e-migration-setup e2e-migration-test e2e-migration-teardown import import-init import-slapd import-toolkit import-operator import-exporter import-init-ol26 import-slapd-ol26 import-ol26 push-operator deliver deliver-operator deploy-operator clean show-tag helm-lint verify-generated tidy test-init
+.PHONY: all build-slaptain push-slaptain build-init build-slapd build-init-ol26 build-slapd-ol26 build-ol26 build-init-ol26src build-slapd-ol26src build-ol26src build-init-ol2616 build-slapd-ol2616 build-ol2616 import-init-ol2616 import-slapd-ol2616 import-ol2616 push-init-ol2616 push-slapd-ol2616 push-ol2616 import-init-ol26src import-slapd-ol26src import-ol26src build-slapd-debug build-slapd-asan import-slapd-debug import-slapd-asan push-slapd-debug push-slapd-asan build-toolkit build-operator build-exporter build-slctl install-slctl push gencert helm-deploy cluster-helm-install cluster-helm-uninstall mesh-helm-install mesh-helm-uninstall operator-crd-apply operator-helm-install operator-helm-uninstall operator-chart-package operator-chart-push charts-package charts-push test test-uninstall operator-generate operator-manifests operator-sync-crd operator-sync-rbac e2e e2e-run e2e-resilience e2e-external-replication e2e-multisite e2e-multisite-setup e2e-multisite-test e2e-multisite-teardown e2e-migration e2e-migration-setup e2e-migration-test e2e-migration-teardown import import-init import-slapd import-toolkit import-operator import-exporter import-init-ol26 import-slapd-ol26 import-ol26 push-operator deliver deliver-operator deploy-operator clean show-tag helm-lint verify-generated tidy test-init
 
 ## ── Image targets ──────────────────────────────────────────────────────────
 ## Aliases onto docker-bake.hcl. The bake target names are the image names; a
@@ -342,10 +342,17 @@ operator-generate:
 
 operator-manifests:
 	$(MAKE) -C operator manifests
-	$(MAKE) operator-sync-crd
+	$(MAKE) operator-sync-crd operator-sync-rbac
 
 operator-sync-crd:
 	cp operator/config/crd/bases/*.yaml charts/operator/crds/
+
+## operator-sync-rbac: the chart's ClusterRole takes its rules from this copy of
+## the generated role (charts/operator/templates/clusterrole.yaml), so the
+## kubebuilder markers are the one place a verb is granted (ADR-053).
+operator-sync-rbac:
+	mkdir -p charts/operator/files
+	cp operator/config/rbac/role.yaml charts/operator/files/manager-role.yaml
 
 ## operator-crd-apply: install/update the operator CRDs directly via kubectl.
 ## Helm installs the chart's crds/ ONLY on the first `helm install` and NEVER on
@@ -460,7 +467,7 @@ operator-helm-uninstall:
 ## GIT_TAG), so a chart's appVersion always names an image tag that exists — the
 ## charts default their image tags to .Chart.AppVersion for exactly this reason.
 ## CRDs are synced first so the packaged operator chart carries the current CRD.
-charts-package: operator-sync-crd
+charts-package: operator-sync-crd operator-sync-rbac
 	@mkdir -p $(CHART_OUT)
 	@for d in $(PUBLISH_CHARTS); do \
 		echo ">>> packaging charts/$$d"; \
@@ -480,7 +487,7 @@ charts-push: charts-package
 ## operator-chart-package / operator-chart-push: the operator chart alone.
 ## Kept because the release flow and docs name them, and because pushing just
 ## the control plane is a real thing to want.
-operator-chart-package: operator-sync-crd
+operator-chart-package: operator-sync-crd operator-sync-rbac
 	@mkdir -p $(CHART_OUT)
 	$(HELM) package ./charts/operator -d $(CHART_OUT) \
 		--version $(CHART_VERSION) --app-version $(IMAGE_TAG)

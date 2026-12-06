@@ -4771,7 +4771,9 @@ sasldb. Found by the ADR-054 loader gate, which is scoped to programs and slapd 
 that reason. Present before ADR-054. Either stage the plugins' dependencies (adds
 `libdb5.3t64`) and widen the gate to the plugin directory, or stop shipping `libsasldb.so`.
 
-## The chart's ClusterRole is maintained by hand, and nothing compares it with the generated role
+## ~~The chart's ClusterRole is maintained by hand, and nothing compares it with the generated role~~ — DONE (2026-12-07)
+
+The chart's ClusterRole now renders its rules from `charts/operator/files/manager-role.yaml`, a copy of `role.yaml` that `make operator-manifests` writes and `make verify-generated` checks (ADR-053 M1).
 
 `charts/operator/templates/clusterrole.yaml` restates the rules that controller-gen writes to
 `operator/config/rbac/role.yaml` from the `+kubebuilder:rbac` markers. `make verify-generated`

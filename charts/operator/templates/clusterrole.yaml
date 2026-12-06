@@ -1,3 +1,8 @@
+{{- /*
+The rules are generated: files/manager-role.yaml is the controller-gen output
+of the operator's +kubebuilder:rbac markers, copied by `make operator-manifests`
+and kept current by `make verify-generated`. Change a marker, never this file.
+*/ -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -5,107 +10,4 @@ metadata:
   labels:
     {{- include "operator.labels" . | nindent 4 }}
 rules:
-  - apiGroups:
-      - ""
-    resources:
-      - events
-    verbs:
-      - create
-      - patch
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - get
-      - list
-      - watch
-  # persistentvolumeclaims: the authorship gate counts a pod as a witness only
-  # if its data PVC exists (ADR-036). Read directly, never watched: the PVCs
-  # carry no cluster label, so a cache could only hold them cluster-wide
-  # (ADR-044).
-  - apiGroups:
-      - ""
-    resources:
-      - persistentvolumeclaims
-    verbs:
-      - get
-  - apiGroups:
-      - ""
-    resources:
-      - configmaps
-      - secrets
-      - services
-    verbs:
-      - create
-      - delete
-      - get
-      - list
-      - patch
-      - update
-      - watch
-  - apiGroups:
-      - apps
-    resources:
-      - statefulsets
-    verbs:
-      - create
-      - delete
-      - get
-      - list
-      - patch
-      - update
-      - watch
-  - apiGroups:
-      - ldap.chuck-chuck-chuck.net
-    resources:
-      - slapdclusters
-      - slapdbackups
-      - slapddatabases
-      - slapdschemas
-      - slapdscheduledbackups
-      - slapdrestores
-      # slapdmeshes: the site inventory a SlapdCluster resolves meshRef against
-      # (ADR-028). This template is hand-maintained and does NOT track the
-      # generated config/rbac/role.yaml, so a kind added there must be added
-      # here too or the deployed operator reads it as forbidden.
-      - slapdmeshes
-    verbs:
-      - create
-      - delete
-      - get
-      - list
-      - patch
-      - update
-      - watch
-  - apiGroups:
-      - batch
-    resources:
-      - jobs
-    verbs:
-      - create
-      - delete
-      - get
-      - list
-      - watch
-  - apiGroups:
-      - ldap.chuck-chuck-chuck.net
-    resources:
-      - slapdclusters/finalizers
-      - slapddatabases/finalizers
-      - slapdschemas/finalizers
-    verbs:
-      - update
-  - apiGroups:
-      - ldap.chuck-chuck-chuck.net
-    resources:
-      - slapdbackups/status
-      - slapdclusters/status
-      - slapddatabases/status
-      - slapdschemas/status
-      - slapdscheduledbackups/status
-      - slapdrestores/status
-    verbs:
-      - get
-      - patch
-      - update
+  {{- (.Files.Get "files/manager-role.yaml" | fromYaml).rules | required "files/manager-role.yaml has no rules; run make operator-manifests" | toYaml | nindent 2 }}
