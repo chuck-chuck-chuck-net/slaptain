@@ -12,8 +12,11 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,13 +57,45 @@ const (
 	// contain a tab.
 	startupConfigFieldSep = "\t"
 
-	// startupAttrSessionlogSource is the first and, for now, only member of the
-	// declared table (ADR-034 R5). WHICH cn=config entry carries it is a
+	// startupAttrSessionlogSource is the first member of the declared table
+	// (ADR-034 R5). WHICH cn=config entry carries it is a
 	// property of the attribute and is compiled into the converger — the file
 	// names the attribute, the database and the value, leaving the shape of
 	// cn=config to the side that reads it.
 	startupAttrSessionlogSource = "olcSpSessionlogSource"
+
+	// startupAttrWriteTimeout is the second member (ADR-034 amendment
+	// 2026-12-06), and the first that is not per database: it lives on the
+	// cn=config entry itself.
+	startupAttrWriteTimeout = "olcWriteTimeout"
+	// startupConfigGlobalScope is the second field of a server-global
+	// attribute's record: the entry that carries it, where a per-database
+	// record names an olcSuffix. Mirrors GLOBAL_SCOPE in the converger.
+	startupConfigGlobalScope = "cn=config"
 )
+
+// desiredWriteTimeout resolves spec.tuning.writeTimeout to the value of
+// olcWriteTimeout, in seconds. Pure, and the single resolution: the table and
+// the condition both read it.
+//
+// value "" means the attribute is to be absent, slapd's default 0. problem is
+// set when the field holds something that cannot be written as a whole number
+// of seconds of 1 or more. Admission refuses those, so one is only reachable
+// through an object stored before the rule or an apply with validation off;
+// it is then not written, never rounded into a value nobody asked for, and
+// said on the condition (ADR-024 R4).
+func desiredWriteTimeout(sc *ldapv1alpha1.SlapdCluster) (value, problem string) {
+	wt := sc.Spec.Tuning.WriteTimeout
+	if wt == nil {
+		return "", ""
+	}
+	d := wt.Duration
+	if d < time.Second || d%time.Second != 0 {
+		return "", fmt.Sprintf("spec.tuning.writeTimeout %s is not a whole number of seconds, "+
+			"1s or more; olcWriteTimeout is left unset", d)
+	}
+	return strconv.FormatInt(int64(d/time.Second), 10), ""
+}
 
 // startupConfigMapName is the ConfigMap holding a cluster's startup-only table.
 // One per SlapdCluster, owned by it, shared by both StatefulSets.
@@ -69,7 +104,8 @@ func startupConfigMapName(clusterName string) string {
 }
 
 // startupConfigRecord is one line: an attribute, the olcSuffix of the mdb
-// database it belongs to, and the value wanted there. The suffix rather than a
+// database it belongs to (or startupConfigGlobalScope for a server-global
+// attribute), and the value wanted there. The suffix rather than a
 // cn=config DN, because an olcDatabase={N} prefix is positional and assigned by
 // slapd (ADR-026 R1) — the converger matches on olcSuffix, case-insensitively,
 // in the dump it just read.
@@ -84,7 +120,8 @@ type startupConfig struct {
 	Records []startupConfigRecord
 }
 
-// startupConfigFor computes the table for one cluster. Sorted and deduplicated,
+// startupConfigFor computes the table for one cluster: one record per database
+// that declares a startup-only attribute, and the cluster's own. Sorted and deduplicated,
 // so an unchanged database set renders byte-identically and the apply is a
 // no-op (ADR-001), exactly as databaseDirsFor arranges for the directory lists.
 //
@@ -94,7 +131,8 @@ type startupConfig struct {
 // about the journal's DN. A second derivation would be the drift dataDirName's
 // comment warns about, and here it would point syncprov at a database that does
 // not exist — a pod that refuses to start (ADR-034 R4).
-func startupConfigFor(dbs []ldapv1alpha1.SlapdDatabase, clusterName string) startupConfig {
+func startupConfigFor(sc *ldapv1alpha1.SlapdCluster, dbs []ldapv1alpha1.SlapdDatabase) startupConfig {
+	clusterName := sc.Name
 	var recs []startupConfigRecord
 	for i := range dbs {
 		sd := &dbs[i]
@@ -108,6 +146,16 @@ func startupConfigFor(dbs []ldapv1alpha1.SlapdDatabase, clusterName string) star
 				Value:     d.SourceDN,
 			})
 		}
+	}
+	// The server-global member. No record when unset: the converger then
+	// removes a value an earlier setting left, which is how clearing the field
+	// returns a pod to slapd's default at its next start.
+	if v, _ := desiredWriteTimeout(sc); v != "" {
+		recs = append(recs, startupConfigRecord{
+			Attribute: startupAttrWriteTimeout,
+			Suffix:    startupConfigGlobalScope,
+			Value:     v,
+		})
 	}
 	return startupConfig{Records: sortedStartupRecords(recs)}
 }
@@ -189,7 +237,7 @@ func (r *SlapdClusterReconciler) reconcileStartupConfigMap(
 		Name:      startupConfigMapName(sc.Name),
 		Namespace: sc.Namespace,
 		Labels:    withOperatorLabels(sc.Name, nil),
-		Data:      startupConfigFor(dbList.Items, sc.Name).configMapData(),
+		Data:      startupConfigFor(sc, dbList.Items).configMapData(),
 	}
 	if err := controllerutil.SetControllerReference(sc, cm, r.Scheme); err != nil {
 		return err

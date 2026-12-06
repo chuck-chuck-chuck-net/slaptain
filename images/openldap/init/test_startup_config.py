@@ -460,6 +460,171 @@ class RenderTest(unittest.TestCase):
 
 
 
+# ── A server-global attribute: olcWriteTimeout on cn=config (ADR-034, 2026-12-06)
+#
+# The second member of the table is not per database. Its record keeps the three
+# fields and names the entry that carries it, `cn=config`, where a database
+# attribute names an olcSuffix. Unset is slapd's default 0, which `slaptest`
+# writes out as `olcWriteTimeout: 0` on every configuration this project has ever
+# bootstrapped (read from a real `slapcat -n 0` of 2.7.2) — so "0" and "absent"
+# are one state and neither is a divergence from an empty table.
+
+GLOBAL_TABLE = "olcWriteTimeout\tcn=config\t60\n"
+
+# What bootstrap leaves on disk.
+CONFIG_GLOBAL_ZERO = CONFIG.replace(
+    "dn: cn=config\nobjectClass: olcGlobal\n",
+    "dn: cn=config\nobjectClass: olcGlobal\nolcIdleTimeout: 0\nolcWriteTimeout: 0\n")
+CONFIG_GLOBAL_60 = CONFIG.replace(
+    "dn: cn=config\nobjectClass: olcGlobal\n",
+    "dn: cn=config\nobjectClass: olcGlobal\nolcIdleTimeout: 0\nolcWriteTimeout: 60\n")
+
+
+class GlobalAttributeTest(unittest.TestCase):
+
+    def test_the_fixtures_really_differ(self):
+        self.assertIn("olcWriteTimeout: 0\n", CONFIG_GLOBAL_ZERO)
+        self.assertIn("olcWriteTimeout: 60\n", CONFIG_GLOBAL_60)
+        self.assertNotIn("olcWriteTimeout", CONFIG)
+
+    def test_the_record_parses_with_three_fields(self):
+        records, refusals = sc.parse_table(GLOBAL_TABLE)
+        self.assertEqual(refusals, [])
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].attribute, "olcWriteTimeout")
+        self.assertEqual(records[0].value, "60")
+
+    def test_a_global_attribute_naming_a_database_is_refused(self):
+        records, refusals = sc.parse_table("olcWriteTimeout\tdc=example,dc=com\t60\n")
+        self.assertEqual(records, [])
+        self.assertIn("cn=config", "\n".join(refusals))
+
+    def test_it_is_written_on_cn_config_over_the_bootstrap_zero(self):
+        plan = sc.plan_for_table(CONFIG_GLOBAL_ZERO, GLOBAL_TABLE)
+        self.assertEqual(plan.refusals, [])
+        self.assertEqual(len(plan.modifications), 1)
+        mod = plan.modifications[0]
+        self.assertEqual(mod.dn, "cn=config")
+        self.assertEqual(mod.attribute, "olcWriteTimeout")
+        self.assertEqual(mod.value, "60")
+
+    def test_it_is_written_on_cn_config_when_absent(self):
+        plan = sc.plan_for_table(CONFIG, GLOBAL_TABLE)
+        self.assertEqual(plan.refusals, [])
+        self.assertEqual([(m.dn, m.attribute, m.value) for m in plan.modifications],
+                         [("cn=config", "olcWriteTimeout", "60")])
+
+    def test_already_correct_is_a_no_op(self):
+        plan = sc.plan_for_table(CONFIG_GLOBAL_60, GLOBAL_TABLE)
+        self.assertEqual(plan.modifications, [])
+        self.assertEqual(plan.refusals, [])
+
+    def test_removing_the_line_deletes_the_attribute(self):
+        plan = sc.plan_for_table(CONFIG_GLOBAL_60, "")
+        self.assertEqual([(m.dn, m.attribute, m.value) for m in plan.modifications],
+                         [("cn=config", "olcWriteTimeout", None)])
+
+    def test_the_bootstrap_zero_is_not_a_divergence_from_an_empty_table(self):
+        # Every pod of every cluster carries `olcWriteTimeout: 0`. A converger
+        # that deleted it would write to every configuration at the first start
+        # after an upgrade, for no change in behaviour.
+        plan = sc.plan_for_table(CONFIG_GLOBAL_ZERO, "")
+        self.assertEqual(plan.modifications, [])
+        self.assertEqual(plan.refusals, [])
+
+    def test_absent_and_an_empty_table_is_a_no_op(self):
+        plan = sc.plan_for_table(CONFIG, "")
+        self.assertEqual(plan.modifications, [])
+
+    def test_a_value_that_is_not_a_positive_whole_number_is_refused(self):
+        # slapmodify validates the syntax and would exit non-zero, which fails
+        # the init container; 0 and a negative number pass the syntax and mean
+        # something other than what the table is for. Refuse, change nothing.
+        for bad in ("abc", "0", "-5", "1.5", "60s", "6 0", "060"):
+            with self.subTest(value=bad):
+                plan = sc.plan_for_table(
+                    CONFIG_GLOBAL_60, "olcWriteTimeout\tcn=config\t%s\n" % bad)
+                self.assertEqual(plan.modifications, [],
+                                 "doubt leaves the value standing")
+                self.assertIn("olcWriteTimeout", refusal_text(plan))
+
+    def test_declared_twice_is_refused_and_changes_nothing(self):
+        plan = sc.plan_for_table(
+            CONFIG_GLOBAL_60, GLOBAL_TABLE + "olcWriteTimeout\tcn=config\t90\n")
+        self.assertEqual(plan.modifications, [])
+        self.assertTrue(plan.refusals)
+
+    def test_a_configuration_without_one_global_entry_is_refused(self):
+        config = CONFIG.replace("dn: cn=config\nobjectClass: olcGlobal\n\n", "")
+        self.assertNotEqual(config, CONFIG)
+        plan = sc.plan_for_table(config, GLOBAL_TABLE)
+        self.assertEqual(plan.modifications, [])
+        self.assertIn("cn=config", refusal_text(plan))
+
+    def test_it_does_not_disturb_the_per_database_member(self):
+        plan = sc.plan_for_table(CONFIG_GLOBAL_ZERO, TABLE + GLOBAL_TABLE)
+        self.assertEqual(plan.refusals, [])
+        self.assertEqual(
+            sorted((m.dn, m.attribute, m.value) for m in plan.modifications),
+            [("cn=config", "olcWriteTimeout", "60"),
+             (SYNCPROV_1, "olcSpSessionlogSource", "cn=accesslog-default")])
+
+    def test_the_run_converges_in_one_pass(self):
+        self.assertTrue(sc.plan_for_table(CONFIG_GLOBAL_ZERO, GLOBAL_TABLE).modifications)
+        self.assertEqual(
+            sc.plan_for_table(CONFIG_GLOBAL_60, GLOBAL_TABLE).modifications, [])
+        # and the way back: a delete leaves the attribute absent, not "0"
+        self.assertTrue(sc.plan_for_table(CONFIG_GLOBAL_60, "").modifications)
+        self.assertEqual(sc.plan_for_table(CONFIG, "").modifications, [])
+
+    def test_the_delete_record(self):
+        ldif = sc.render_modify_ldif(
+            sc.plan_for_table(CONFIG_GLOBAL_60, "").modifications)
+        self.assertEqual(ldif,
+                         "dn: cn=config\n"
+                         "changetype: modify\n"
+                         "delete: olcWriteTimeout\n"
+                         "-\n\n")
+
+
+# ── A table from a newer operator (the upgrade skew) ──────────────────────────
+#
+# The operator and the init image are upgraded together but a pod restarts on
+# its own schedule, and an init image can be pinned. So a table can carry a
+# record for an attribute this image has never heard of. It is refused, loudly,
+# the rest of the table converges, and the pod starts.
+
+class NewerTableTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(os.environ.pop, "STARTUP_CONFIG_PATH", None)
+        os.environ["STARTUP_CONFIG_PATH"] = self.tmp.name
+        self.written = []
+        self.config = CONFIG_WITH_SOURCE
+        originals = (sc.slapcat_config, sc.slapmodify)
+        self.addCleanup(lambda: setattr(sc, "slapcat_config", originals[0]))
+        self.addCleanup(lambda: setattr(sc, "slapmodify", originals[1]))
+        sc.slapcat_config = lambda config_dir: self.config
+        sc.slapmodify = lambda config_dir, ldif: self.written.append(ldif)
+
+    def write_table(self, text):
+        with open(os.path.join(self.tmp.name, "startup-config"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_an_unknown_attribute_never_fails_the_pod_and_writes_nothing(self):
+        self.write_table(TABLE + "olcNotYetInvented\tcn=config\t1\n")
+        self.assertEqual(sc.main(["startup_config.py", "/unused"]), 0)
+        self.assertEqual(self.written, [])
+
+    def test_an_unknown_record_shape_never_fails_the_pod(self):
+        self.write_table(TABLE + "olcNotYetInvented\tcn=config\t1\textra\n")
+        self.assertEqual(sc.main(["startup_config.py", "/unused"]), 0)
+        self.assertEqual(self.written, [])
+
+
 # ── Where the table actually is (ADR-034; the Init:CrashLoopBackOff of 2026-10-15)
 #
 # STARTUP_CONFIG_PATH names the mount DIRECTORY, the way DATABASE_DIRS_PATH does;

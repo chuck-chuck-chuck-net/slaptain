@@ -290,7 +290,7 @@ func TestDeclaresStartupOnlyAttributes(t *testing.T) {
 
 	// Drift guard against the ConfigMap writer: the condition's "declared" and
 	// the table's records must be the same question.
-	recs := startupConfigFor([]ldapv1alpha1.SlapdDatabase{*accesslog}, "")
+	recs := startupConfigFor(clusterNamed(""), []ldapv1alpha1.SlapdDatabase{*accesslog})
 	if len(recs.Records) != 1 || recs.Records[0].Attribute != startupAttrSessionlogSource {
 		t.Fatalf("startupConfigFor and declaresStartupOnlyAttributes disagree: %#v", recs.Records)
 	}

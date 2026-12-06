@@ -379,9 +379,13 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Only attempted once at least one pod is ready: during bootstrap there is
 	// nothing to bind to, and the reconcile is requeued every 10s until Running
 	// anyway.
+	var startupObs []startupConfigObservation
 	if ready > 0 {
-		r.reconcileTunables(ctx, sc)
+		startupObs = r.reconcileTunables(ctx, sc)
 	}
+	// ADR-034: does every pod we read run the cluster's startup-only
+	// configuration (spec.tuning.writeTimeout)? Reported, never applied.
+	setCondition(&sc.Status.Conditions, clusterStartupConfigConvergedFor(sc, startupObs))
 	// Newest local CSN PER DATABASE: a peer's database can only be compared
 	// against the same database here, never against whichever of ours wrote
 	// most recently.

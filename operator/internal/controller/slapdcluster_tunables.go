@@ -34,16 +34,20 @@ import (
 // depends on it having run, and a tunable that lands one reconcile later has
 // cost nobody anything — whereas an unreachable pod failing the cluster's
 // status update would hide the very outage that made it unreachable.
+//
+// It returns what each pod's cn=config said about the cluster's startup-only
+// configuration (ADR-034): one observation per pod, unread unless the pod was
+// bound and answered. Observation only; nothing here writes those attributes.
 func (r *SlapdClusterReconciler) reconcileTunables(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
-) {
+) []startupConfigObservation {
 	log := logf.FromContext(ctx)
 
 	configPW, err := r.getConfigPassword(ctx, sc)
 	if err != nil {
 		log.Info("tunable convergence skipped: cannot read the cn=config password", "err", err)
-		return
+		return nil
 	}
 
 	replicas := sc.Spec.Replicas
@@ -66,13 +70,17 @@ func (r *SlapdClusterReconciler) reconcileTunables(
 		})
 	}
 
-	for _, t := range targets {
+	wantWriteTimeout, _ := desiredWriteTimeout(sc)
+	observations := make([]startupConfigObservation, len(targets))
+	for i, t := range targets {
+		observations[i].pod = t.name
 		host := fmt.Sprintf("%s.%s.%s.svc.%s", t.name, t.headless, sc.Namespace, r.ClusterDomain)
-		if err := r.reconcilePodTunables(ctx, host, configPW, sc); err != nil {
+		if err := r.reconcilePodTunables(ctx, host, configPW, sc, &observations[i], wantWriteTimeout); err != nil {
 			log.Info("per-pod infrastructure convergence skipped for pod (will retry)",
 				"pod", t.name, "err", err)
 		}
 	}
+	return observations
 }
 
 // reconcilePodInfrastructure is the per-pod work this controller owns on an
@@ -124,6 +132,8 @@ func (r *SlapdClusterReconciler) reconcilePodTunables(
 	ctx context.Context,
 	host, configPW string,
 	sc *ldapv1alpha1.SlapdCluster,
+	obs *startupConfigObservation,
+	wantWriteTimeout string,
 ) error {
 	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
 	conn, err := ldap.DialURL("ldap://"+addr,
@@ -138,9 +148,7 @@ func (r *SlapdClusterReconciler) reconcilePodTunables(
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
 	}
-	if err := checkConfigWrites(ctx, r.Client, conn, sc, podFromHost(host)); err != nil {
-		return err
-	}
+	observeClusterStartupConfig(conn, obs, wantWriteTimeout)
 
 	return r.reconcilePodInfrastructure(ctx, conn, host, sc)
 }
@@ -162,7 +170,12 @@ func (r *SlapdClusterReconciler) ensureGlobalTunables(
 
 	cipher, writeCipher := desiredTLSCipherSuite(sc)
 
-	// NOT here, deliberately: olcIdleTimeout and olcWriteTimeout.
+	// NOT here, deliberately: olcIdleTimeout and olcWriteTimeout. Neither may
+	// ever be written to a running slapd. olcWriteTimeout is offered all the
+	// same, as spec.tuning.writeTimeout, through the startup-only table: the
+	// init container sets it offline at pod start (ADR-034 amendment
+	// 2026-12-06) and startup_only_guard.go refuses it here. olcIdleTimeout is
+	// not offered.
 	//
 	// The production-config review proposed both as converged cluster tunables
 	// and this function shipped them that way for exactly one deployment. On
@@ -189,10 +202,10 @@ func (r *SlapdClusterReconciler) ensureGlobalTunables(
 	// Both values are FINE when they come from the boot config — slapd-0 ran for
 	// twenty minutes with olcIdleTimeout 3600 and olcWriteTimeout 300 loaded at
 	// startup and served normally throughout. So the finding is real and the
-	// placement is wrong: these are ADR-024 R2, bootstrap-time, not R1. They are
-	// recorded in docs/BACKLOG.md with this evidence rather than shipped as an
-	// API field that does nothing (ADR-024 R4 — a field that cannot be honoured
-	// is not offered).
+	// placement was wrong: they are not R1. olcWriteTimeout is startup-only
+	// (ADR-024's fourth class); olcIdleTimeout stays recorded in
+	// docs/BACKLOG.md rather than shipped as an API field that does nothing
+	// (ADR-024 R4 — a field that cannot be honoured is not offered).
 	wants := []globalTunable{
 		{"olcToolThreads", strconv.FormatInt(int64(desiredToolThreads(sc)), 10), true},
 		{attrOlcPasswordHash, desiredPasswordHash(sc), true},

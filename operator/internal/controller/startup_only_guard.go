@@ -29,7 +29,8 @@ import (
 // every release from 2.5.20 to master, and it has already cost two live
 // providers.
 //
-// For olcSpSessionlogSource the change path is the init container's offline
+// For the members of the startup-only table (olcSpSessionlogSource,
+// olcWriteTimeout) the change path is the init container's offline
 // converger: slapmodify against slapd.d at pod start, when nothing holds the
 // configuration open. The operator's part is to observe (see
 // startup_config_converged.go) and never to write. This guard is what makes
@@ -53,12 +54,14 @@ import (
 // of the class is one line here and one line in the converger's table — not a
 // new mechanism. Keys are lowercase attribute names.
 //
-// Today's single entry is ADR-034 R5's "one customer per change":
-// olcDbMaxSize and olcDbEnvFlags belong to the same class but are segfaults
-// rather than this double free, and moving them onto the vehicle is a separate
+// One entry per member of the converger's table (ADR-034 R5, "one customer
+// per change"): olcSpSessionlogSource, a double free, and olcWriteTimeout, a
+// hang (amendment 2026-12-06). olcDbMaxSize and olcDbEnvFlags belong to the
+// same class but are segfaults, and moving them onto the vehicle is a separate
 // decision per tunable with its own live evidence.
 var startupOnlyAttributes = map[string]struct{}{
 	strings.ToLower(startupAttrSessionlogSource): {},
+	strings.ToLower(startupAttrWriteTimeout):     {},
 }
 
 // ldapWriter is the slice of *ldap.Conn this guard interposes on. An interface

@@ -239,17 +239,17 @@ type SlapdTLSConfig struct {
 // SlapdTuningConfig is the server-global tuning family: attributes that live on
 // cn=config itself rather than on a database (ADR-024 R6). All of them are
 // converged per pod on every reconcile — verified live on OpenLDAP 2.7.1, each
-// one takes an ldapmodify against a running slapd without incident.
+// one takes an ldapmodify against a running slapd without incident — with one
+// exception.
 //
-// The two connection lifetimes the production-config review put at the head of
-// this family — olcIdleTimeout and olcWriteTimeout — are deliberately ABSENT.
-// They are a real gap (slapd's default for both is "never close", so a pod
-// behind a stateful firewall accumulates dead connections until it runs out of
-// descriptors) but they cannot be converged: an ldapmodify of either against a
-// running slapd 2.7.1 HANGS the process outright. See ensureGlobalTunables for
-// the captured evidence, and docs/BACKLOG.md for the bootstrap-time (ADR-024
-// R2) path that remains open to them. Offering a field the operator cannot
-// honour is what ADR-024 R4 forbids.
+// writeTimeout is the exception: it is startup-only (ADR-034), converged
+// offline by the init container at each pod's start and never written to a
+// running slapd, because an ldapmodify of olcWriteTimeout against a running
+// slapd 2.7.1 HANGS the process outright. See ensureGlobalTunables for the
+// captured evidence.
+//
+// olcIdleTimeout hangs slapd the same way and is deliberately ABSENT. Offering
+// a field the operator cannot honour is what ADR-024 R4 forbids.
 //
 // The thread and buffer knobs the review also listed (olcThreads,
 // olcListenerThreads, olcConcurrency, olcSockbufMaxIncoming,
@@ -258,6 +258,13 @@ type SlapdTLSConfig struct {
 // them alone too, and a thread count we cannot measure is a knob we would be
 // guessing at. They stay recorded in docs/BACKLOG.md as escape hatches to add
 // when a measurement asks for one.
+//
+// The CEL rule carries writeTimeout's whole check, for the reason
+// SlapdRotationConfig gives: controller-gen renders metav1.Duration as a bare
+// `type: string` and drops field-level validation markers on it. The grammar
+// admits h, m and s with whole numbers only, so no fraction of a second can be
+// spelled; duration() then holds the value to 1s or more.
+// +kubebuilder:validation:XValidation:rule="!has(self.writeTimeout) || (self.writeTimeout.matches('^([0-9]+(h|m|s))+$') && duration(self.writeTimeout) >= duration('1s'))",message="tuning.writeTimeout must be a duration in whole seconds, 1s or more, written with h, m and s (60s, 5m, 1m30s)"
 type SlapdTuningConfig struct {
 	// toolThreads is how many threads slapd's offline tools use for indexing
 	// (olcToolThreads). It is read by slapadd, which is how a SlapdRestore or a
@@ -284,6 +291,39 @@ type SlapdTuningConfig struct {
 	// SlapdDatabase.spec.checkpoint before you do.
 	// +optional
 	NoSync *bool `json:"noSync,omitempty"`
+	// writeTimeout is how long slapd lets a write to a client wait before it
+	// closes that connection (olcWriteTimeout). Unset means slapd's default, 0:
+	// a write to a peer that has stopped reading waits without limit.
+	//
+	// What it bounds: slapd pauses for every cn=config change until all running
+	// operations have finished. A thread waiting to send to a consumer that no
+	// longer reads (a site cut off from this one, a pod that went away without
+	// closing its connection) does not finish, so a cn=config change made
+	// meanwhile stops the whole pod answering until that wait ends. With
+	// writeTimeout set the wait ends after this long, and so does the pause.
+	//
+	// It is global. slapd closes ANY connection whose pending write has waited
+	// this long: a replication consumer, and equally an ordinary client that
+	// is slow to read its results. A consumer cut this way reconnects and
+	// resumes.
+	//
+	// It takes effect at each pod's NEXT START, read-write and read-only pods
+	// alike. A change of olcWriteTimeout on a running slapd hangs it, so the
+	// operator never writes it there: the init container sets it offline at
+	// pod start (ADR-034). Until a pod has restarted the SlapdCluster reports
+	// StartupConfigConverged=False/RestartRequired and names it; the operator
+	// does not restart pods. Clearing the field returns a pod to 0 at its next
+	// start in the same way.
+	//
+	// Sizing: longer than the longest time a live consumer stops reading,
+	// measured or estimated on your own deployment. A consumer that is busy,
+	// for instance applying a burst of changes or purging its own journal, is
+	// alive and must not be cut. There is no default and no recommended value.
+	//
+	// A Go duration in whole seconds, 1s or more, written with h, m and s
+	// (60s, 5m, 1m30s).
+	// +optional
+	WriteTimeout *metav1.Duration `json:"writeTimeout,omitempty"`
 }
 
 // CnConfigCredentials references the Secret containing the cn=config admin password.
@@ -910,8 +950,9 @@ type SlapdClusterSpec struct {
 	// rolls the pods; slapd takes -d at startup only.
 	// +optional
 	LogLevel *int32 `json:"logLevel,omitempty"`
-	// tuning holds the server-global tuning family — connection lifetimes, tool
-	// threads, the cluster-wide durability posture. Converged per pod; see
+	// tuning holds the server-global tuning family — tool threads, the
+	// cluster-wide durability posture, the write timeout. Converged per pod,
+	// except writeTimeout, which takes effect at each pod's next start; see
 	// SlapdTuningConfig.
 	// +optional
 	Tuning SlapdTuningConfig `json:"tuning,omitempty"`
@@ -992,29 +1033,6 @@ type SlapdClusterSpec struct {
 	// negative. User guide: docs/PURGE-ROTATION.md.
 	// +optional
 	Rotation SlapdRotationConfig `json:"rotation,omitempty"`
-	// configWriteGuard holds the operator's cn=config writes on a pod while
-	// one of that pod's replication connections is stuck sending to an address
-	// that belongs to no living peer.
-	//
-	// Every cn=config write pauses slapd until all running operations finish.
-	// A thread sending changes to a consumer that vanished without closing its
-	// connection (a node lost, a pod destroyed behind a partition) never
-	// finishes until TCP gives up, 13 to 30 minutes later, and the pause makes
-	// the whole server answer nothing for that long. That is slapd's behaviour,
-	// not slaptain's (ADR-052); this guard is a mitigation, not a fix. With it,
-	// the operator reads cn=Monitor before writing, and while a replication
-	// connection (bound as cn=repl-<db>,cn=slaptain-auth) waits to write to an
-	// address that is no current slapd pod's and no discovered remote
-	// provider's, it skips that pod and retries later, reporting
-	// ConfigWritesHeld on the SlapdDatabase. The pod keeps serving; the
-	// configuration change lands after the dead connection is gone.
-	//
-	// EXPERIMENTAL, and off by default (ADR-039 tier 2, ADR-052). It does not
-	// catch a peer that still exists but cannot be reached (a partition): its
-	// address still looks alive. A cn=Monitor that cannot be read never holds
-	// a write. Unmeasured: how often it defers on a busy production server.
-	// +optional
-	ConfigWriteGuard SlapdConfigWriteGuard `json:"configWriteGuard,omitempty"`
 	// placement decides which nodes this cluster's pods may land on, and how
 	// evenly they are spread across them (ADR-043). It applies to BOTH pod
 	// templates — the read-write fleet and, when readReplicas > 0, the
@@ -1853,11 +1871,4 @@ func (sc *SlapdCluster) RestoreHoldsDown() bool {
 	return r != nil && (r.Phase == RestoreScalingDown ||
 		r.Phase == RestoreInProgress ||
 		r.Phase == RestoreFailed)
-}
-
-// SlapdConfigWriteGuard switches the cn=config write guard (ADR-052).
-type SlapdConfigWriteGuard struct {
-	// enabled turns the guard on. Default false.
-	// +optional
-	Enabled bool `json:"enabled,omitempty"`
 }

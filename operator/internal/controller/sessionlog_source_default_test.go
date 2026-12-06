@@ -97,7 +97,7 @@ func TestTheDefaultReachesTheStartupConfigTable(t *testing.T) {
 	sd.Spec.ClusterRef = testClusterName
 	sd.Spec.Suffix = "dc=example,dc=org"
 
-	got := startupConfigFor([]ldapv1alpha1.SlapdDatabase{sd}, "slapd")
+	got := startupConfigFor(clusterNamed("slapd"), []ldapv1alpha1.SlapdDatabase{sd})
 	if len(got.Records) != 1 {
 		t.Fatalf("a database that says nothing must now be in the startup table, got %d records", len(got.Records))
 	}

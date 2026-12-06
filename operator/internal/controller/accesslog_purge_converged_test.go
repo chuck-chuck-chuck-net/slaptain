@@ -20,6 +20,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// msgNotAssessed is how a condition message names pods it could not read.
+const msgNotAssessed = "not assessed"
+
 // ADR-024 R6 and ADR-037's ninth amendment: olcAccessLogPurge is one slapd
 // directive with THREE owners, and this file holds the composition and the
 // condition that reports it.
@@ -550,7 +553,7 @@ func TestAggregateAccesslogPurgeConverged(t *testing.T) {
 			obs:        []purgePhaseObservation{{pod: testPod0}, {pod: testPod1}},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: reasonRetentionNotUsable,
-			mustNotSay: []string{"not assessed", testPod0},
+			mustNotSay: []string{msgNotAssessed, testPod0},
 		},
 		{
 			name:    "an unpatched image names the pod that refused the phase",
@@ -574,7 +577,7 @@ func TestAggregateAccesslogPurgeConverged(t *testing.T) {
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: reasonConverged,
-			mustSay:    []string{testPod1, "not assessed"},
+			mustSay:    []string{testPod1, msgNotAssessed},
 		},
 		{
 			name:       "no pod could be read at all: Unknown, never False",

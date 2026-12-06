@@ -125,7 +125,7 @@ func (r *SlapdSchemaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		podName := fmt.Sprintf("%s-%d", sc.Name, i)
 		host := fmt.Sprintf("%s.%s.%s.svc.%s",
 			podName, headlessSvc, sc.Namespace, r.ClusterDomain)
-		if err := r.applySchemaToPod(ctx, sc, host, configPW, ss); err != nil {
+		if err := r.applySchemaToPod(ctx, host, configPW, ss); err != nil {
 			log.Info("schema apply skipped for pod (will retry)",
 				"pod", podName, "err", err)
 			failedPods = append(failedPods, podName)
@@ -141,7 +141,7 @@ func (r *SlapdSchemaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			podName := fmt.Sprintf("%s-readonly-%d", sc.Name, i)
 			host := fmt.Sprintf("%s.%s.%s.svc.%s",
 				podName, roHeadless, sc.Namespace, r.ClusterDomain)
-			if err := r.applySchemaToPod(ctx, sc, host, configPW, ss); err != nil {
+			if err := r.applySchemaToPod(ctx, host, configPW, ss); err != nil {
 				log.Info("schema apply skipped for read-only pod (will retry)",
 					"pod", podName, "err", err)
 				failedPods = append(failedPods, podName)
@@ -173,7 +173,6 @@ func (r *SlapdSchemaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // existing ones are skipped (desired-minimum model, ADR-006).
 func (r *SlapdSchemaReconciler) applySchemaToPod(
 	ctx context.Context,
-	sc *ldapv1alpha1.SlapdCluster,
 	host, configPW string,
 	ss *ldapv1alpha1.SlapdSchema,
 ) error {
@@ -191,9 +190,6 @@ func (r *SlapdSchemaReconciler) applySchemaToPod(
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
-	}
-	if err := checkConfigWrites(ctx, r.Client, conn, sc, podFromHost(host)); err != nil {
-		return err
 	}
 
 	// Check if a schema sub-entry for this SlapdSchema already exists.

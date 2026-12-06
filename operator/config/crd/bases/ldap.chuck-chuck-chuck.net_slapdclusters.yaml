@@ -132,34 +132,6 @@ spec:
                     minimum: 16
                     type: integer
                 type: object
-              configWriteGuard:
-                description: |-
-                  configWriteGuard holds the operator's cn=config writes on a pod while
-                  one of that pod's replication connections is stuck sending to an address
-                  that belongs to no living peer.
-
-                  Every cn=config write pauses slapd until all running operations finish.
-                  A thread sending changes to a consumer that vanished without closing its
-                  connection (a node lost, a pod destroyed behind a partition) never
-                  finishes until TCP gives up, 13 to 30 minutes later, and the pause makes
-                  the whole server answer nothing for that long. That is slapd's behaviour,
-                  not slaptain's (ADR-052); this guard is a mitigation, not a fix. With it,
-                  the operator reads cn=Monitor before writing, and while a replication
-                  connection (bound as cn=repl-<db>,cn=slaptain-auth) waits to write to an
-                  address that is no current slapd pod's and no discovered remote
-                  provider's, it skips that pod and retries later, reporting
-                  ConfigWritesHeld on the SlapdDatabase. The pod keeps serving; the
-                  configuration change lands after the dead connection is gone.
-
-                  EXPERIMENTAL, and off by default (ADR-039 tier 2, ADR-052). It does not
-                  catch a peer that still exists but cannot be reached (a partition): its
-                  address still looks alive. A cn=Monitor that cannot be read never holds
-                  a write. Unmeasured: how often it defers on a busy production server.
-                properties:
-                  enabled:
-                    description: enabled turns the guard on. Default false.
-                    type: boolean
-                type: object
               imagePullSecrets:
                 description: |-
                   imagePullSecrets references Secrets in the same namespace that the kubelet
@@ -2205,8 +2177,9 @@ spec:
                 type: boolean
               tuning:
                 description: |-
-                  tuning holds the server-global tuning family — connection lifetimes, tool
-                  threads, the cluster-wide durability posture. Converged per pod; see
+                  tuning holds the server-global tuning family — tool threads, the
+                  cluster-wide durability posture, the write timeout. Converged per pod,
+                  except writeTimeout, which takes effect at each pod's next start; see
                   SlapdTuningConfig.
                 properties:
                   noSync:
@@ -2237,7 +2210,46 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  writeTimeout:
+                    description: |-
+                      writeTimeout is how long slapd lets a write to a client wait before it
+                      closes that connection (olcWriteTimeout). Unset means slapd's default, 0:
+                      a write to a peer that has stopped reading waits without limit.
+
+                      What it bounds: slapd pauses for every cn=config change until all running
+                      operations have finished. A thread waiting to send to a consumer that no
+                      longer reads (a site cut off from this one, a pod that went away without
+                      closing its connection) does not finish, so a cn=config change made
+                      meanwhile stops the whole pod answering until that wait ends. With
+                      writeTimeout set the wait ends after this long, and so does the pause.
+
+                      It is global. slapd closes ANY connection whose pending write has waited
+                      this long: a replication consumer, and equally an ordinary client that
+                      is slow to read its results. A consumer cut this way reconnects and
+                      resumes.
+
+                      It takes effect at each pod's NEXT START, read-write and read-only pods
+                      alike. A change of olcWriteTimeout on a running slapd hangs it, so the
+                      operator never writes it there: the init container sets it offline at
+                      pod start (ADR-034). Until a pod has restarted the SlapdCluster reports
+                      StartupConfigConverged=False/RestartRequired and names it; the operator
+                      does not restart pods. Clearing the field returns a pod to 0 at its next
+                      start in the same way.
+
+                      Sizing: longer than the longest time a live consumer stops reading,
+                      measured or estimated on your own deployment. A consumer that is busy,
+                      for instance applying a burst of changes or purging its own journal, is
+                      alive and must not be cut. There is no default and no recommended value.
+
+                      A Go duration in whole seconds, 1s or more, written with h, m and s
+                      (60s, 5m, 1m30s).
+                    type: string
                 type: object
+                x-kubernetes-validations:
+                - message: tuning.writeTimeout must be a duration in whole seconds,
+                    1s or more, written with h, m and s (60s, 5m, 1m30s)
+                  rule: '!has(self.writeTimeout) || (self.writeTimeout.matches(''^([0-9]+(h|m|s))+$'')
+                    && duration(self.writeTimeout) >= duration(''1s''))'
             type: object
             x-kubernetes-validations:
             - message: replication.mode=consumer-only requires at least one replication.externalPeers

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strings"
 
+	ldap "github.com/go-ldap/ldap/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
@@ -44,6 +45,7 @@ const startupConfigConvergedCondition = "StartupConfigConverged"
 const (
 	reasonRestartRequired         = "RestartRequired"
 	reasonNoStartupOnlyAttributes = "NoStartupOnlyAttributes"
+	reasonWriteTimeoutNotUsable   = "WriteTimeoutNotUsable"
 )
 
 // startupAttrDivergence is one attribute on one pod whose live cn=config value
@@ -138,6 +140,25 @@ func declaresStartupOnlyAttributes(sd *ldapv1alpha1.SlapdDatabase) bool {
 func aggregateStartupConfigConverged(
 	declared bool, results []startupConfigObservation,
 ) (metav1.ConditionStatus, string, string) {
+	return aggregateStartupConfig(databaseStartupWording, declared, results)
+}
+
+// startupConfigWording is what differs between the SlapdDatabase's condition
+// and the SlapdCluster's: who declares, and which entry was read. The verdict
+// and its rules do not differ, which is why there is one aggregator.
+type startupConfigWording struct {
+	subject  string // "this database"
+	evidence string // what could not be read
+}
+
+var (
+	databaseStartupWording = startupConfigWording{"this database", "the syncprov overlay"}
+	clusterStartupWording  = startupConfigWording{"this cluster", "cn=config"}
+)
+
+func aggregateStartupConfig(
+	w startupConfigWording, declared bool, results []startupConfigObservation,
+) (metav1.ConditionStatus, string, string) {
 	var assessed, unread, details []string
 	for _, r := range results {
 		if !r.assessed {
@@ -169,18 +190,18 @@ func aggregateStartupConfigConverged(
 
 	case !declared && len(assessed) == 0:
 		return metav1.ConditionTrue, reasonNoStartupOnlyAttributes,
-			"this database declares no startup-only configuration (ADR-034), so there is " +
+			w.subject + " declares no startup-only configuration (ADR-034), so there is " +
 				"nothing a pod restart would change"
 
 	case !declared:
 		return metav1.ConditionTrue, reasonNoStartupOnlyAttributes,
-			fmt.Sprintf("this database declares no startup-only configuration (ADR-034), and "+
-				"none is present on the %d pod(s) read%s", len(assessed), unreadNote)
+			fmt.Sprintf("%s declares no startup-only configuration (ADR-034), and "+
+				"none is present on the %d pod(s) read%s", w.subject, len(assessed), unreadNote)
 
 	case len(assessed) == 0:
 		return metav1.ConditionUnknown, reasonNoReachablePod,
-			fmt.Sprintf("could not read the syncprov overlay on any pod, so the declared "+
-				"startup-only configuration could not be verified%s", unreadNote)
+			fmt.Sprintf("could not read %s on any pod, so the declared "+
+				"startup-only configuration could not be verified%s", w.evidence, unreadNote)
 
 	default:
 		return metav1.ConditionTrue, reasonConverged,
@@ -238,5 +259,73 @@ func startupConfigConvergedFor(
 		Message:            msg,
 		LastTransitionTime: metav1.Now(),
 		ObservedGeneration: sd.Generation,
+	}
+}
+
+// ── The cluster's own member: olcWriteTimeout (ADR-034 amendment 2026-12-06) ──
+//
+// A server-global attribute has no SlapdDatabase to report on, so its verdict
+// is the same condition type on the SlapdCluster, computed by the same
+// aggregator under the same rules. Every pod is read, read-write and read-only:
+// the setting is slapd's, both kinds serve clients, and both take cn=config
+// writes from the operator.
+
+// compareWriteTimeout decides whether one pod's live olcWriteTimeout is the
+// declared one. Pure. want "" means unset, which is slapd's default: absent,
+// or the literal 0 that slaptest writes into every bootstrapped configuration.
+// The two are one state, and reading them as different would report every pod
+// of every cluster as needing a restart.
+func compareWriteTimeout(want string, live []string) (startupAttrDivergence, bool) {
+	if want == "" && len(live) == 1 && strings.TrimSpace(live[0]) == "0" {
+		return startupAttrDivergence{}, false
+	}
+	return compareStartupAttr(startupAttrWriteTimeout, want, live)
+}
+
+// observeClusterStartupConfig reads one pod's olcWriteTimeout off an
+// already-bound connection and records it against the declared value. The
+// observation is marked assessed only after the read succeeded, so every
+// earlier return, the dial and the bind included, leaves the pod unread: not
+// evidence, never counted toward False.
+func observeClusterStartupConfig(conn *ldap.Conn, obs *startupConfigObservation, want string) {
+	live, err := readConfigAttr(conn, configDN, startupAttrWriteTimeout)
+	if err != nil {
+		return
+	}
+	obs.assessed = true
+	if d, diverged := compareWriteTimeout(want, live); diverged {
+		obs.diverged = append(obs.diverged, d)
+	}
+}
+
+// aggregateClusterStartupConfigConverged computes the SlapdCluster's verdict.
+// Pure. want and problem are desiredWriteTimeout's two results.
+//
+// A value that cannot be written outranks the per-pod reading: the pods may
+// well match "unset", and the field still says something the operator is not
+// doing.
+func aggregateClusterStartupConfigConverged(
+	want, problem string, results []startupConfigObservation,
+) (metav1.ConditionStatus, string, string) {
+	if problem != "" {
+		return metav1.ConditionFalse, reasonWriteTimeoutNotUsable, problem
+	}
+	return aggregateStartupConfig(clusterStartupWording, want != "", results)
+}
+
+// clusterStartupConfigConvergedFor builds the SlapdCluster's condition from
+// this pass's observations.
+func clusterStartupConfigConvergedFor(
+	sc *ldapv1alpha1.SlapdCluster, results []startupConfigObservation,
+) metav1.Condition {
+	want, problem := desiredWriteTimeout(sc)
+	status, reason, msg := aggregateClusterStartupConfigConverged(want, problem, results)
+	return metav1.Condition{
+		Type:               startupConfigConvergedCondition,
+		Status:             status,
+		Reason:             reason,
+		Message:            msg,
+		LastTransitionTime: metav1.Now(),
+		ObservedGeneration: sc.Generation,
 	}
 }

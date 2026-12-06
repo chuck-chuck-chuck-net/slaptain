@@ -13,8 +13,11 @@ package controller
 import (
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
@@ -124,7 +127,7 @@ func TestStartupConfigRender(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := startupConfigFor(tc.dbs, "slapd").render()
+			got := startupConfigFor(clusterNamed("slapd"), tc.dbs).render()
 			if got != tc.want {
 				t.Fatalf("render() =\n%q\nwant\n%q", got, tc.want)
 			}
@@ -146,7 +149,7 @@ func TestStartupConfigMapDataAlwaysCarriesTheKey(t *testing.T) {
 				ldapv1alpha1.SyncprovSessionlogSourceInMemory))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data := startupConfigFor(tc.dbs, "slapd").configMapData()
+			data := startupConfigFor(clusterNamed("slapd"), tc.dbs).configMapData()
 			v, ok := data[startupConfigKey]
 			if !ok {
 				t.Fatalf("ConfigMap data has no %q key; an absent file means UNMANAGED to the "+
@@ -166,27 +169,38 @@ func TestStartupConfigMapDataAlwaysCarriesTheKey(t *testing.T) {
 // single tab, so a value that grew a tab — or a renderer that switched to
 // spaces — breaks it silently at the far end.
 func TestStartupConfigLinesAreThreeTabSeparatedFields(t *testing.T) {
-	got := startupConfigFor(dbList(
+	sc := clusterNamed("slapd")
+	sc.Spec.Tuning.WriteTimeout = &metav1.Duration{Duration: time.Minute}
+	got := startupConfigFor(sc, dbList(
 		sdStartup("db1", "slapd", "dc=example,dc=org", ldapv1alpha1.SyncprovSessionlogSourceAccesslog),
 		sdStartup("db2", "slapd", "ou=people,dc=example,dc=org", ldapv1alpha1.SyncprovSessionlogSourceAccesslog),
-	), "slapd").render()
+	)).render()
 
 	if !strings.HasSuffix(got, "\n") {
 		t.Fatalf("rendered file does not end in a newline: %q", got)
 	}
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("got %d lines, want 2: %q", len(lines), got)
+	// Three: the two databases and the server-global record. A converger that
+	// predates the global record refuses a line by its attribute name only if
+	// the line still has three fields; a fourth would be refused as malformed,
+	// which is survivable too, but three is the contract.
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3: %q", len(lines), got)
 	}
 	for _, l := range lines {
 		fields := strings.Split(l, "\t")
 		if len(fields) != 3 {
 			t.Errorf("line %q has %d tab-separated fields, want 3", l, len(fields))
 		}
-		if fields[0] != startupAttrSessionlogSource {
-			t.Errorf("line %q names attribute %q, want %q", l, fields[0], startupAttrSessionlogSource)
-		}
 	}
+}
+
+// clusterNamed is the smallest SlapdCluster startupConfigFor reads: a name, and
+// a spec that declares nothing.
+func clusterNamed(name string) *ldapv1alpha1.SlapdCluster {
+	sc := &ldapv1alpha1.SlapdCluster{}
+	sc.Name = name
+	return sc
 }
 
 // The value is the SAME accesslog DN the live half resolves, because both read
@@ -198,7 +212,7 @@ func TestStartupConfigValueComesFromDesiredSessionlog(t *testing.T) {
 		ldapv1alpha1.SyncprovSessionlogSourceAccesslog)
 	want := desiredSessionlog(sd).SourceDN
 
-	got := startupConfigFor(dbList(sd), "slapd").render()
+	got := startupConfigFor(clusterNamed("slapd"), dbList(sd)).render()
 	if !strings.HasSuffix(got, "\t"+want+"\n") {
 		t.Fatalf("render() = %q, want it to end in the desiredSessionlog SourceDN %q", got, want)
 	}

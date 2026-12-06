@@ -19,8 +19,12 @@ TAB-separated record per line:
 
 `#` starts a comment, blank lines are skipped. The attribute must be one of the
 compiled-in table below — which `cn=config` entry carries it is a property of
-the attribute, not of the file. The suffix selects an mdb database by its
-`olcSuffix`, case-insensitively.
+the attribute, not of the file. For a per-database attribute the second field
+selects an mdb database by its `olcSuffix`, case-insensitively. For a
+server-global attribute (`olcWriteTimeout`) it is the literal `cn=config`, the
+entry that carries it: the record keeps its three fields, so a converger that
+predates the attribute refuses the line as one it does not manage and carries
+on, where a fourth field or a second file would have needed it to know more.
 
 Absence of the mount means UNMANAGED: nothing is read, nothing is written,
 nothing is removed. It is what an old operator, a pod without the volume, and
@@ -32,7 +36,10 @@ starting, used or not.
 
 A present file is the whole truth: for every managed attribute and every mdb
 database, the desired state is the value stated there, or absent when no line
-names that pair.
+names that pair. The same holds for a global attribute and `cn=config`, with
+one addition: its unset state is slapd's default, which `slaptest` writes out
+(`olcWriteTimeout: 0`), so that value and absence are the same state and
+neither is rewritten.
 
 R4 — refuse on doubt. A modification is emitted only when the database resolves
 to exactly one entry, the entry that carries the attribute exists, and (for an
@@ -68,13 +75,40 @@ class ManagedAttribute:
     `slapmodify` run that writes this one, because the only two readings slapd
     may ever get of that file are "before" and "after" — never a configuration
     carrying both, which it rejects as a wasteful operation.
+
+    `is_global` marks an attribute of the server, carried by the `cn=config`
+    entry itself; `locator` is unused for it. `value_problem` is the R4 check
+    for a value that names nothing: it returns why the value must not be
+    written, or None. `unset_values` are the values that mean the same as the
+    attribute being absent.
     """
 
-    def __init__(self, name, locator, value_names_database, exclusive_with=()):
+    def __init__(self, name, locator, value_names_database, exclusive_with=(),
+                 is_global=False, value_problem=None, unset_values=()):
         self.name = name
         self.locator = locator
         self.value_names_database = value_names_database
         self.exclusive_with = tuple(exclusive_with)
+        self.is_global = is_global
+        self.value_problem = value_problem
+        self.unset_values = tuple(unset_values)
+
+
+# The entry a server-global attribute lives on, and the second field of its
+# record. Mirrors startupConfigGlobalScope in the operator's startup_config.go.
+GLOBAL_SCOPE = "cn=config"
+
+
+def _not_a_positive_whole_number(value):
+    """Why `value` must not be written as a count of seconds, or None.
+
+    `slapmodify` validates the integer syntax and exits non-zero on anything
+    else, which would fail the init container. 0 and a negative number pass the
+    syntax; 0 is the unset state, which the table states by omitting the line.
+    """
+    if value.isascii() and value.isdigit() and int(value) >= 1 and str(int(value)) == value:
+        return None
+    return "value %r is not a whole number of seconds, 1 or more" % value
 
 
 def _syncprov_overlay_of(db_entry, entries):
@@ -108,6 +142,17 @@ MANAGED_ATTRIBUTES = {
         # of that handover, and it is the only moment at which the two can be
         # exchanged without the database having none or two.
         exclusive_with=("olcSpSessionlog",),
+    ),
+    # How long a write to a client may wait before slapd closes the connection
+    # (ADR-034 amendment 2026-12-06). A live modify of it hangs slapd 2.7; read
+    # from slapd.d at startup it is in force from the first connection.
+    "olcwritetimeout": ManagedAttribute(
+        name="olcWriteTimeout",
+        locator=None,
+        value_names_database=False,
+        is_global=True,
+        value_problem=_not_a_positive_whole_number,
+        unset_values=("0",),
     ),
 }
 
@@ -319,6 +364,11 @@ def parse_table(text):
         if not suffix or not value:
             refusals.append("line %d: empty suffix or value: %r" % (lineno, line))
             continue
+        if known.is_global and normalize_dn(suffix) != GLOBAL_SCOPE:
+            refusals.append(
+                "line %d: %s is a server-global attribute and its second field "
+                "must be %s, not %s" % (lineno, known.name, GLOBAL_SCOPE, suffix))
+            continue
         records.append(Record(known.name, suffix, value))
     return records, refusals
 
@@ -409,6 +459,10 @@ def plan(entries, records):
     for managed in MANAGED_ATTRIBUTES.values():
         attr_key = managed.name.lower()
 
+        if managed.is_global:
+            _plan_global(managed, entries, desired, modifications, refusals)
+            continue
+
         # Deletions first: every entry that carries the attribute and is not
         # named by the table. Removing a line removes the attribute, and a
         # deletion needs none of the preconditions below — dropping an attribute
@@ -470,6 +524,37 @@ def plan(entries, records):
                              delete_also=delete_also))
 
     return Plan(modifications, refusals)
+
+
+def _plan_global(managed, entries, desired, modifications, refusals):
+    """One server-global attribute, on the `cn=config` entry itself."""
+    key = (managed.name.lower(), GLOBAL_SCOPE)
+    carriers = [e for e in entries if normalize_dn(e.dn) == GLOBAL_SCOPE]
+    current = carriers[0].first(managed.name) if len(carriers) == 1 else None
+    if current is not None:
+        current = current.strip()
+
+    if key not in desired:
+        # No line: the unset state. Absent already, or the default slaptest
+        # wrote out — neither is touched.
+        if current is not None and current not in managed.unset_values:
+            modifications.append(Modification(carriers[0].dn, managed.name, None))
+        return
+    rec = desired[key]
+    if rec is None:
+        return  # declared twice; refused where it was found, value left alone
+    if len(carriers) != 1:
+        refusals.append(
+            "%s: the configuration has %d %s entries, not 1 — refusing to write"
+            % (managed.name, len(carriers), GLOBAL_SCOPE))
+        return
+    problem = managed.value_problem(rec.value) if managed.value_problem else None
+    if problem is not None:
+        refusals.append("%s: %s — refusing to write" % (managed.name, problem))
+        return
+    if current == rec.value:
+        return
+    modifications.append(Modification(carriers[0].dn, managed.name, rec.value))
 
 
 def plan_for_table(config_text, table_text):
