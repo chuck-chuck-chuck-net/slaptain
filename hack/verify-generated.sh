@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Verify the CHECKED-IN generated files are up to date with their Go sources.
 #
-# Three sets of files are generated from the API types and their kubebuilder
-# markers, and all three are checked in:
+# Four sets of files are generated from the API types and their kubebuilder
+# markers, and all four are checked in:
 #
 #   operator/api/v1alpha1/zz_generated.deepcopy.go   controller-gen object
 #   operator/config/{crd,rbac}                       controller-gen crd/rbac
 #   charts/operator/crds                             the chart's copy of the CRDs
+#   charts/operator/files                            the chart's copy of the role,
+#                                                    whose rules its ClusterRole renders
 #
 # Nothing in CI used to notice when they went stale: edit a marker, forget
 # `make operator-manifests operator-generate`, and the tree ships wrong
@@ -25,6 +27,7 @@ PATHS=(
   operator/config
   operator/api/v1alpha1/zz_generated.deepcopy.go
   charts/operator/crds
+  charts/operator/files
 )
 
 snapshot() { # snapshot -> "<sha256>  <path>" for every file under PATHS, sorted
