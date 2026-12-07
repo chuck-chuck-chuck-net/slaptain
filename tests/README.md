@@ -247,6 +247,9 @@ three-site run went 104/0 with one pod storming the whole time.
 | `NAMESPACE_TESTING` | `slaptain-testing` | Testing namespace |
 | `E2E_CONFIG` | `<repo-root>/lab.yaml` if present | Lab config file (site inventory, registry, network mode). Env vars win over file values. Schema: `lab.yaml.sample` |
 | `SLAPD_TAG_SUFFIX` | *(empty — OpenLDAP 2.7.1)* | Appended to the slapd/slapd-init image tags only (operator/toolkit untouched). `-ol26` deploys the legacy OpenLDAP 2.6 pair (ADR-011 interop / ADR-021). |
+| `OPERATOR_NAMESPACE` | *(set by script; `slaptain-system`)* | Where `charts/operator` is installed. The RBAC specs read the operator's service account off the Deployment there. |
+| `E2E_WATCH_NAMESPACES` | *(unset)* | Set to `1` to install the operator confined to `NAMESPACE_TESTING` (`charts/operator` `watchNamespaces`, ADR-053) and run the `watch-namespaces` specs. Applied at `setup`. See "Operator RBAC specs" below. |
+| `E2E_UNWATCHED_NAMESPACE` | `adr053-unwatched-e2e` | The namespace the `watch-namespaces` specs create, use as the one the operator does not watch, and delete. `teardown` removes a leftover. |
 | `E2E_LABEL_FILTER` | *(unset — full suite)* | Ginkgo label filter to run a subset, e.g. `accesslog`, `sessionlog`, `startup-config`, `resilience` (the dataloss container), `external-replication`. |
 | `E2E_NODE_ACCESS_IP` | *(node `InternalIP`)* | Single-site override for the address the runner uses to reach NodePorts (+ cert SAN). Set when the `InternalIP` isn't reachable from the runner. |
 | `E2E_NODE_ACCESS_IPS` | *(node `InternalIP`)* | Multi-site map, e.g. `"<ctx1>=<ip1> <ctx2>=<ip2>"`. Per-context form of `E2E_NODE_ACCESS_IP`. |
@@ -291,6 +294,26 @@ sent traffic, the start time), no upstream-shaped family and no `dn` label, and
 from the pod. The whole judgement of a scrape is one pure function,
 `exporterContractProblems`. Against a cluster with
 monitoring off the spec is red at the missing container.
+
+**Operator RBAC specs** (`watch_namespaces_test.go`) ask the API server, by
+SubjectAccessReview, what it allows the account the operator's Deployment runs
+as (ADR-053). Each refusal is paired with a grant the operator has, so a review
+for the wrong account cannot pass.
+
+- `operator-rbac` (ungated): the account may `get` Secrets in the test namespace
+  and may neither `delete` nor `update` them. Red against a `charts/operator`
+  from before ADR-053, which granted both.
+- `watch-namespaces` (gated `E2E_WATCH_NAMESPACES=1`, which also confines the
+  install): the account is refused Secret `get` and `list` in
+  `E2E_UNWATCHED_NAMESPACE`, and a SlapdCluster plus SlapdDatabase applied there
+  get no StatefulSet, no generated Secret, no finalizer and no status for 60 s.
+  Red against a cluster-wide install, where the generated Secret appears within
+  milliseconds and the StatefulSet within seconds. The test namespace itself is
+  the positive half: the whole suite runs against the confined operator.
+
+```bash
+E2E_WATCH_NAMESPACES=1 ./tests/e2e.sh all <context>
+```
 
 ---
 
