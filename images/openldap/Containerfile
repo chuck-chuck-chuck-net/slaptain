@@ -587,16 +587,28 @@ RUN cp -r /etc/ldap/schema /staging/etc/ldap/schema
 # (later: compile these in statically and drop this directory entirely)
 RUN cp -r /usr/lib/ldap /staging/usr/lib/ldap
 
-# Shared libs required by slapd and its loadable modules.
+# Shared libs required by slapd and its loadable modules, except the ones the
+# distroless base already has: a library whose path the loader would resolve
+# exists in the base is left to the base, so a base security update reaches the
+# image and the two pinned digests move independently. Decided per path against
+# the base's own filesystem, not from a package list; a soname symlink
+# (libz.so.1 -> libz.so.1.3.1) counts as present. Both directions are enforced
+# downstream: a library staged from a package the base records fails
+# dpkg-records.sh, and one skipped that the base cannot serve fails the loader
+# check in the gate stage (sbom/loader-gate.sh).
 # Using ldd instead of globs: trixie ships libldap.so.2 / liblber.so.2
 # (not libldap-2.5.so.* as on bookworm), so name-based globs are fragile.
-RUN set -e; arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH); \
+RUN --mount=type=bind,from=distroless-base,target=/distroless-base \
+    set -e; arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH); \
     # Collect all .so paths from slapd and every loadable module, then copy
     # both the real file and any SONAME symlink for each dependency.
     { ldd /usr/sbin/slapd; ldd /usr/bin/ldapwhoami; \
       for mod in /usr/lib/ldap/*.so; do ldd "$mod" 2>/dev/null; done; \
     } | awk '/=>/ { print $3 }' | sort -u | \
     while read lib; do \
+        if [ -e "/distroless-base$lib" ]; then \
+            echo "staging: $lib is the base's"; continue; \
+        fi; \
         real=$(readlink -f "$lib") || continue; \
         cp "$real" /staging/usr/lib/$arch/ 2>/dev/null || true; \
         [ "$lib" != "$real" ] && cp -P "$lib" /staging/usr/lib/$arch/ 2>/dev/null || true; \
@@ -604,8 +616,10 @@ RUN set -e; arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH); \
     # SASL plugin directory (loaded at runtime, not via ldd)
     cp -r /usr/lib/$arch/sasl2 /staging/usr/lib/$arch/ 2>/dev/null || true; \
     # libgcc_s.so.1 is dlopen'd lazily by glibc for pthread_exit stack
-    # unwinding — it never appears in ldd output, so copy it explicitly.
-    cp -a /usr/lib/$arch/libgcc_s.so.1 /staging/usr/lib/$arch/
+    # unwinding — it never appears in ldd output, so copy it explicitly
+    # (unless the base has it, by the same rule).
+    [ -e /distroless-base/usr/lib/$arch/libgcc_s.so.1 ] \
+        || cp -a /usr/lib/$arch/libgcc_s.so.1 /staging/usr/lib/$arch/
 
 # Debug variants: the detached debug info, and a check that the sanitizer
 # runtime actually made it in.
@@ -706,7 +720,10 @@ FROM runtime-${BUILD_VARIANT} AS slapd-unchecked
 # ── SBOM gate ───────────────────────────────────────────────────────────────
 # ADR-054 decision 2, shared with Containerfile.ol26-slapd: scan the
 # filesystem the image ships with the scanner a deployment would use, and
-# require slapd at the version this build produced (sbom/sbom-gate.sh).
+# require slapd at the version this build produced (sbom/sbom-gate.sh). Then
+# prove every library the image's programs and modules need resolves inside it
+# by its own loader (sbom/loader-gate.sh) — the half of "leave the base's
+# libraries to the base" that dpkg-records.sh cannot see.
 #
 # syft's image is scratch with a static binary, so the gate runs in slapd-build,
 # which already knows the installed package versions, and borrows the binary.
@@ -717,6 +734,7 @@ COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=slapd-unchecked / /scan
 RUN --mount=type=bind,source=sbom,target=/sbom \
     sh /sbom/sbom-gate.sh /scan /sbom-packages \
+    && sh /sbom/loader-gate.sh /scan \
     && install -d /sbom-gate-passed
 
 # The image takes the gate's (empty) result, so no build of this target can

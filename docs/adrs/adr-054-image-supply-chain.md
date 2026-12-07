@@ -61,6 +61,19 @@ Switching on buildx's SBOM as things stand would publish that empty answer, sign
    package's record (`dpkg-query -s`) to `/var/lib/dpkg/status.d/<package>`, as distroless does.
    Files that belong to no package are slaptain's own (the open-file launcher, ADR-048) and are
    listed by name; any other unowned file fails the build.
+   **The staging step leaves the base's libraries to the base** (amended 2026-12-07): a library
+   whose resolved path exists in the distroless base is not copied, so the image runs the
+   base's libc6, libssl3t64, zlib1g and libzstd1. Copied, they overwrote the base's, and a
+   distroless security update never reached the image — measured on the first distroless bump
+   after this ADR, whose zlib1g `+deb13u1` would have shipped as the build stage's `+b1`; and
+   the two pinned bases are never at the same Debian revisions for long (on the same day,
+   current trixie-slim carried libssl3t64 3.5.9 and current distroless 3.5.10). Both directions
+   are enforced: a staged file owned by a package the base records fails the build, and a
+   loader check in the gate stage (`sbom/loader-gate.sh`) resolves every program and module
+   inside the runtime filesystem with the image's own loader, under `chroot`. slapd, linked in
+   the build stage, then runs against another Debian stable revision of the same upstream
+   library and soname; a TLS bind against a base one revision newer than the build stage
+   (libssl 3.5.10 against 3.5.9) was measured working.
 2. **A build gate scans the slapd image and requires `slapd` at the version just built.** The
    gate is red against today's image (the measurement above) before it is green. It runs in the
    bake graph, so a cached layer cannot skip it unnoticed (CLAUDE.md: "Verify the checker").

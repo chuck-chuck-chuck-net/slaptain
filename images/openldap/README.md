@@ -168,11 +168,27 @@ The slapd runtime image is assembled by copying files out of the stage where the
 reads only the records. So the staging step writes one per package it takes
 files from, to `/var/lib/dpkg/status.d/<package>` the way distroless writes its
 own (`sbom/dpkg-records.sh`); a staged file no package owns fails the build
-unless it is the launcher. A gate stage then scans the shipped filesystem with
-syft and requires `slapd` at the version this build installed, plus every
-recorded package at its version (`sbom/sbom-gate.sh`). The image target copies
-a marker from the gate stage, so it cannot be produced without the gate having
-run. `Containerfile.ol26-slapd` shares both scripts. See
+unless it is the launcher.
+
+The libraries the distroless base already has stay the base's. The staging
+step skips every library whose path exists in the base's filesystem (today
+`libc6`, `libssl3t64`, `zlib1g` and `libzstd1`, but the set is read from the
+base, not listed), so a security update of the base reaches the image and the
+two pinned digests (`debian:trixie-slim` for the build, distroless for the
+runtime) move independently. slapd is then linked against the build stage's
+copy of a library and runs against the base's: the same upstream version and
+soname, possibly another revision of the same Debian stable release. Two
+checks hold the line in both directions: a staged file that belongs to a
+package the base records fails `dpkg-records.sh`, and a gate stage runs the
+image's own loader in a chroot of the shipped filesystem over every program
+and every module in `/usr/lib/ldap`, failing on any library or symbol version
+it cannot resolve there (`sbom/loader-gate.sh`).
+
+The same gate stage scans the shipped filesystem with syft and requires
+`slapd` at the version this build installed, plus every recorded package at
+its version (`sbom/sbom-gate.sh`). The image target copies a marker from the
+gate stage, so it cannot be produced without the gate having run.
+`Containerfile.ol26-slapd` shares all three scripts. See
 [ADR-054](../../docs/adrs/adr-054-image-supply-chain.md), and
 [`docs/VERIFYING-IMAGES.md`](../../docs/VERIFYING-IMAGES.md) for reading the
 published SBOM.
