@@ -104,6 +104,28 @@ leaves `olcWriteTimeout` at slapd's default on every pod.
   the value. One pinned to an older tag starts the pod and leaves the timeout
   unset, and the condition keeps naming that pod.
 
+## Unreleased — the operator's role grants less, and can be confined (ADR-053)
+
+Nothing changes at the upgrade for a chart install: the operator still watches
+every namespace, and nothing it does needs a verb it lost. `watchNamespaces` is
+new and empty (`charts/operator/README.md`).
+
+The chart's ClusterRole is now rendered from the operator's own RBAC markers,
+and it changes in three places:
+
+- **Secrets: `get`, `list`, `watch`, `create`, `patch`.** `delete` and `update`
+  are gone; no code uses either.
+- **`slapdmeshes`, `slapdrestores`: `get`, `list`, `watch`.** `create`,
+  `update`, `patch` and `delete` are gone; the operator only reads both kinds
+  and writes a SlapdRestore's status, which is a separate grant.
+- **`slapdmeshes/status`: `get`, `patch`, `update`** is added.
+
+**If you maintain your own copy of the operator's RBAC** — rendered once and
+kept, or written for an install without the chart — replace it with the
+generated role, `operator/config/rbac/role.yaml` (the chart's copy is
+`charts/operator/files/manager-role.yaml`). A copy that keeps the removed verbs
+grants more than the operator uses.
+
 ---
 
 ## v0.6.0 — one rolling restart, pods that spread, and a default checkpoint

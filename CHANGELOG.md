@@ -31,6 +31,32 @@ reader go somewhere else to learn what to set is a release note that failed.
 
 ## Unreleased
 
+### The operator can be confined to a list of namespaces (`watchNamespaces`, ADR-053)
+
+`watchNamespaces` on the operator chart confines the operator to the namespaces
+listed. The chart binds the same ClusterRole by one RoleBinding in each of them
+instead of a ClusterRoleBinding, and the operator watches only those
+namespaces. Nothing changes unless you set it: empty, the default, watches every
+namespace as before.
+
+The namespace is the boundary, not the role. The operator creates pods, and
+anything that creates pods can mount any Secret of its namespace, so inside a
+watched namespace it can read every Secret. Give the directory a namespace of
+its own. A SlapdCluster in a namespace not listed is ignored without any status;
+each namespace must exist before the install; changing the list is a
+`helm upgrade` and restarts the operator. Everything else to know is in
+`charts/operator/README.md`.
+
+### The operator's role grants only what its code uses (ADR-053)
+
+The chart's ClusterRole is now rendered from the operator's RBAC markers, which
+are the one place a verb is granted; `make verify-generated` fails when the
+chart's copy differs from them. It used to restate the rules by hand, and had
+drifted. Secrets lose `delete` and
+`update`; `slapdmeshes` and `slapdrestores` lose `create`, `update`, `patch` and
+`delete`; `slapdmeshes/status` is added. Nothing to do for a chart install; a
+hand-kept copy of the operator's RBAC needs replacing (`docs/UPGRADING.md`).
+
 ### Published images carry a signature, an SBOM and provenance (ADR-054)
 
 Every image CI publishes is now an OCI image index with an SPDX SBOM and SLSA

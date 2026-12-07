@@ -20,7 +20,8 @@ helm upgrade --install slaptain oci://ghcr.io/chuck-chuck-chuck-net/charts/slapt
 ```
 
 This installs the CRDs, RBAC (ClusterRole/ClusterRoleBinding + Role/RoleBinding),
-ServiceAccount, and the operator Deployment.
+ServiceAccount, and the operator Deployment. The operator then watches every
+namespace; `watchNamespaces` confines it to a list (below).
 
 ### CRDs are only installed on first install
 
@@ -42,12 +43,66 @@ kubectl apply --server-side -f charts/operator/crds/
 (In the project repository itself, `make operator-crd-apply` does this, and
 `make operator-helm-install` runs it automatically before the Helm upgrade.)
 
+### Confining the operator to namespaces
+
+By default the operator watches every namespace, through a ClusterRoleBinding.
+`watchNamespaces` confines it to a list (ADR-053):
+
+```bash
+kubectl create namespace ldap
+helm upgrade --install slaptain oci://ghcr.io/chuck-chuck-chuck-net/charts/slaptain \
+  -n slaptain-system --create-namespace --set 'watchNamespaces={ldap}'
+```
+
+The chart then renders the same ClusterRole, bound by one RoleBinding in each
+listed namespace and no ClusterRoleBinding, and passes the list to the manager
+as `WATCH_NAMESPACE`, so its informers list only those namespaces. Outside them
+the operator reads and writes nothing but its leader-election lease, which stays
+in the release namespace.
+
+**The namespace is the boundary.** Inside a watched namespace the operator can
+read every Secret: it creates StatefulSets and Jobs, and anything that creates a
+pod can mount any Secret of its namespace, so no narrower Secret grant would
+change its reach. Give the directory a namespace of its own; a namespace shared
+with other workloads extends the operator's reach to their Secrets.
+
+**It does not make the operator less trusted.** The operator holds the
+`cn=config` and data admin passwords by design, as every database operator holds
+its database's superuser, so a compromised operator is a compromised directory
+in either mode. Confinement bounds the damage to the directory's namespaces.
+
+What to know before you set it:
+
+- **A SlapdCluster in a namespace not listed is ignored, and nothing says so** —
+  not even its status, which the operator has no right to write there.
+- **The release namespace is watched only if listed.** Put the directory
+  elsewhere, or list the release namespace too.
+- **Each namespace must exist before the install.** A name that is not a
+  namespace fails the `helm upgrade` at its RoleBinding, before the Deployment
+  changes.
+- **Changing the list is a `helm upgrade`, and the operator restarts.** The
+  manager fixes its watched namespaces at start.
+- **Every listed namespace needs its RoleBinding.** The chart renders the list
+  and the bindings from one value, so this only happens to an install built or
+  edited by hand. Measured with one binding deleted: the operator reconciles
+  nothing in *any* namespace, stays Ready holding the leader lease, names the
+  namespace only in its `forbidden … in the namespace "<namespace>"` log lines,
+  and after the two-minute cache-sync timeout exits with an error that names a
+  kind but not the namespace, then crash-loops. `helm upgrade` recreates the
+  binding.
+- **Mesh peer discovery is unaffected.** The operator reads a remote site
+  through that site's kubeconfig Secret, which lives in the SlapdCluster's own
+  namespace, and the remote site's own grant (`docs/MULTI-SITE.md`).
+- **One operator per cluster.** The setting confines an operator; it does not
+  partition a cluster between several. They would share one set of CRDs.
+
 ## Values
 
 | Key | Default | Description |
 |---|---|---|
 | `siteName` | `""` | **The single per-site value in the whole system**, and the only argument that differs between sites: which site of the `SlapdMesh` this operator runs at. It lives here rather than in any CR because every mesh-scoped resource is applied byte-identically everywhere (ADR-028). Empty is legal and simply disables mesh features — that is what a single-site deployment wants. Two sites sharing a name collide their serverID stride slots, which slapd does not validate. |
 | `clusterDomain` | `""` | Kubernetes cluster DNS domain used to build pod FQDNs (serverID URLs, syncrepl provider URIs, operator→pod connections). Empty auto-discovers from the operator pod's `/etc/resolv.conf`; set explicitly for a non-standard domain or when running the operator off-cluster. |
+| `watchNamespaces` | `[]` | Namespaces the operator is confined to. Empty watches every namespace through a ClusterRoleBinding; a list binds the same ClusterRole by one RoleBinding per listed namespace. Each must exist before the install, and the release namespace is watched only if listed. See [Confining the operator to namespaces](#confining-the-operator-to-namespaces). |
 | `image.repository` | `ghcr.io/chuck-chuck-chuck-net/slaptain/operator` | Operator image repository. |
 | `image.tag` | `""` | Image tag. Empty falls back to the chart's `appVersion` (set at package time from the git tag, matching the published image tag). |
 | `image.pullPolicy` | `IfNotPresent` | Image pull policy. |
