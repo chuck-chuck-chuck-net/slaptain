@@ -90,9 +90,17 @@ Every rule in its role is for a namespaced kind.
   that offers the mode; the chart's value documentation and `docs/` state it.
 - **Adding a namespace is a `helm upgrade` and an operator restart.** controller-runtime fixes
   the cache's namespaces at start (ADR-044).
-- **A listed namespace without its binding stops the manager at start**: the informer's list
-  is forbidden and the cache never syncs. The chart renders the list and the bindings from one
-  value, so this happens only to hand-built installs, and the error names the namespace.
+- **A listed namespace without its binding stops all reconciliation, and the pod looks healthy
+  while it does.** Measured on a lab cluster with one RoleBinding deleted by hand: the manager
+  logs `forbidden … in the namespace "<ns>"` for every kind it watches there, reconciles
+  nothing in *any* namespace (controller-runtime starts no controller before every cache has
+  synced), stays Ready 1/1 holding the leader lease, and exits after the two-minute cache-sync
+  timeout with an error that names a kind but not the namespace, then crash-loops. The
+  forbidden lines are where the namespace is named. The chart renders the list and the
+  bindings from one value, so only a hand-built or hand-edited install gets here; a
+  `helm upgrade` recreates the binding. Through the chart, a name that is not a namespace
+  fails the upgrade at the RoleBinding before the Deployment changes, and set directly on the
+  Deployment it stops the manager at start, naming the value.
 - **A compromised operator is a compromised directory, in either mode.** It holds the
   `cn=config` and data admin passwords by design (Credential & Password Architecture), as every
   database operator holds its database's superuser. Confinement bounds the damage to the

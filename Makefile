@@ -570,6 +570,8 @@ helm-lint:
 		--set metrics.enabled=true \
 		--set metrics.serviceMonitor.enabled=true \
 		--set networkPolicy.enabled=true > /dev/null
+	$(HELM) template slaptain ./charts/operator \
+		--set 'watchNamespaces={ldap-a,ldap-b}' > /dev/null
 	$(HELM) template slapd ./charts/slapd > /dev/null
 	$(HELM) template slapd ./charts/slapd -f tests/values.slapd-persistent.yaml > /dev/null
 	$(HELM) template ldap ./charts/slapd-mesh -f charts/slapd-mesh/examples/three-site.yaml > /dev/null
