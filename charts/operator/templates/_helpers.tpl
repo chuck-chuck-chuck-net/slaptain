@@ -58,3 +58,26 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+The namespaces the operator is confined to (ADR-053), comma-joined; empty
+elements and duplicates are dropped, as the manager drops them from
+WATCH_NAMESPACE. Empty means every namespace. The RoleBindings and WATCH_NAMESPACE are
+both rendered from this one helper, so they cannot disagree.
+*/}}
+{{- define "operator.watchNamespaces" -}}
+{{- $namespaces := .Values.watchNamespaces | default list }}
+{{- if not (kindIs "slice" $namespaces) }}
+{{- fail (printf "watchNamespaces must be a list of namespace names, got %v" $namespaces) }}
+{{- end }}
+{{- $names := list }}
+{{- range $namespaces }}
+{{- if not (kindIs "string" .) }}
+{{- fail (printf "watchNamespaces: %v is not a string (--set-string reads it as one)" .) }}
+{{- end }}
+{{- with trim . }}
+{{- $names = append $names . }}
+{{- end }}
+{{- end }}
+{{- $names | uniq | join "," }}
+{{- end }}

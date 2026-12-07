@@ -1,0 +1,25 @@
+{{- /*
+A confined operator (ADR-053): the manager ClusterRole, granted in each watched
+namespace only. Rendered instead of the ClusterRoleBinding, never beside it.
+*/ -}}
+{{- $watch := include "operator.watchNamespaces" . }}
+{{- if $watch }}
+{{- range splitList "," $watch }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "operator.fullname" $ }}-manager
+  namespace: {{ . }}
+  labels:
+    {{- include "operator.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "operator.fullname" $ }}-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "operator.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

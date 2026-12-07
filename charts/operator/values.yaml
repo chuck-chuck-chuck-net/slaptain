@@ -13,6 +13,20 @@ clusterDomain: ""
 # disables mesh features. See ADR-028.
 siteName: ""
 
+# -- Namespaces the operator is confined to (ADR-053). Empty, the default,
+# watches every namespace through a ClusterRoleBinding. A list binds the same
+# ClusterRole by one RoleBinding in each listed namespace instead, and the
+# operator reads and writes nothing outside them but its leader-election lease
+# in the release namespace. Each namespace must exist before the install.
+#
+# The namespace is the boundary: the operator can read every Secret in a
+# watched namespace, so give the directory a namespace of its own. A
+# SlapdCluster in a namespace not listed is ignored, and nothing says so — not
+# even its status. The release namespace is watched only if listed. Adding or
+# removing a namespace is a helm upgrade, which restarts the operator.
+watchNamespaces: []
+# - ldap
+
 image:
   repository: ghcr.io/chuck-chuck-chuck-net/slaptain/operator
   # -- Image tag. Empty string falls back to the chart's appVersion, which is
