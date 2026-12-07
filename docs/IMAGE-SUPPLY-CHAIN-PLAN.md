@@ -56,13 +56,13 @@ that already exists.
   pinning by digest. Every command in the docs is one that was run against a real published
   image, with its output.
 
-## Open decision before S2 can be proven
+## How S2 is proven
 
-A workflow change is proven only by a CI run, and every CI run that publishes is a push to
-GitHub. Two routes, both the maintainer's call: a pull request labelled `dev images`
-(ADR-046 — publishes branch images under `dev/`, exercises `publish-dev.yml`), or merging to
-`main` and reading the next `publish-main.yml` run. Until then S2 lands lint-clean and
-explicitly unproven, and S3 waits.
+A workflow change is proven only by a CI run. S2 is proven through a pull request labelled
+`dev images` (ADR-046): its push runs `publish-dev.yml`, which publishes branch images under
+`dev/`. The run must show the attestations on the pushed index and a signature that
+`cosign verify` accepts for each digest. `publish.yml` and `publish-main.yml` share the steps,
+so their first runs after the merge are read the same way. S3 is written from that run's images.
 
 ## Checkpoints
 
