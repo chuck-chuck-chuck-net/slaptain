@@ -214,6 +214,12 @@ fi
 SLAPD_TAG_SUFFIX="${SLAPD_TAG_SUFFIX:-}"
 SLAPD_TAG="${IMAGE_TAG}${SLAPD_TAG_SUFFIX}"
 
+# E2E_WATCH_NAMESPACES=1 confines the operator to the test namespace (ADR-053):
+# charts/operator gets watchNamespaces={$NAMESPACE_TESTING}, and the suite's
+# watch-namespaces specs run against E2E_UNWATCHED_NAMESPACE, which they create
+# and delete themselves.
+E2E_UNWATCHED_NAMESPACE="${E2E_UNWATCHED_NAMESPACE:-adr053-unwatched-e2e}"
+
 # ── Image pull secret ────────────────────────────────────────────────────────
 PULL_SECRET_FILE="$SCRIPT_DIR/image-pull-secret.yaml"
 PULL_SECRET_HELM_ARGS=()
@@ -318,6 +324,14 @@ Reproducibility and triage:
                          write endpoint MOVING is too slow to watch at that t,
                          and write_rotation_test.go patches its own short slot
                          for that and restores whatever it found.
+  E2E_WATCH_NAMESPACES = Set to 1 to install the operator confined to
+                         NAMESPACE_TESTING (charts/operator watchNamespaces,
+                         ADR-053) and run the watch-namespaces specs, which
+                         assert that the operator's account is refused Secrets
+                         in E2E_UNWATCHED_NAMESPACE (default
+                         $E2E_UNWATCHED_NAMESPACE) and that a SlapdCluster there
+                         is left alone. Applied at SETUP; the specs create and
+                         delete that namespace themselves.
   E2E_LABEL_FILTER     = Ginkgo label expression selecting which specs run, e.g.
                          "restore-inplace" or "backup && !restore". Lets a single
                          scenario be iterated without paying for the whole suite,
@@ -654,13 +668,21 @@ setup_foundation() {
         if [[ -n "$MULTUS_NETWORK" ]]; then
             operator_multus_sets=(--set "multus.network=$MULTUS_NETWORK")
         fi
+        # helm upgrade without --reuse-values starts from the chart defaults,
+        # so a setup without the gate over a confined install widens it again.
+        local operator_watch_sets=()
+        if [[ "${E2E_WATCH_NAMESPACES:-}" == "1" ]]; then
+            log "[$ctx] Confining the operator to $NAMESPACE_TESTING (watchNamespaces, ADR-053)"
+            operator_watch_sets=(--set "watchNamespaces={$NAMESPACE_TESTING}")
+        fi
         hctl "$ctx" upgrade --install slaptain "$PROJECT_ROOT/charts/operator" \
             --namespace "$NAMESPACE" --create-namespace \
             --set "image.repository=$REGISTRY/$PROJECT/operator" \
             --set "image.tag=$IMAGE_TAG" \
             --set "siteName=${SITE_NAMES[$ctx]}" \
             "${PULL_SECRET_HELM_ARGS[@]}" \
-            "${operator_multus_sets[@]}"
+            "${operator_multus_sets[@]}" \
+            "${operator_watch_sets[@]}"
     done
 }
 
@@ -1109,7 +1131,14 @@ run_tests() {
         "DB_CREDENTIALS_SECRET=$DB_CREDENTIALS_SECRET"
         "SCHEMA_CR_NAME=$SCHEMA_CR_NAME"
         "READPW_OU=${READPW_OU:-ServiceAccounts}"
+        "OPERATOR_NAMESPACE=$NAMESPACE"
     )
+
+    # ADR-053: the setup installed the operator confined to the test namespace.
+    if [[ "${E2E_WATCH_NAMESPACES:-}" == "1" ]]; then
+        log "[$ctx0] E2E_WATCH_NAMESPACES=1 — enabling the watch-namespaces specs ($E2E_UNWATCHED_NAMESPACE)"
+        test_env+=("E2E_WATCH_NAMESPACES=1" "E2E_UNWATCHED_NAMESPACE=$E2E_UNWATCHED_NAMESPACE")
+    fi
 
     # Second replicated database (ADR-019 fixture). Absent for resource sets
     # that declare only one; the accesslog specs skip themselves then.
@@ -1616,6 +1645,12 @@ teardown_all() {
         # holds a lease on them.
         kctl "$ctx" delete pvc --all -n "$NAMESPACE_TESTING" --timeout="${TEARDOWN_TIMEOUT}s" 2>/dev/null \
             || teardown_stuck "$ctx" "PVC deletion did not finish within ${TEARDOWN_TIMEOUT}s"
+
+        # The watch-namespaces specs' own namespace (ADR-053), left behind only
+        # by an interrupted run.
+        kctl "$ctx" delete namespace "$E2E_UNWATCHED_NAMESPACE" --ignore-not-found \
+            --timeout="${TEARDOWN_TIMEOUT}s" 2>/dev/null \
+            || teardown_stuck "$ctx" "namespace $E2E_UNWATCHED_NAMESPACE did not go within ${TEARDOWN_TIMEOUT}s"
 
         # Testing namespace.
         if [[ "$ns_terminating" -eq 0 ]]; then
