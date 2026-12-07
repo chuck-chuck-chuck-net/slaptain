@@ -12,6 +12,11 @@ permissions:
 jobs:
   images:
     name: Build and push images (${{ matrix.group }})
+    # id-token: the OIDC identity cosign signs with.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -60,11 +65,39 @@ jobs:
       - name: Expose the GitHub Actions cache to buildx
         uses: crazy-max/ghaction-github-runtime@v4
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.4
+
+      # docker-bake.hcl disables provenance for every target, so a local build is a
+      # single manifest. Published images carry an SBOM and full provenance
+      # instead (ADR-054): a --sbom/--provenance flag replaces the target's
+      # attestation of the same type.
       - name: Build and push the images
         env:
           GROUP: ${{ matrix.group }}
           GHA_CACHE: '1'
-        run: docker buildx bake --push "$GROUP"
+        run: >-
+          docker buildx bake --push --sbom=true --provenance=mode=max
+          --metadata-file bake-metadata.json "$GROUP"
+
+      # Keyless, with the job's OIDC identity, and by digest: the digest bake
+      # reports is the image index, which carries the attestations. An image
+      # with several tags is one digest and is signed once.
+      - name: Sign the pushed images
+        run: |
+          jq -r '
+            to_entries[]
+            | select(.value | type == "object")
+            | select(.value | has("containerimage.digest") or has("image.name"))
+            | .key as $target | .value
+            | (.["containerimage.digest"] // error("\($target): no digest")) as $digest
+            | (.["image.name"] // error("\($target): no image name"))
+            | split(",")[] | sub(":[^:/]+$"; "") + "@" + $digest
+          ' bake-metadata.json | sort -u > pushed-images.txt
+          test -s pushed-images.txt
+          while read -r ref; do
+            cosign sign --yes "$ref" </dev/null
+          done < pushed-images.txt
 
   charts:
     name: Push Helm charts
