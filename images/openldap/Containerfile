@@ -503,6 +503,10 @@ RUN --mount=type=bind,source=launcher/slapd-launcher.c,target=/src/slapd-launche
     && apt-get install -y --no-install-recommends gcc libc6-dev \
     && gcc -O2 -Wall -Wextra -Werror -s -o /slapd-launcher /src/slapd-launcher.c
 
+# The runtime base. Its own stage because slapd-build reads its dpkg records
+# before the runtime stage builds on it.
+FROM gcr.io/distroless/base-debian13:latest@sha256:075a33d9c49026ca7ee72738b4c4a1caea55d0f44227356e46a611a211050e20 AS distroless-base
+
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS slapd-build
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -633,11 +637,75 @@ RUN printf \
       > /staging/etc/passwd && \
     printf 'root:x:0:\nopenldap:x:1024:\n' > /staging/etc/group
 
+# The open-file launcher (ADR-048), staged with the rest so the check below sees
+# everything this image adds to distroless.
+COPY --from=launcher-build /slapd-launcher /staging/usr/sbin/slapd-launcher
+
+# ── dpkg records ────────────────────────────────────────────────────────────
+# ADR-054 decision 1. cp brings the files and leaves behind the dpkg records
+# that say which package each came from, and a scanner reads only the records:
+# without them an SBOM of this image lists the distroless base and no OpenLDAP.
+# So every staged file is resolved to its package, and that package's record is
+# written the way distroless writes its own — /var/lib/dpkg/status.d/<package>
+# with no Status field, plus <package>.md5sums, here narrowed to the files
+# actually staged.
+#
+# A file that belongs to no package fails the build unless it is one of ours,
+# named here. A package the base already records (the ldd loop takes libc6 and
+# libssl3t64 from this stage) keeps the base's record, and must be the same
+# version: anything else means this image would carry one build's files under
+# the other's record — and a libc.so.6 from a different glibc than the base's
+# ld.so — so the two pinned digests have drifted and need re-pinning together.
+#
+# /sbom-packages (outside /staging, never shipped) lists every package found,
+# with its version, for the SBOM gate to check the scan against.
+COPY --from=distroless-base /var/lib/dpkg/status.d /distroless-status.d
+RUN set -eu; \
+    ours='/etc/group /etc/passwd /usr/sbin/slapd-launcher'; \
+    status=/staging/var/lib/dpkg/status.d; \
+    install -d "$status"; \
+    cd /staging; \
+    find . ! -type d | sed 's|^\.||' | sort > /tmp/staged; \
+    : > /tmp/owners; fail=0; \
+    while read -r f; do \
+        case " $ours " in *" $f "*) continue ;; esac; \
+        owner=$(dpkg-query -S "$f" 2>/dev/null | grep -v '^diversion ' | sed -n '1s/: .*//p'); \
+        case "$owner" in \
+          "") echo "dpkg records: $f belongs to no package and is not one of ours" >&2; fail=1 ;; \
+          *,*) echo "dpkg records: $f is claimed by more than one package ($owner)" >&2; fail=1 ;; \
+          *) echo "$owner" >> /tmp/owners ;; \
+        esac; \
+    done < /tmp/staged; \
+    [ "$fail" = 0 ]; \
+    sed 's|^/||' /tmp/staged > /tmp/staged.rel; \
+    : > /sbom-packages; \
+    for pkg in $(sort -u /tmp/owners); do \
+        name=${pkg%%:*}; \
+        ver=$(dpkg-query -W -f '${Version}' "$pkg"); \
+        echo "$name $ver" >> /sbom-packages; \
+        if [ -e "/distroless-status.d/$name" ]; then \
+            base=$(sed -n 's/^Version: //p' "/distroless-status.d/$name"); \
+            [ "$base" = "$ver" ] || { \
+                echo "dpkg records: $name is $ver here and $base in the distroless base" >&2; \
+                exit 1; }; \
+            echo "dpkg records: $name $ver (recorded by the base)"; \
+            continue; \
+        fi; \
+        dpkg-query -s "$pkg" \
+            | awk '/^[^ ]/ { skip = /^(Status|Conffiles):/ } !skip' > "$status/$name"; \
+        if [ -e "/var/lib/dpkg/info/$pkg.md5sums" ]; then \
+            awk 'NR == FNR { keep[$0]; next } ($2 in keep)' /tmp/staged.rel \
+                "/var/lib/dpkg/info/$pkg.md5sums" > "$status/$name.md5sums"; \
+        fi; \
+        echo "dpkg records: $name $ver"; \
+    done; \
+    grep -q '^slapd ' /sbom-packages; \
+    rm -rf /distroless-status.d
+
 # ── Runtime stage ───────────────────────────────────────────────────────────
-FROM gcr.io/distroless/base-debian13:latest@sha256:075a33d9c49026ca7ee72738b4c4a1caea55d0f44227356e46a611a211050e20 AS runtime-base
+FROM distroless-base AS runtime-base
 
 COPY --from=slapd-build /staging/ /
-COPY --from=launcher-build /slapd-launcher /usr/sbin/slapd-launcher
 
 # /ldap-config and /ldap-data are populated by the init container
 VOLUME ["/ldap-config", "/ldap-data"]
@@ -683,7 +751,47 @@ FROM runtime-base AS runtime-asan
 #   hard abort, which reads like a finding and is a memory limit.
 ENV ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:print_stacktrace=1:malloc_context_size=30:allocator_may_return_null=1"
 
-FROM runtime-${BUILD_VARIANT} AS slapd
+FROM runtime-${BUILD_VARIANT} AS slapd-unchecked
+
+# ── SBOM gate ───────────────────────────────────────────────────────────────
+# ADR-054 decision 2: scan the filesystem the image ships with the scanner a
+# deployment would use, and require slapd at the version this build produced.
+# Before the dpkg records existed this scan listed the distroless base and
+# nothing of OpenLDAP — an empty answer that reads exactly like a clean one.
+#
+# syft's image is scratch with a static binary, so the gate runs in slapd-build,
+# which already knows the installed package versions, and borrows the binary.
+FROM docker.io/anchore/syft:v1.18.1@sha256:b8c170b8e51bfc4779ec3ef4399942c57290f5ce76a9c3af564c9d00d4946a6b AS syft
+
+FROM slapd-build AS sbom-gate
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=slapd-unchecked / /scan
+RUN set -eu; \
+    export SYFT_CHECK_FOR_APP_UPDATE=false; \
+    printf '{{range .artifacts}}{{.type}} {{.name}} {{.version}}\n{{end}}' > /tmp/sbom.tmpl; \
+    syft scan dir:/scan -q -o template -t /tmp/sbom.tmpl | sort -u > /tmp/found; \
+    echo "sbom gate: syft lists $(grep -c '^deb ' /tmp/found) Debian packages:"; \
+    grep '^deb ' /tmp/found | sed 's/^deb /  /'; \
+    want=$(dpkg-query -W -f '${Version}' slapd); \
+    grep -qx "deb slapd ${want}" /tmp/found || { \
+        echo "sbom gate: syft does not list slapd ${want} in the runtime image" >&2; \
+        exit 1; }; \
+    # Every package the staging step took files from, at the version installed
+    # here — the list comes from the dpkg records step, not from this scan.
+    missing=0; \
+    while read -r pkg ver; do \
+        grep -qx "deb ${pkg} ${ver}" /tmp/found || { \
+            echo "sbom gate: syft does not list ${pkg} ${ver}" >&2; missing=1; }; \
+    done < /sbom-packages; \
+    [ "$missing" = 0 ]; \
+    echo "sbom gate: OK (slapd ${want}, and all $(wc -l < /sbom-packages) staged packages)"; \
+    install -d /sbom-gate-passed
+
+# The image takes the gate's (empty) result, so no build of this target can
+# finish without the gate having run — for every BUILD_VARIANT, since the gate
+# scans whichever runtime-* stage was selected. The copy adds no file.
+FROM slapd-unchecked AS slapd
+COPY --from=sbom-gate /sbom-gate-passed/ /
 
 # ── slapd-init ──────────────────────────────────────────────────────────────
 # Same packages as slapd, from the same package build stage: the init container
