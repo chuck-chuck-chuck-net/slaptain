@@ -4820,3 +4820,34 @@ Two things are wrong, and a fix needs to decide which to fix: the finalizer is a
 field does not round-trip its user's spelling. The first is the narrow fix and also stops the
 operator from owning user fields at all; red first with a spec that re-applies the chart.
 Predates ADR-053.
+
+## A freshly created database can come up with its pods disagreeing on `contextCSN`, and stays so until it is written to
+
+Seen twice in the CI smoke tier (runs 47783453015 attempt 1 and 47897105369, 2026-12-07): the
+`replication-converged` spec timed out after 180 s on
+`ReplicationConverged=False (CSNsDiverged)` for `dc=second,dc=example,dc=net` (1.7 s and 1.3 s
+lag), with the other database converged. Both runs ran the spec before any client write to
+that database and before any pod rebuild; every recoverable run since 2026-11-14 that ran it
+after one passed. Spec order is randomised per run (`E2E_SEED`), which is why it is rare. The
+images were ruled out by measurement: the slapd images before and after ADR-054's library
+change have byte-identical merged filesystems, and one November run on older images shows the
+same divergence healing about 20 s after a rebuild.
+
+What the debug dumps show: the operator seeded the database on `slapd-0` (sid 001) at
+08:49:22, and every pod that serves it later carries a sid **003** `contextCSN` dated
+08:49:24.055 — two seconds after the seed, with no client write to the database. So
+`slapd-2` produced a CSN during bring-up. Two fleet restarts in the second run did not heal
+the divergence; a write to the database or a pod rebuild does.
+
+Not established: which pod lagged, whether it lacked the sid-003 element or held an older one,
+whether any entry differs or only `contextCSN`, and what on `slapd-2` produced the CSN. The
+slapd logs of the failure moment were gone by the time the dump ran (later specs restart every
+pod). Candidates from 2.7.2 source that remain open: a local delete without a CSN
+(`back-mdb/delete.c`), glue handling, or a CSN that reached the data database's `contextCSN`
+but not its accesslog, which delta-syncrepl would then never carry. Whether this is slapd's
+behaviour on a fresh idle database (ADR-052) or the operator's creation order (overlays, seed,
+stanzas, while the node-local identity is still withheld) is open.
+
+Next: make the spec capture per-pod evidence at the moment it fails, then reproduce with the
+spec run right after setup. Raising the timeout, writing to the database inside the spec, or
+pinning the spec order would each hide the case and are not fixes.
