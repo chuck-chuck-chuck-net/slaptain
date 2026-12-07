@@ -229,6 +229,9 @@ answers the question a *user* would get:
 The second is the one worth running after every release: it reads back what the pipeline
 actually stamped, which is the field the four traps above all corrupt.
 
+Whether a digest is the one CI published, and what it was built from, is a different question:
+`docs/VERIFYING-IMAGES.md`.
+
 ---
 
 ## 7. A second version line: the slapd exporter

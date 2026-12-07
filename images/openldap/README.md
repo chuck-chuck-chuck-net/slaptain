@@ -161,6 +161,22 @@ metadata version rather than searching for a token, and that is deliberate:
 flavours because the packaging is ours either way. A check for the absence of
 `slaptain` in that output would fail every legitimate pure build.
 
+### The dpkg records and the SBOM gate
+
+The slapd runtime image is assembled by copying files out of the stage where the
+`.deb`s are installed, which leaves their dpkg records behind, and a scanner
+reads only the records. So the staging step writes one per package it takes
+files from, to `/var/lib/dpkg/status.d/<package>` the way distroless writes its
+own (`sbom/dpkg-records.sh`); a staged file no package owns fails the build
+unless it is the launcher. A gate stage then scans the shipped filesystem with
+syft and requires `slapd` at the version this build installed, plus every
+recorded package at its version (`sbom/sbom-gate.sh`). The image target copies
+a marker from the gate stage, so it cannot be produced without the gate having
+run. `Containerfile.ol26-slapd` shares both scripts. See
+[ADR-054](../../docs/adrs/adr-054-image-supply-chain.md), and
+[`docs/VERIFYING-IMAGES.md`](../../docs/VERIFYING-IMAGES.md) for reading the
+published SBOM.
+
 ## Building
 
 ```bash
