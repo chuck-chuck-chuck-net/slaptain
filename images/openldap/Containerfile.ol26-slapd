@@ -38,6 +38,10 @@ RUN --mount=type=bind,source=launcher/slapd-launcher.c,target=/src/slapd-launche
     && apt-get install -y --no-install-recommends gcc libc6-dev \
     && gcc -O2 -Wall -Wextra -Werror -s -o /slapd-launcher /src/slapd-launcher.c
 
+# The runtime base. Its own stage because the build stage reads its dpkg
+# records before the runtime stage builds on it.
+FROM gcr.io/distroless/base-debian13:latest@sha256:075a33d9c49026ca7ee72738b4c4a1caea55d0f44227356e46a611a211050e20 AS distroless-base
+
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS build
 ARG OPENLDAP_OL26_VERSION
 
@@ -125,11 +129,23 @@ RUN printf \
       > /staging/etc/passwd && \
     printf 'root:x:0:\nopenldap:x:1024:\n' > /staging/etc/group
 
+# The open-file launcher (ADR-048), staged with the rest so the check below sees
+# everything this image adds to distroless.
+COPY --from=launcher-build /slapd-launcher /staging/usr/sbin/slapd-launcher
+
+# ── dpkg records ────────────────────────────────────────────────────────────
+# ADR-054 decision 1, the same script as Containerfile (sbom/dpkg-records.sh
+# says how and why). The arguments after the paths are the only files allowed
+# to belong to no package — ours. /sbom-packages is read by the SBOM gate.
+RUN --mount=type=bind,source=sbom,target=/sbom \
+    --mount=type=bind,from=distroless-base,source=/var/lib/dpkg/status.d,target=/distroless-status.d \
+    sh /sbom/dpkg-records.sh /staging /distroless-status.d /sbom-packages \
+        /etc/group /etc/passwd /usr/sbin/slapd-launcher
+
 # ── Runtime stage ───────────────────────────────────────────────────────────
-FROM gcr.io/distroless/base-debian13:latest@sha256:075a33d9c49026ca7ee72738b4c4a1caea55d0f44227356e46a611a211050e20
+FROM distroless-base AS runtime
 
 COPY --from=build /staging/ /
-COPY --from=launcher-build /slapd-launcher /usr/sbin/slapd-launcher
 
 # /ldap-config and /ldap-data are populated by the init container
 VOLUME ["/ldap-config", "/ldap-data"]
@@ -141,3 +157,21 @@ EXPOSE 1024 1025
 # Chart overrides args; -F points to config written by the init container.
 # The launcher sets the open-file limit and execs /usr/sbin/slapd with them.
 ENTRYPOINT ["/usr/sbin/slapd-launcher"]
+
+# ── SBOM gate ───────────────────────────────────────────────────────────────
+# ADR-054 decision 2, the same script as Containerfile: scan the filesystem the
+# image ships and require slapd at the Debian version installed above.
+FROM docker.io/anchore/syft:v1.18.1@sha256:b8c170b8e51bfc4779ec3ef4399942c57290f5ce76a9c3af564c9d00d4946a6b AS syft
+
+FROM build AS sbom-gate
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=runtime / /scan
+RUN --mount=type=bind,source=sbom,target=/sbom \
+    sh /sbom/sbom-gate.sh /scan /sbom-packages \
+    && install -d /sbom-gate-passed
+
+# The image takes the gate's (empty) result, so it cannot be built without the
+# gate having run. The copy adds no file. Unnamed and last: the ol26 bake
+# target builds the final stage.
+FROM runtime
+COPY --from=sbom-gate /sbom-gate-passed/ /
