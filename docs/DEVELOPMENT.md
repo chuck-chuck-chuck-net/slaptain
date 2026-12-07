@@ -238,12 +238,20 @@ CRs is a fight you do not want to debug.
 ```bash
 make operator-generate           # zz_generated.deepcopy.go
 make operator-manifests          # CRD YAML + RBAC role, then syncs CRDs into charts/operator/crds/
+                                 # and the role into charts/operator/files/manager-role.yaml
 ```
 
 House rule: the generated CRD under `operator/config/crd/bases/` and its copy
 under `charts/operator/crds/` are **committed together with the type change**.
 A chart carrying a CRD older than the code it deploys is the same failure mode
 as the upgrade gotcha above, just committed.
+
+RBAC works the same way. The operator's permissions are the `+kubebuilder:rbac`
+markers in the controllers and nothing else: the chart's ClusterRole renders its
+rules from `charts/operator/files/manager-role.yaml`, a copy of the generated
+`operator/config/rbac/role.yaml`. Change a marker, run `make operator-manifests`,
+commit the role and its chart copy with the marker. `make verify-generated`
+fails on a copy that has drifted.
 
 ### Gates
 

@@ -288,6 +288,14 @@ is up. A founder installed before its peer sites exist stays read-only until
 they answer, or until you release it by hand:
 [Databases start read-only](#databases-start-read-only).
 
+**Optional: confine the operator.** Step 6 installs an operator that watches
+every namespace. To confine it to the mesh's namespace, add
+`--set 'watchNamespaces={slaptain}'` to step 6 at every site, with the namespace
+created first. Peer discovery is unaffected: each site reads the others through
+the kubeconfig Secrets of step 5, which live in that same namespace, and the
+grant each remote site gave them. What confinement does and does not buy:
+`charts/operator/README.md`, "Confining the operator to namespaces".
+
 **Optional, 8. Monitoring.** Everything above is readable through `slctl` and CR
 status alone. For Prometheus and Grafana, follow
 [MONITORING.md](MONITORING.md#install) at **every** site, from a checkout whose
