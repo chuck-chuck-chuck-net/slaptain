@@ -11,12 +11,12 @@
 # Status field, plus <package>.md5sums, narrowed to the files actually staged.
 #
 # A file that belongs to no package fails unless it is named in OURS (absolute
-# paths as the image will carry them). A package the base already records
-# (BASE_STATUS_D, the base image's /var/lib/dpkg/status.d) keeps the base's
-# record and must be the same version: anything else means the image would
-# carry one build's files under the other's record — and, for libc6, a
-# libc.so.6 from a different glibc than the base's ld.so — so the two pinned
-# digests have drifted and need re-pinning together.
+# paths as the image will carry them). So does a file that belongs to a package
+# the base records (BASE_STATUS_D, the base image's /var/lib/dpkg/status.d):
+# the staging step leaves the base's libraries to the base, so a security update
+# of the base reaches the image, and a staged copy would overwrite it with the
+# build stage's revision under the base's record. The base's records are never
+# touched.
 #
 # PACKAGES_OUT (outside STAGING, never shipped) lists every package found as
 # "name version", for sbom-gate.sh to check the scan against.
@@ -39,7 +39,12 @@ while read -r f; do
     case "$owner" in
       "") echo "dpkg records: $f belongs to no package and is not one of ours" >&2; fail=1 ;;
       *,*) echo "dpkg records: $f is claimed by more than one package ($owner)" >&2; fail=1 ;;
-      *) echo "$owner" >> "$tmp/owners" ;;
+      *) if [ -e "$base/${owner%%:*}" ]; then
+             echo "dpkg records: $f belongs to ${owner%%:*}, which the base provides — it must not be staged" >&2
+             fail=1
+         else
+             echo "$owner" >> "$tmp/owners"
+         fi ;;
     esac
 done < "$tmp/staged"
 [ "$fail" = 0 ]
@@ -50,14 +55,6 @@ for pkg in $(sort -u "$tmp/owners"); do
     name=${pkg%%:*}
     ver=$(dpkg-query -W -f '${Version}' "$pkg")
     echo "$name $ver" >> "$out"
-    if [ -e "$base/$name" ]; then
-        have=$(sed -n 's/^Version: //p' "$base/$name")
-        [ "$have" = "$ver" ] || {
-            echo "dpkg records: $name is $ver here and $have in the distroless base" >&2
-            exit 1; }
-        echo "dpkg records: $name $ver (recorded by the base)"
-        continue
-    fi
     dpkg-query -s "$pkg" \
         | awk '/^[^ ]/ { skip = /^(Status|Conffiles):/ } !skip' > "$status/$name"
     if [ -e "/var/lib/dpkg/info/$pkg.md5sums" ]; then
