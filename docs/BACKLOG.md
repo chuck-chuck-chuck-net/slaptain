@@ -4785,3 +4785,38 @@ and left in the chart stays granted without a word. ADR-053 decision 5 edits bot
 A fix renders the chart's rules from `role.yaml` (as the CRDs are synced), or adds a comparison of
 the rule sets to `hack/verify-generated.sh` — red first, against a chart rule the marker no longer
 grants.
+
+## A digest in the operator chart's `image.tag` becomes the data-plane images' default tag
+
+`charts/operator` passes `image.tag` to the operator as `OPERATOR_IMAGE_TAG`
+(`templates/deployment.yaml`), and the operator uses that value as the default tag of the
+`slapd` and `slapd-init` images when a SlapdCluster names none (`DefaultImageTag`,
+`slapdcluster_controller.go:73-78`; `resolveImageRef`, `resolveImageRefSelected` in
+`imageselector.go`, which also appends the flavour suffix after it). A digest given as
+`image.tag` to pin the operator is therefore applied to images it does not belong to, with a
+suffix after it: the data-plane references are wrong, and the pods cannot pull. Found while
+writing `docs/VERIFYING-IMAGES.md`, which tells users to pin the operator by tag for now.
+
+The defect is the coupling of two values: which operator image runs, and which data-plane
+release the operator defaults to. A fix separates them — a digest field for the operator's own
+image beside the tag that names the release — and belongs with pinned data-plane images
+(ADR-047 defers charts that pin by digest). Unmeasured on a cluster: the analysis is from
+`helm template` and the code.
+
+## `tests/e2e.sh setup` cannot be re-run over an existing fixture
+
+A second `./tests/e2e.sh setup` against a site that already carries the fixture fails at the
+mesh chart's `helm upgrade` with a server-side-apply conflict:
+`conflict with "manager" … .spec.replication.accesslogPurge.retention` on SlapdDatabase
+`example-db`. When the SlapdDatabase controller adds its finalizer it writes the whole object
+back (`r.Update(ctx, sd)`, `slapddatabase_controller.go:133`). The round trip through the typed
+struct re-serialises `retention: "48h"` as `"48h0m0s"` — a `metav1.Duration` — so the field
+changes value and field manager `manager` takes ownership of it; the next apply of the chart's
+`48h` conflicts. Observed live (the stored CR read `{"retention":"48h0m0s"}`) on a single site,
+2026-12-07; the workaround is `teardown` before `setup`.
+
+Two things are wrong, and a fix needs to decide which to fix: the finalizer is added with a full
+`Update` where a patch of `metadata.finalizers` would touch nothing else, and a Duration-typed
+field does not round-trip its user's spelling. The first is the narrow fix and also stops the
+operator from owning user fields at all; red first with a spec that re-applies the chart.
+Predates ADR-053.
