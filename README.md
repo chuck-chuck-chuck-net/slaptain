@@ -492,6 +492,7 @@ Running a replicated OpenLDAP cluster on Kubernetes creates lifecycle problems t
 - [Upgrading](docs/UPGRADING.md) — what an operator upgrade does to a running mesh, per release
 - [Tuning & Sizing](docs/TUNING.md) — what is tunable, slaptain's defaults and how they differ from slapd's, and sizing a cluster from lab to production
 - [Versioning](docs/VERSIONING.md) — where the `v` goes (git tags) and where it must not (images, charts, `--version`)
+- [Verifying Images](docs/VERIFYING-IMAGES.md) — checking a pulled image's signature, SBOM and provenance, and pinning it by digest
 - [TLS Certificates](docs/TLS.md) — where certificates come from (org PKI, cert-manager, the cluster CA), and how clients come to trust them
 - [slctl](docs/slctl.md) — the diagnostic CLI: status, inspect, debug-dump, ldapsearch/add/modify/delete against a managed cluster
 - [OpenLDAP Versions](docs/OPENLDAP-VERSIONS.md) — the 2.7/2.6 image pairs, the tag scheme, and the 2.6 -> 2.7 migration runbook

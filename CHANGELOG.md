@@ -31,6 +31,24 @@ reader go somewhere else to learn what to set is a release note that failed.
 
 ## Unreleased
 
+### Published images carry a signature, an SBOM and provenance (ADR-054)
+
+Every image CI publishes is now an OCI image index with an SPDX SBOM and SLSA
+provenance beside the image, and its digest is signed keylessly with cosign by
+the workflow that pushed it: releases, `main` and branch images alike.
+`docs/VERIFYING-IMAGES.md` shows how to check a pulled image: `cosign verify`
+(cosign 3 or later) with the workflow's identity, reading the SBOM and the
+provenance, and pinning by digest.
+
+The slapd runtime image now records every package it takes files from in
+`/var/lib/dpkg/status.d/`, as distroless does, so its SBOM, and any scanner run
+against it, lists `slapd`, `libldap2` and the libraries at the versions built.
+Before, a scan of that image found only the distroless base. A build gate
+requires a scan to find `slapd` at the version just built.
+
+A tool that expected a single manifest from a pulled slaptain image now gets an
+index. Images built locally keep the single manifest and carry no signature.
+
 ### slapd's write timeout can be set (`spec.tuning.writeTimeout`, ADR-034)
 
 `SlapdCluster.spec.tuning.writeTimeout` sets `olcWriteTimeout`: how long a write

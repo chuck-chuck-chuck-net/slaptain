@@ -73,9 +73,13 @@ Switching on buildx's SBOM as things stand would publish that empty answer, sign
    the workflow's OIDC token (`id-token: write`). Signed by digest, never by tag. Branch images
    (ADR-046) are signed too: the cost is the same, and a branch image someone deploys should be
    checkable for the same reason.
-5. **The documentation says how to check a pulled image**: `cosign verify` with the certificate
-   identity of the publishing workflow and GitHub's OIDC issuer, `cosign download attestation`
-   or `docker buildx imagetools inspect` for the SBOM and provenance, and pinning by digest.
+5. **The documentation says how to check a pulled image** (`docs/VERIFYING-IMAGES.md`):
+   `cosign verify` with the certificate identity of the publishing workflow and GitHub's OIDC
+   issuer, `docker buildx imagetools inspect` (or `skopeo`, without docker) for the SBOM and
+   provenance, and pinning by digest. `cosign download attestation` is not a route: the SBOM
+   and provenance are BuildKit attestations stored in the image index, not cosign attestations,
+   and the command returns cosign's own signature bundle (measured against the first signed
+   branch images).
 
 ## Consequences
 
@@ -90,6 +94,11 @@ Switching on buildx's SBOM as things stand would publish that empty answer, sign
   provenance records the commit it was built from.
 - A signature says which workflow, at which commit, built the image. It does not say the image
   is correct; the e2e suite and ADR-039's tiers do.
+- **The index digest is what is signed**, the digest a registry reports for the tag. A runtime
+  that reports the platform manifest's digest (`podman image inspect`) names a digest with no
+  signature of its own; verify the index digest.
+- Signatures are cosign 3 bundles; cosign 2 finds them only with `--new-bundle-format`.
+- Helm charts are not signed by this decision; it covers the images `docker buildx bake` pushes.
 - Signing reaches only what CI publishes. Images built on a workstation and pushed to a lab
   registry stay unsigned, as they are not releases.
 
