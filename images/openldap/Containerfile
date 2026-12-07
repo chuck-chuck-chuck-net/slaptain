@@ -642,65 +642,15 @@ RUN printf \
 COPY --from=launcher-build /slapd-launcher /staging/usr/sbin/slapd-launcher
 
 # ── dpkg records ────────────────────────────────────────────────────────────
-# ADR-054 decision 1. cp brings the files and leaves behind the dpkg records
-# that say which package each came from, and a scanner reads only the records:
-# without them an SBOM of this image lists the distroless base and no OpenLDAP.
-# So every staged file is resolved to its package, and that package's record is
-# written the way distroless writes its own — /var/lib/dpkg/status.d/<package>
-# with no Status field, plus <package>.md5sums, here narrowed to the files
-# actually staged.
-#
-# A file that belongs to no package fails the build unless it is one of ours,
-# named here. A package the base already records (the ldd loop takes libc6 and
-# libssl3t64 from this stage) keeps the base's record, and must be the same
-# version: anything else means this image would carry one build's files under
-# the other's record — and a libc.so.6 from a different glibc than the base's
-# ld.so — so the two pinned digests have drifted and need re-pinning together.
-#
-# /sbom-packages (outside /staging, never shipped) lists every package found,
-# with its version, for the SBOM gate to check the scan against.
-COPY --from=distroless-base /var/lib/dpkg/status.d /distroless-status.d
-RUN set -eu; \
-    ours='/etc/group /etc/passwd /usr/sbin/slapd-launcher'; \
-    status=/staging/var/lib/dpkg/status.d; \
-    install -d "$status"; \
-    cd /staging; \
-    find . ! -type d | sed 's|^\.||' | sort > /tmp/staged; \
-    : > /tmp/owners; fail=0; \
-    while read -r f; do \
-        case " $ours " in *" $f "*) continue ;; esac; \
-        owner=$(dpkg-query -S "$f" 2>/dev/null | grep -v '^diversion ' | sed -n '1s/: .*//p'); \
-        case "$owner" in \
-          "") echo "dpkg records: $f belongs to no package and is not one of ours" >&2; fail=1 ;; \
-          *,*) echo "dpkg records: $f is claimed by more than one package ($owner)" >&2; fail=1 ;; \
-          *) echo "$owner" >> /tmp/owners ;; \
-        esac; \
-    done < /tmp/staged; \
-    [ "$fail" = 0 ]; \
-    sed 's|^/||' /tmp/staged > /tmp/staged.rel; \
-    : > /sbom-packages; \
-    for pkg in $(sort -u /tmp/owners); do \
-        name=${pkg%%:*}; \
-        ver=$(dpkg-query -W -f '${Version}' "$pkg"); \
-        echo "$name $ver" >> /sbom-packages; \
-        if [ -e "/distroless-status.d/$name" ]; then \
-            base=$(sed -n 's/^Version: //p' "/distroless-status.d/$name"); \
-            [ "$base" = "$ver" ] || { \
-                echo "dpkg records: $name is $ver here and $base in the distroless base" >&2; \
-                exit 1; }; \
-            echo "dpkg records: $name $ver (recorded by the base)"; \
-            continue; \
-        fi; \
-        dpkg-query -s "$pkg" \
-            | awk '/^[^ ]/ { skip = /^(Status|Conffiles):/ } !skip' > "$status/$name"; \
-        if [ -e "/var/lib/dpkg/info/$pkg.md5sums" ]; then \
-            awk 'NR == FNR { keep[$0]; next } ($2 in keep)' /tmp/staged.rel \
-                "/var/lib/dpkg/info/$pkg.md5sums" > "$status/$name.md5sums"; \
-        fi; \
-        echo "dpkg records: $name $ver"; \
-    done; \
-    grep -q '^slapd ' /sbom-packages; \
-    rm -rf /distroless-status.d
+# ADR-054 decision 1, shared with Containerfile.ol26-slapd: every staged file
+# resolved to its package and that package's record written the way distroless
+# writes its own (sbom/dpkg-records.sh says how and why). The arguments after
+# the paths are the only files allowed to belong to no package — ours.
+# /sbom-packages stays outside /staging and is read by the SBOM gate.
+RUN --mount=type=bind,source=sbom,target=/sbom \
+    --mount=type=bind,from=distroless-base,source=/var/lib/dpkg/status.d,target=/distroless-status.d \
+    sh /sbom/dpkg-records.sh /staging /distroless-status.d /sbom-packages \
+        /etc/group /etc/passwd /usr/sbin/slapd-launcher
 
 # ── Runtime stage ───────────────────────────────────────────────────────────
 FROM distroless-base AS runtime-base
@@ -754,10 +704,9 @@ ENV ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:print_stacktrace=1:malloc_cont
 FROM runtime-${BUILD_VARIANT} AS slapd-unchecked
 
 # ── SBOM gate ───────────────────────────────────────────────────────────────
-# ADR-054 decision 2: scan the filesystem the image ships with the scanner a
-# deployment would use, and require slapd at the version this build produced.
-# Before the dpkg records existed this scan listed the distroless base and
-# nothing of OpenLDAP — an empty answer that reads exactly like a clean one.
+# ADR-054 decision 2, shared with Containerfile.ol26-slapd: scan the
+# filesystem the image ships with the scanner a deployment would use, and
+# require slapd at the version this build produced (sbom/sbom-gate.sh).
 #
 # syft's image is scratch with a static binary, so the gate runs in slapd-build,
 # which already knows the installed package versions, and borrows the binary.
@@ -766,26 +715,9 @@ FROM docker.io/anchore/syft:v1.18.1@sha256:b8c170b8e51bfc4779ec3ef4399942c57290f
 FROM slapd-build AS sbom-gate
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=slapd-unchecked / /scan
-RUN set -eu; \
-    export SYFT_CHECK_FOR_APP_UPDATE=false; \
-    printf '{{range .artifacts}}{{.type}} {{.name}} {{.version}}\n{{end}}' > /tmp/sbom.tmpl; \
-    syft scan dir:/scan -q -o template -t /tmp/sbom.tmpl | sort -u > /tmp/found; \
-    echo "sbom gate: syft lists $(grep -c '^deb ' /tmp/found) Debian packages:"; \
-    grep '^deb ' /tmp/found | sed 's/^deb /  /'; \
-    want=$(dpkg-query -W -f '${Version}' slapd); \
-    grep -qx "deb slapd ${want}" /tmp/found || { \
-        echo "sbom gate: syft does not list slapd ${want} in the runtime image" >&2; \
-        exit 1; }; \
-    # Every package the staging step took files from, at the version installed
-    # here — the list comes from the dpkg records step, not from this scan.
-    missing=0; \
-    while read -r pkg ver; do \
-        grep -qx "deb ${pkg} ${ver}" /tmp/found || { \
-            echo "sbom gate: syft does not list ${pkg} ${ver}" >&2; missing=1; }; \
-    done < /sbom-packages; \
-    [ "$missing" = 0 ]; \
-    echo "sbom gate: OK (slapd ${want}, and all $(wc -l < /sbom-packages) staged packages)"; \
-    install -d /sbom-gate-passed
+RUN --mount=type=bind,source=sbom,target=/sbom \
+    sh /sbom/sbom-gate.sh /scan /sbom-packages \
+    && install -d /sbom-gate-passed
 
 # The image takes the gate's (empty) result, so no build of this target can
 # finish without the gate having run — for every BUILD_VARIANT, since the gate
