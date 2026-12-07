@@ -36,6 +36,14 @@ var _ = Describe("replication convergence condition", Label("replication-converg
 				"the local convergence condition is not produced")
 		}
 
+		// The failure this spec has shown (docs/BACKLOG.md) is only explicable
+		// from the pods' own state at that moment, and later specs restart them.
+		DeferCleanup(func(ctx SpecContext) {
+			if CurrentSpecReport().Failed() {
+				captureCSNEvidence(ctx)
+			}
+		})
+
 		By("waiting for ReplicationConverged=True on a healthy, settled cluster")
 		var last *metav1.Condition
 		Eventually(func(g Gomega) metav1.ConditionStatus {
