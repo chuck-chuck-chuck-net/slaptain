@@ -148,6 +148,29 @@ it carries a dpkg record (`/var/lib/dpkg/status.d/<package>`) for every package 
 from, and a build gate requires a scan to find `slapd` at the version just built
 (`images/openldap/sbom/`). A scanner run against the image itself reads the same packages.
 
+### What a vulnerability scanner tells you about slapd
+
+The OpenLDAP packages keep Debian's names, and their package URL says Debian 13, because the
+image's base is Debian 13:
+
+```
+pkg:deb/debian/slapd@2.7.2-0%2Bpure1?arch=amd64&distro=debian-13.7&upstream=openldap
+```
+
+A scanner such as grype therefore matches them against **Debian's** security tracker for
+source `openldap`. Debian ships 2.6, so read the result accordingly:
+
+- A CVE Debian fixed in 2.6 does not appear: `2.7.2` sorts above Debian's fixed versions.
+- A CVE Debian leaves open in every version appears, with Debian's rating, whether or not it
+  affects 2.7. On the first published SBOM, grype 0.86.1 reported five such CVEs on each of
+  `slapd`, `libldap2` and `ldap-utils`, all Negligible.
+- A CVE that affects 2.7 and not Debian's 2.6 does not appear at all. For those, follow
+  upstream: the OpenLDAP release notes (`CHANGES`) and its issue tracker.
+
+The version scheme `<upstream>-0+<pure|slaptain><N>` is stable, so suppressions and VEX
+statements can key on it: the upstream release, a Debian revision starting at `0` (built by
+slaptain, not by Debian), and the flavour.
+
 Without buildx, copy the attestation manifest with skopeo; `dir:` names each document by its
 digest:
 
