@@ -99,10 +99,25 @@ Switching on buildx's SBOM as things stand would publish that empty answer, sign
 - Published images become an OCI image index with attestation manifests beside the image.
   Kubernetes runtimes and registries handle it; a tool that expected a single manifest from a
   pulled slaptain image would see the change.
-- The SBOM lists the packages the image draws on at the versions built, including
-  `slapd 2.7.2-0+pure<N>` or `+slaptain<N>` (ADR-040). A vulnerability scanner matching Debian
-  advisories against `+pure`/`+slaptain` versions sees our own revision of OpenLDAP, which is
-  what it is.
+- **The OpenLDAP packages' identity in the SBOM is a published contract** (amended
+  2026-12-07). The names stay Debian's (`slapd`, `libldap2`, `ldap-utils`, …) and the version
+  scheme is `<upstream>-0+<pure|slaptain><N>` (ADR-040): the upstream release, a Debian revision
+  starting at `0`, which by convention marks a build not made by Debian, and the flavour token.
+  Scanner suppressions and VEX statements key on it, so changing the token or the names breaks
+  them; such a change is an `UPGRADING.md` entry. The package URL syft derives says
+  `pkg:deb/debian/slapd@…?distro=debian-13…`, because the namespace comes from the image's
+  `/etc/os-release`, and a scanner therefore applies **Debian's** advisories for source
+  `openldap` to our build. Measured with grype 0.86.1 on the first published slapd SBOM: 5
+  findings on each of `slapd`, `libldap2` and `ldap-utils`, all rated Negligible — Debian's
+  ratings for the 2.6 it ships. Fixed CVEs drop out, since `2.7.2` sorts above Debian's fixed
+  2.6 versions; a CVE affecting 2.7 but not Debian's 2.6 is not reported at all, because
+  Debian does not track a version it does not ship. The documentation says so
+  (`docs/VERIFYING-IMAGES.md`). Rejected: renaming the packages, which leaves a scanner nothing
+  to match (syft's CPE for them is the generic `slapd:slapd`, NVD's is `openldap:openldap`) —
+  an empty result that reads as clean; and rewriting the SBOM's identity with a custom
+  generator, which is new machinery for a modest gain. If Debian ever ships `2.7.2+dfsg-1`, our
+  `2.7.2-0+…` sorts below it, so fixes Debian makes there show as open for us — the
+  conservative direction.
 - The launcher appears in no SBOM package. It is one C file in this repository, and the
   provenance records the commit it was built from.
 - A signature says which workflow, at which commit, built the image. It does not say the image
