@@ -169,9 +169,10 @@ func statefulSetPodNames(ctx context.Context, sts string) []string {
 	return names
 }
 
-// saveSlapdLogs writes each pod's full slapd log to E2E_ARTIFACT_DIR, or to
-// e2e-debug/ at the repository root, which the CI workflow uploads on
-// failure. Returns the directory.
+// saveSlapdLogs prints each pod's slapd restart count and last exit, and
+// writes its full slapd log — and, after a restart, the previous container's —
+// to E2E_ARTIFACT_DIR, or to e2e-debug/ at the repository root, which the CI
+// workflow uploads on failure. Returns the directory.
 func saveSlapdLogs(ctx context.Context, pods []string) string {
 	root := os.Getenv("E2E_ARTIFACT_DIR")
 	if root == "" {
@@ -183,27 +184,57 @@ func saveSlapdLogs(ctx context.Context, pods []string) string {
 		return dir
 	}
 	for _, pod := range pods {
-		err := func() error {
-			stream, err := k8sClient.CoreV1().Pods(namespace).GetLogs(pod,
-				&corev1.PodLogOptions{Container: "slapd", Timestamps: true}).Stream(ctx)
-			if err != nil {
-				return err
-			}
-			defer stream.Close() //nolint:errcheck // read-only stream
-			f, err := os.Create(filepath.Join(dir, pod+".slapd.log"))
-			if err != nil {
-				return err
-			}
-			defer f.Close() //nolint:errcheck // written once
-			_, err = io.Copy(f, stream)
-			return err
-		}()
+		p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 		if err != nil {
-			fmt.Fprintf(GinkgoWriter, "slapd log of %s: %v\n", pod, err)
+			fmt.Fprintf(GinkgoWriter, "pod %s: %v\n", pod, err)
+			continue
 		}
+		for _, cs := range p.Status.ContainerStatuses {
+			if cs.Name != "slapd" {
+				continue
+			}
+			// A slapd that crashed and came back looks healthy by now; its
+			// previous container's log is the only record of why.
+			fmt.Fprintf(GinkgoWriter, "pod %s (uid %s): slapd restarts=%d", pod, p.UID, cs.RestartCount)
+			if t := cs.LastTerminationState.Terminated; t != nil {
+				fmt.Fprintf(GinkgoWriter, " last exit=%d (%s) at %s", t.ExitCode, t.Reason, t.FinishedAt.UTC().Format(time.RFC3339))
+			}
+			fmt.Fprintln(GinkgoWriter)
+			if cs.RestartCount > 0 {
+				saveContainerLog(ctx, dir, pod, true)
+			}
+		}
+		saveContainerLog(ctx, dir, pod, false)
 	}
 	if abs, err := filepath.Abs(dir); err == nil {
 		return abs
 	}
 	return dir
+}
+
+// saveContainerLog writes one pod's slapd log, the current container's or
+// (previous) the one before its last restart.
+func saveContainerLog(ctx context.Context, dir, pod string, previous bool) {
+	name := pod + ".slapd.log"
+	if previous {
+		name = pod + ".slapd.previous.log"
+	}
+	err := func() error {
+		stream, err := k8sClient.CoreV1().Pods(namespace).GetLogs(pod,
+			&corev1.PodLogOptions{Container: "slapd", Timestamps: true, Previous: previous}).Stream(ctx)
+		if err != nil {
+			return err
+		}
+		defer stream.Close() //nolint:errcheck // read-only stream
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		defer f.Close() //nolint:errcheck // written once
+		_, err = io.Copy(f, stream)
+		return err
+	}()
+	if err != nil {
+		fmt.Fprintf(GinkgoWriter, "%s: %v\n", name, err)
+	}
 }
