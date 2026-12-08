@@ -153,18 +153,54 @@ database is created, or converged offline by the init container at pod start
 (ADR-034), and a divergence is reported as `RestartRequired` rather than
 written live.
 
-## `contextCSN` can be stale after an unclean stop
+## slapd 2.7.2 can crash while its replication configuration is changed
 
-**What you see.** After a pod is killed, its advertised `contextCSN` is behind
-its data, or regenerated ahead of it.
+**What you see.** A slapd container restarts on its own (exit code 139,
+SIGSEGV) about a second after its replication configuration was written —
+in the cases seen so far, while a database was being set up during cluster
+bring-up. The pod comes back by itself. What usually follows is the next
+section: the pods disagree on that database's `contextCSN`.
+
+**Why.** Not known. It is a segmentation fault inside slapd; the crash site
+has not been captured yet. Seen twice in the project's CI (kind on a shared
+runner), each time on the pod whose syncrepl stanzas had just been replaced;
+not reproduced in about a dozen bring-ups on a dedicated lab cluster. Only the
+default OpenLDAP 2.7.2 build has been observed; whether 2.6 does the same is
+untested.
+
+**What slaptain does.** Documented, and made visible: the e2e suite fails as
+soon as any slapd container has restarted and keeps the crashed container's
+log, so an occurrence is reported as a crash rather than minutes later as a
+replication symptom. Capturing a backtrace and reporting it upstream is the
+next step (`docs/BACKLOG.md`).
+
+## `contextCSN` can be wrong when slapd did not shut down cleanly
+
+**What you see.** After slapd ended without its normal shutdown — it crashed
+(previous section), the kernel killed it for memory, or the node failed — the
+pod advertises a `contextCSN` that is behind its data, or one that is ahead of
+all of it. In a replicated cluster the pods then disagree on that database's
+`contextCSN`, `ReplicationConverged` reads `CSNsDiverged`, and the
+disagreement lasts until the next write to that database or until a pod is
+rebuilt; restarting the pods does not clear it.
 
 **Why.** slapd writes a database's `contextCSN` to disk only at a syncprov
-checkpoint or a clean shutdown, and back-mdb skips the startup scan that
-would repair it (ADR-045).
+checkpoint or at a clean shutdown, and back-mdb skips the startup scan that
+would repair it (ADR-045). A database that has no stored `contextCSN` yet —
+one created moments ago, before its first checkpoint — gets a new one at the
+next start, stamped with that pod's own serverID (`syncprov_db_open`, logged
+as `generated a new ctxcsn`). That value belongs to no write and is in no
+change journal, so replication never carries it to the other pods.
 
-**What slaptain does.** Configured: every replicated data database's syncprov
-checkpoint defaults to `100 10` (ADR-045). A database that does not replicate
-gets none.
+**What slaptain does.** Configured, as far as configuration reaches: every
+replicated data database's syncprov checkpoint defaults to `100 10`
+(ADR-045), which bounds how far a stored `contextCSN` can fall behind. It
+cannot cover a database that has not reached its first checkpoint, and a
+database that does not replicate gets none. When slaptain restarts or rolls a
+pod, slapd gets the normal termination signal and shuts down cleanly — unless
+it has not finished within the pod's termination grace period (Kubernetes'
+default of 30 s, which slaptain does not change), for example while it is
+stuck in the pause described in the first section; then the runtime kills it.
 
 ## A volume written by another OpenLDAP version is reported as corrupt
 
