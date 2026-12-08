@@ -60,7 +60,8 @@ write outage. Nothing reports it and nothing moves it.
 2. **The writer is sticky.** Each pass reads the pod the Service currently
    selects. If that pod is eligible it stays. If not, the writer becomes the
    lowest-ordinal eligible pod. A new endpoint starts on the lowest-ordinal
-   eligible pod. The Service's own selector is the record; there is no status
+   eligible pod. A writer at or beyond `spec.replicas` (after a scale-down) is
+   not eligible. The Service's own selector is the record; there is no status
    field to keep in step with it.
 
    Eligibility is the rotation's, unchanged (`eligibleForWrites`): Ready, not
@@ -90,8 +91,14 @@ write outage. Nothing reports it and nothing moves it.
    `spec.rotation.mode: PurgeOnly` the purges are staggered and the single
    writer stays put, which is ADR-037's pinned-writer arm. With `PurgeAndWrite`
    or `WriteOnly` two policies would drive one Service; that is refused as
-   `SingleWriterSelected=False/WriteEndpointDeclaredTwice` and neither moves
-   the endpoint, the same treatment as `ScheduleDeclaredTwice`.
+   `WriteEndpointDeclaredTwice` on both `SingleWriterSelected` and
+   `WriteEndpointRotating`, and neither moves the endpoint, the same treatment
+   as `ScheduleDeclaredTwice`. The rotation's purge half keeps running
+   (`RotationConfigured` stays True). The conflict is judged on what is
+   **declared** (`spec.rotation.enabled` with a mode other than `PurgeOnly`),
+   not on whether the rotation is currently in force: a rotation refused for
+   another fault would otherwise hand the endpoint to the single writer and
+   take it back the moment the fault is fixed.
 
 7. **Turning it off widens `<name>-write` to the fleet**, as the rotation
    does. It is never deleted (clients were told to follow it) and never created
@@ -106,11 +113,20 @@ write outage. Nothing reports it and nothing moves it.
 
 - **Failover time is readiness time.** A move follows the pod's Ready
   condition, so a frozen writer is replaced after the readiness probe's 60 s
-  (ADR-030), and a deleted one as soon as it is terminating. The
-  StatefulSet's ready count changes in both cases, and the operator owns the
-  StatefulSet, so the pass that moves the writer is triggered without a timer.
-  Whether that holds for every case where a pod goes unready while the count
-  stays the same is to be checked in the implementation, not assumed.
+  (ADR-030), and a deleted one as soon as it is terminating. No new watch or
+  timer is needed. Every case changes something the controller already
+  watches: a terminating pod leaves the StatefulSet's `currentReplicas` and
+  `updatedReplicas` at once, a NotReady pod lowers `readyReplicas`, and an
+  authorship hold changes a SlapdDatabase's status. Measured on a single site:
+  a deleted writer was replaced in about 1 s, while the pod still read Ready; a
+  frozen one 3 s after `readyReplicas` dropped. The one case with an unchanged
+  count, the writer going NotReady while another pod becomes Ready in the same
+  StatefulSet sync, leaves the cluster below its desired ready count, so the
+  10 s requeue of a Degraded cluster bounds it (reasoned, not reproduced).
+- **The condition can trail the selector by one pass.** The Service is applied
+  during the pass and the condition written at its end; a frozen writer showed
+  the new selector about 20 s before `SingleWriterSelected` named it. The
+  selector is the truth.
 - **Clients must re-dial** to follow a move, the precondition ADR-037 already
   states for the rotation. A pooled connection to a writer that went away
   fails and reconnects to the new one. A connection to a writer that is alive
