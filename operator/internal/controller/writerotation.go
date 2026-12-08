@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"time"
 
@@ -144,24 +145,33 @@ func (r *SlapdClusterReconciler) reconcileWriteService(
 	if sc == nil {
 		return 0, nil
 	}
-	if !plan.WriterActive {
+	// Two policies can drive <cluster>-write: this rotation and ADR-055's
+	// single writer. Each condition is present only while its policy is
+	// declared.
+	driver := writeEndpointDriverFor(sc, plan)
+	if driver != writeDriverSingleWriter && driver != writeDriverDeclaredTwice {
+		meta.RemoveStatusCondition(&sc.Status.Conditions, singleWriterCondition)
+	}
+	switch driver {
+	case writeDriverNone:
 		meta.RemoveStatusCondition(&sc.Status.Conditions, writeEndpointCondition)
 		return 0, r.retireWriteService(ctx, sc)
+	case writeDriverSingleWriter:
+		meta.RemoveStatusCondition(&sc.Status.Conditions, writeEndpointCondition)
+		return 0, r.reconcileSingleWriter(ctx, sc)
+	case writeDriverDeclaredTwice:
+		// Nobody moves the endpoint: the Service is not touched, and is not
+		// created either. The rotation's purge half carries on as its plan
+		// says; only the writer half is refused.
+		setCondition(&sc.Status.Conditions, writeEndpointDeclaredTwiceCondition(sc, singleWriterCondition))
+		setCondition(&sc.Status.Conditions, writeEndpointDeclaredTwiceCondition(sc, writeEndpointCondition))
+		logf.FromContext(ctx).Info("spec.singleWriter and spec.rotation both drive the write "+
+			"endpoint; neither moves it", "cluster", sc.Name)
+		return 0, nil
 	}
 
 	log := logf.FromContext(ctx)
-
-	ready := map[int32]bool{}
-	podList := &corev1.PodList{}
-	if err := r.List(ctx, podList,
-		client.InNamespace(sc.Namespace),
-		client.MatchingLabels(selectorLabels(sc.Name)),
-	); err != nil {
-		log.Info("could not read pod readiness; the write endpoint is left where it is",
-			"cluster", sc.Name, "err", err)
-	} else {
-		ready = readyOrdinals(podList.Items, sc.Name)
-	}
+	_, ready, held := r.readWriteEligibility(ctx, sc)
 
 	// The slot the endpoint steers by, read one LEAD ahead (ADR-037,
 	// spec.rotation.leadTime). With no lead this is the slot current at `now`
@@ -170,18 +180,6 @@ func (r *SlapdClusterReconciler) reconcileWriteService(
 	// slot's purge is still running, so a connection no older than the lead
 	// never delivers into the purge that starts at the boundary.
 	slot := writerSlot(now, plan.LeadTime, plan.SlotLength, plan.Replicas)
-	// ADR-036's authorship gate: a pod holding any of this cluster's databases
-	// read-only would refuse the writes the endpoint sends it. Unreadable
-	// databases add no hold; readiness already guards the pod, and a hold
-	// missed here costs refused writes, never lost ones.
-	held := map[int32]bool{}
-	dbs := &ldapv1alpha1.SlapdDatabaseList{}
-	if err := r.List(ctx, dbs, client.InNamespace(sc.Namespace)); err != nil {
-		log.Info("could not read the databases' authorship holds; no pod is excluded for one",
-			"cluster", sc.Name, "err", err)
-	} else {
-		held = heldOrdinals(dbs.Items, sc.Name)
-	}
 	writer, ok := writeTarget(slot, plan.Replicas, plan.SlotsFromWriteToPurge, eligibleForWrites(ready, held))
 
 	// The requeue fires when the WRITER changes — one lead before the next slot
@@ -216,6 +214,101 @@ func (r *SlapdClusterReconciler) reconcileWriteService(
 			"nextRotation", now.Add(requeue).UTC().Format(time.RFC3339))
 	}
 	return requeue, nil
+}
+
+// readWriteEligibility reads what eligibleForWrites needs: per-pod readiness
+// of the read-write fleet and the ordinals held read-only by ADR-036's
+// authorship gate. Shared by the rotating endpoint and the single writer.
+//
+// Errors are not propagated. Pods that could not be listed are not ready, so
+// nobody is eligible and the selector stays where it is. Unreadable databases
+// add no hold; readiness already guards the pod, and a hold missed here costs
+// refused writes, never lost ones.
+func (r *SlapdClusterReconciler) readWriteEligibility(
+	ctx context.Context, sc *ldapv1alpha1.SlapdCluster,
+) ([]corev1.Pod, map[int32]bool, map[int32]bool) {
+	log := logf.FromContext(ctx)
+	ready := map[int32]bool{}
+	podList := &corev1.PodList{}
+	if err := r.List(ctx, podList,
+		client.InNamespace(sc.Namespace),
+		client.MatchingLabels(selectorLabels(sc.Name)),
+	); err != nil {
+		log.Info("could not read pod readiness; the write endpoint is left where it is",
+			"cluster", sc.Name, "err", err)
+	} else {
+		ready = readyOrdinals(podList.Items, sc.Name)
+	}
+	held := map[int32]bool{}
+	dbs := &ldapv1alpha1.SlapdDatabaseList{}
+	if err := r.List(ctx, dbs, client.InNamespace(sc.Namespace)); err != nil {
+		log.Info("could not read the databases' authorship holds; no pod is excluded for one",
+			"cluster", sc.Name, "err", err)
+	} else {
+		held = heldOrdinals(dbs.Items, sc.Name)
+	}
+	return podList.Items, ready, held
+}
+
+// reconcileSingleWriter applies ADR-055's sticky single writer.
+//
+// It asks for no requeue and adds no watch. Every way the writer becomes
+// ineligible already triggers a pass: a deleted pod lowers the owned
+// StatefulSet's currentReplicas at once (a terminating pod is not counted), a
+// NotReady one its readyReplicas, and an authorship hold is a SlapdDatabase
+// status change, which is watched. The one case that changes no count — the
+// writer going NotReady while another pod becomes Ready in the same
+// StatefulSet sync — happens while the cluster is Degraded, and a Degraded
+// cluster requeues every 10s (requeueAfterFor).
+func (r *SlapdClusterReconciler) reconcileSingleWriter(
+	ctx context.Context, sc *ldapv1alpha1.SlapdCluster,
+) error {
+	name := writeServiceName(sc.Name)
+	cur := &corev1.Service{}
+	var current *int32
+	err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, cur)
+	switch {
+	case errors.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("get write Service: %w", err)
+	default:
+		current = currentWriterOrdinal(cur.Spec.Selector, sc.Name)
+	}
+
+	pods, ready, held := r.readWriteEligibility(ctx, sc)
+	replicas := declaredReplicas(sc)
+	passedOver := writerPassedOver(pods, sc.Name, replicas, held)
+	writer, ok := singleWriterTarget(current, replicas, eligibleForWrites(ready, held))
+	setCondition(&sc.Status.Conditions, singleWriterConditionFor(sc, writer, ok, passedOver))
+
+	log := logf.FromContext(ctx)
+	if !ok {
+		log.Info("no pod is eligible to take writes; the write endpoint keeps the selector it has",
+			"cluster", sc.Name, "passedOver", passedOver)
+		return nil
+	}
+	svc, _ := r.writeService(sc, writer, true)
+	if err := r.applyWriteService(ctx, sc, svc); err != nil {
+		return err
+	}
+	if current == nil || *current != writer {
+		left, why := "none", "no pod was selected"
+		if current != nil {
+			left, why = statefulSetPodName(sc.Name, *current), "no longer eligible"
+			prefix := left + ": "
+			for _, p := range passedOver {
+				if after, found := strings.CutPrefix(p, prefix); found {
+					why = after
+				}
+			}
+			if *current >= replicas {
+				why = "beyond spec.replicas"
+			}
+		}
+		log.Info("single writer selected", "cluster", sc.Name, "service", name,
+			"writer", statefulSetPodName(sc.Name, writer), "left", left, "reason", why)
+	}
+	return nil
 }
 
 // writeSelectorMoved reports whether the Service about to be applied names a

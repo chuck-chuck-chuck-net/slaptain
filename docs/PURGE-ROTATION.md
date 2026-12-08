@@ -200,6 +200,20 @@ What the evidence actually says, so you can weigh it:
   the dormancy class behind the stale-cookie failures. Never measured as its
   own arm.
 
+### With `spec.singleWriter`
+
+`spec.singleWriter` (ADR-055, [`WRITE-ENDPOINT.md`](WRITE-ENDPOINT.md)) also
+drives `<cluster>-write`, and holds it on one pod instead of moving it.
+
+| rotation | with `spec.singleWriter.enabled: true` |
+|---|---|
+| off | the single writer drives the endpoint |
+| `PurgeOnly` | purges are staggered, the single writer drives the endpoint. This is ADR-037's pinned-writer arm |
+| `PurgeAndWrite`, `WriteOnly` | **refused**: both would drive one Service. `SingleWriterSelected` and `WriteEndpointRotating` read `False/WriteEndpointDeclaredTwice`, and the endpoint keeps the selector it has. The purge half of `PurgeAndWrite` runs as the rotation decides |
+
+The refusal is judged on what is declared, so a rotation block that is faulty
+(`RotationConfigured=False`) and names a moving mode is still refused.
+
 Fields that have no referent in the mode you chose are **reported, not
 ignored**: `slotsFromWriteToPurge` and `leadTime` mean nothing under
 `WriteOnly` (there is no purge slot to displace from), and the operator says so
@@ -533,6 +547,7 @@ nothing and withholds nothing.
 |---|---|
 | `WriterSelected` | names the pod the endpoint selects and the instant it moves next. With a `leadTime` in force that instant is the **endpoint move**, one lead before the slot boundary, and the message says so |
 | `NoEligibleWriter` | no pod could be chosen this pass — none Ready, or readiness could not be read at all. The selector is left exactly where it was and writes keep going there, because a Service selecting nothing is a total write outage. Nothing was repointed, and the message says so |
+| `WriteEndpointDeclaredTwice` | `spec.singleWriter` is on as well; nothing moves the endpoint. See [With `spec.singleWriter`](#with-specsinglewriter) |
 
 `AccesslogPurgeConverged` on each **SlapdDatabase**:
 

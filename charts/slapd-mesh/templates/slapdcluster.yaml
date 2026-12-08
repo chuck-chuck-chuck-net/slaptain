@@ -242,3 +242,11 @@ spec:
     leadTime: {{ . | quote }}
     {{- end }}
   {{- end }}
+  {{- /* spec.singleWriter (ADR-055). Mesh-scoped like the rest of this file:
+         each site's operator applies it to its own pods. enabled keeps an
+         explicit false, for the reason rotation.enabled does. */ -}}
+  {{- $sw := .Values.cluster.singleWriter | default dict -}}
+  {{- if and (hasKey $sw "enabled") (not (kindIs "invalid" $sw.enabled)) }}
+  singleWriter:
+    enabled: {{ $sw.enabled }}
+  {{- end }}

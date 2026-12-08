@@ -300,6 +300,27 @@ rotation: {}
 #  # number and recommends none. Must be below (replicas - 1) x slotLength.
 #  leadTime: "60s"
 
+# -- spec.singleWriter (ADR-055): publish <release>-write selecting exactly one
+# read-write pod, and keep it there until that pod cannot take writes.
+#
+# One writer means no conflicting writes for replication to merge. The writer
+# is sticky: it stays on its pod while that pod is Ready, not terminating and
+# not held read-only by the authorship gate, and otherwise moves to the
+# lowest-ordinal pod that is. It does not move back when the old pod returns.
+# Needs no patched image.
+#
+# Clients must re-dial to follow a move: a Service steers new connections and
+# never re-wires an established one. Per site: on a mesh each site has its own
+# <release>-write.
+#
+# Off by default; nothing changes and no Service is created until you set it.
+# Turning it off again widens <release>-write to every read-write pod. Composes
+# with rotation.mode PurgeOnly; with the other rotation modes the operator
+# refuses both writer policies (SingleWriterSelected=False/
+# WriteEndpointDeclaredTwice).
+singleWriter: {}
+#  enabled: true
+
 # -- spec.accesslogPurge: FORM A of the purge schedule — one interval, every pod
 # sweeping its accesslog journals at the same instants.
 #

@@ -1033,6 +1033,16 @@ type SlapdClusterSpec struct {
 	// negative. User guide: docs/PURGE-ROTATION.md.
 	// +optional
 	Rotation SlapdRotationConfig `json:"rotation,omitempty"`
+	// singleWriter publishes <name>-write selecting exactly one read-write pod,
+	// which keeps the writes until it can no longer take them (ADR-055). Unset
+	// changes nothing — see SlapdSingleWriterConfig.
+	//
+	// Supported (ADR-039 tier 1). Needs no patch: it runs on the pure build and
+	// on the -ol26 images. Per site: on a mesh each site has its own
+	// <name>-write. Refused while spec.rotation moves the endpoint
+	// (PurgeAndWrite, WriteOnly); composes with rotation mode PurgeOnly.
+	// +optional
+	SingleWriter SlapdSingleWriterConfig `json:"singleWriter,omitempty"`
 	// placement decides which nodes this cluster's pods may land on, and how
 	// evenly they are spread across them (ADR-043). It applies to BOTH pod
 	// templates — the read-write fleet and, when readReplicas > 0, the
@@ -1203,6 +1213,48 @@ type SlapdMonitoringConfig struct {
 	// which belongs to the slapd container.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// SlapdSingleWriterConfig configures the single write endpoint (ADR-055).
+//
+// Supported — ADR-039 tier 1. It needs no patch, so it is available on the
+// pure build and on the -ol26 images.
+//
+// With enabled set, the operator publishes <cluster>-write selecting exactly
+// one read-write pod. The writer is STICKY: it stays on its pod while that pod
+// is eligible, and otherwise moves to the lowest-ordinal eligible pod. It does
+// not move back when the old pod returns. Eligible means Ready, not
+// terminating, and holding none of the cluster's databases read-only under the
+// authorship gate (ADR-036). No eligible pod leaves the selector where it is:
+// a Service selecting nothing would be a total write outage. The Service's
+// selector is the record of who the writer is; the condition
+// SingleWriterSelected names it, or says why each pod was passed over.
+//
+// A move is a routing change, not a promotion: every read-write pod is a
+// provider. A Service steers NEW connections and never re-wires an established
+// one, so clients must re-dial to follow a move. A connection held to the old
+// writer keeps writing there until it closes; those writes are legal and
+// replicate like any other.
+//
+// Per site. On a mesh each site's operator selects its own writer; one writer
+// for the whole mesh is the clients' choice of site.
+//
+// With spec.rotation: mode PurgeOnly staggers the purges and the single writer
+// stays put. Modes PurgeAndWrite and WriteOnly move the endpoint themselves;
+// declaring either together with this is refused as
+// SingleWriterSelected=False/WriteEndpointDeclaredTwice, and nothing moves the
+// endpoint until one of the two is removed.
+//
+// Turning it off widens <cluster>-write to the whole read-write fleet. The
+// Service is never deleted, and never created for a cluster that did not ask.
+type SlapdSingleWriterConfig struct {
+	// enabled turns the single writer on. Opt-in: unset means false, so an
+	// operator upgrade changes nothing for an existing cluster.
+	//
+	// A pointer for the reason spec.rotation.enabled is one: with omitempty an
+	// explicit false would otherwise be indistinguishable from unset.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // SlapdRotationConfig configures the purge/write rotation (ADR-037).

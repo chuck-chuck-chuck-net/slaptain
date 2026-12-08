@@ -2144,6 +2144,26 @@ spec:
                     description: type is the Kubernetes Service type.
                     type: string
                 type: object
+              singleWriter:
+                description: |-
+                  singleWriter publishes <name>-write selecting exactly one read-write pod,
+                  which keeps the writes until it can no longer take them (ADR-055). Unset
+                  changes nothing — see SlapdSingleWriterConfig.
+
+                  Supported (ADR-039 tier 1). Needs no patch: it runs on the pure build and
+                  on the -ol26 images. Per site: on a mesh each site has its own
+                  <name>-write. Refused while spec.rotation moves the endpoint
+                  (PurgeAndWrite, WriteOnly); composes with rotation mode PurgeOnly.
+                properties:
+                  enabled:
+                    description: |-
+                      enabled turns the single writer on. Opt-in: unset means false, so an
+                      operator upgrade changes nothing for an existing cluster.
+
+                      A pointer for the reason spec.rotation.enabled is one: with omitempty an
+                      explicit false would otherwise be indistinguishable from unset.
+                    type: boolean
+                type: object
               sites:
                 description: |-
                   sites narrows this cluster to a SUBSET of the mesh's sites, so that

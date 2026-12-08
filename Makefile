@@ -584,6 +584,11 @@ helm-lint:
 	$(HELM) template ldap ./charts/slapd-mesh \
 		-f charts/slapd-mesh/examples/three-site.yaml \
 		-f charts/slapd-mesh/examples/rotation.yaml > /dev/null
+# The single writer (ADR-055) is opt-in too; render it ON in both charts.
+	$(HELM) template slapd ./charts/slapd --set singleWriter.enabled=true > /dev/null
+	$(HELM) template ldap ./charts/slapd-mesh \
+		-f charts/slapd-mesh/examples/three-site.yaml \
+		--set cluster.singleWriter.enabled=true > /dev/null
 
 ## verify-generated: regenerate the CRDs, the RBAC role and the deepcopy, and
 ## fail if any checked-in copy (operator/config, charts/operator/crds,
