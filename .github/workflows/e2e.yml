@@ -134,8 +134,12 @@ jobs:
               gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
               sleep 60
             fi
+            # Completed runs are picked from the JSON, not with --status: the API's
+            # status filter has left out a completed, successful run for over an
+            # hour while the unfiltered listing showed it.
             for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish-dev.yml \
-                --commit "$SHA" --status completed --json databaseId --jq '.[].databaseId'); do
+                --commit "$SHA" --json databaseId,status \
+                --jq '.[] | select(.status == "completed") | .databaseId'); do
               builds=$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json jobs --jq \
                 '[.jobs[] | select(.name | startswith("Build and push")) | .conclusion]')
               if jq -e 'length > 0 and all(. == "success")' <<<"$builds" >/dev/null; then
