@@ -4821,33 +4821,52 @@ field does not round-trip its user's spelling. The first is the narrow fix and a
 operator from owning user fields at all; red first with a spec that re-applies the chart.
 Predates ADR-053.
 
-## A freshly created database can come up with its pods disagreeing on `contextCSN`, and stays so until it is written to
+## slapd 2.7.2 can segfault when its stanzas are rewritten during bring-up, and then advertises a `contextCSN` no entry carries
 
-Seen twice in the CI smoke tier (runs 47783453015 attempt 1 and 47897105369, 2026-12-07): the
-`replication-converged` spec timed out after 180 s on
-`ReplicationConverged=False (CSNsDiverged)` for `dc=second,dc=example,dc=net` (1.7 s and 1.3 s
-lag), with the other database converged. Both runs ran the spec before any client write to
-that database and before any pod rebuild; every recoverable run since 2026-11-14 that ran it
-after one passed. Spec order is randomised per run (`E2E_SEED`), which is why it is rare. The
-images were ruled out by measurement: the slapd images before and after ADR-054's library
-change have byte-identical merged filesystems, and one November run on older images shows the
-same divergence healing about 20 s after a rebuild.
+Seen twice in the CI smoke tier (runs 47783453015 attempt 1 and 47897105369, 2026-12-07) as a
+`replication-converged` failure: `ReplicationConverged=False (CSNsDiverged)` for
+`dc=second,dc=example,dc=net` (1.7 s and 1.3 s lag) for the full 180 s. The images were ruled
+out first: the slapd images before and after ADR-054's library change have byte-identical
+merged filesystems.
 
-What the debug dumps show: the operator seeded the database on `slapd-0` (sid 001) at
-08:49:22, and every pod that serves it later carries a sid **003** `contextCSN` dated
-08:49:24.055 — two seconds after the seed, with no client write to the database. So
-`slapd-2` produced a CSN during bring-up. Two fleet restarts in the second run did not heal
-the divergence; a write to the database or a pod rebuild does.
+**What happened**, from the runs' kind node logs and operator logs:
 
-Not established: which pod lagged, whether it lacked the sid-003 element or held an older one,
-whether any entry differs or only `contextCSN`, and what on `slapd-2` produced the CSN. The
-slapd logs of the failure moment were gone by the time the dump ran (later specs restart every
-pod). Candidates from 2.7.2 source that remain open: a local delete without a CSN
-(`back-mdb/delete.c`), glue handling, or a CSN that reached the data database's `contextCSN`
-but not its accesslog, which delta-syncrepl would then never carry. Whether this is slapd's
-behaviour on a fresh idle database (ADR-052) or the operator's creation order (overlays, seed,
-stanzas, while the node-local identity is still withheld) is open.
+1. During bring-up the operator created `example-db2` on `slapd-2`, seeded it on `slapd-0`
+   (sid 001), then logged `replacing syncrepl stanzas` on `slapd-2`. About one second later
+   **slapd on `slapd-2` exited with SIGSEGV** (containerd `exit_status:139`, 08:49:22.989 and
+   19:02:51.999); the operator's next call got `connection reset by peer`, then
+   `connection refused`. A third exit 139, on `slapd-0` later in the first run, is unanalysed.
+2. The restarted slapd generated a fresh `contextCSN` with its own sid 003, 41 ms after start
+   in both runs — `syncprov_db_open` on a suffix with no stored `contextCSN`
+   (`syncprov.c:4106-4145`, logged as `generated a new ctxcsn`): the data checkpoint (`100 10`,
+   ADR-045) had not been reached and an unclean stop skips the one on close. This is the
+   regeneration ahead of content ADR-045 measured, which nothing repairs on back-mdb.
+3. That CSN belongs to no write and is in no journal, so delta-syncrepl never carries it, and
+   the pods disagree until a write to the database or a pod rebuild. The spec's randomised
+   order decides only whether such a write comes first and hides it.
 
-Next: make the spec capture per-pod evidence at the moment it fails, then reproduce with the
-spec run right after setup. Raising the timeout, writing to the database inside the spec, or
-pinning the spec order would each hide the case and are not fixes.
+Control: a clean SIGTERM restart of `slapd-2` (checkpoint on close) logged no
+`generated a new ctxcsn` and the cluster stayed converged. Ten fresh single-site lab setups with the
+spec run first never crashed (0 slapd restarts recorded), so the crash is rare or depends on
+the CI environment (kind on a GitHub runner).
+
+**Not established: the crash site.** The crashed container's log was gone before the dump.
+It resembles the 2.7.1 crash recorded below under deleting and re-creating a replicated
+database (a crash milliseconds after an `olcSyncRepl` + `olcMultiProvider` MOD), but this
+setup had no earlier delete. Inherited behaviour (ADR-052): the segfault is slapd's, and so is
+the regeneration.
+
+**Next:**
+- The spec now records evidence at the moment it fails, including each pod's slapd restart
+  count and the crashed container's log (`slapd.previous.log`), into the directory CI uploads
+  — the next occurrence carries the crash log. A smoke run on the `-debug` slapd variant
+  (`docs/DEBUG-IMAGES.md`) would add resolved backtraces; then decide the upstream report.
+- Make a slapd crash fail as itself: a check after setup and around specs that any slapd
+  container with `restartCount > 0` fails or warns. Today it surfaces three minutes later as a
+  CSN divergence.
+- Document the consequence as inherited (`docs/SLAPD-BEHAVIOUR.md`, ADR-045): after an
+  unclean stop before the first checkpoint a pod advertises a CSN no entry carries. Optionally
+  `ReplicationConverged` could name that case rather than plain `CSNsDiverged`.
+
+Raising the timeout, writing to the database inside the spec, or pinning the spec order would
+each hide the case and are not fixes.
