@@ -176,7 +176,7 @@ ENTRYPOINT ["/usr/sbin/slapd-launcher"]
 # ADR-054 decision 2, the same script as Containerfile: scan the filesystem the
 # image ships and require slapd at the Debian version installed above; the same
 # loader check, too.
-FROM docker.io/anchore/syft:v1.18.1@sha256:b8c170b8e51bfc4779ec3ef4399942c57290f5ce76a9c3af564c9d00d4946a6b AS syft
+FROM docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
 
 FROM build AS sbom-gate
 COPY --from=syft /syft /usr/local/bin/syft
