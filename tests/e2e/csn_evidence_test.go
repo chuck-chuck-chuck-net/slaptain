@@ -56,7 +56,7 @@ func captureCSNEvidence(ctx SpecContext) {
 	}
 	fmt.Fprintf(GinkgoWriter, "\n=== CSN evidence at failure (%s) ===\n%s", time.Now().UTC().Format(time.RFC3339), b.String())
 
-	dir := saveSlapdLogs(ctx, append(rw, ro...))
+	dir := saveSlapdLogs(ctx, "csn-evidence", append(rw, ro...))
 	fmt.Fprintf(GinkgoWriter, "slapd logs saved under %s\n", dir)
 }
 
@@ -172,13 +172,14 @@ func statefulSetPodNames(ctx context.Context, sts string) []string {
 // saveSlapdLogs prints each pod's slapd restart count and last exit, and
 // writes its full slapd log — and, after a restart, the previous container's —
 // to E2E_ARTIFACT_DIR, or to e2e-debug/ at the repository root, which the CI
-// workflow uploads on failure. Returns the directory.
-func saveSlapdLogs(ctx context.Context, pods []string) string {
+// workflow uploads on failure, in a subdirectory named after kind and the
+// time. Returns the directory.
+func saveSlapdLogs(ctx context.Context, kind string, pods []string) string {
 	root := os.Getenv("E2E_ARTIFACT_DIR")
 	if root == "" {
 		root = filepath.Join("..", "..", "e2e-debug")
 	}
-	dir := filepath.Join(root, "csn-evidence-"+time.Now().UTC().Format("20060102T150405Z"))
+	dir := filepath.Join(root, kind+"-"+time.Now().UTC().Format("20060102T150405Z"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintf(GinkgoWriter, "slapd logs: %v\n", err)
 		return dir

@@ -173,6 +173,12 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// too, and no spec is responsible. Observed 2026-09-19 — site-1's pods were
 	// 62 s old when "a write on siteA propagates to siteB" gave up after 60 s.
 	waitForCrossSiteReplication(ctx, "suite start (setup may have rolled the pods)")
+
+	// Last, so that it covers the waits above too: a slapd that crashed
+	// during bring-up has restarted by now and looks healthy
+	// (slapd_restarts_test.go).
+	By("Checking that no slapd container has restarted")
+	checkSlapdRestarts(ctx, "suite setup", false)
 }, NodeTimeout(20*time.Minute))
 
 // Refresh the shared ldapConn before every test. Tests that restart pods or
@@ -185,7 +191,11 @@ var _ = BeforeEach(func() {
 	}
 })
 
-var _ = AfterSuite(func() {
+var _ = AfterSuite(func(ctx SpecContext) {
+	// The last spec's AfterAll ran after its AfterEach check.
+	if slapdRestartsSeen != nil {
+		checkSlapdRestarts(ctx, "the last spec's cleanup", false)
+	}
 	if ldapConn != nil {
 		ldapConn.Close()
 	}

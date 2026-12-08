@@ -97,6 +97,22 @@ needed. It reads the CR rather than picking the first `dc=` naming context
 because the fixture declares two data databases, and `namingContexts` order is
 slapd's business.
 
+**A slapd container that restarted fails the suite.** A slapd that crashes is
+restarted in place by the kubelet and looks healthy again within seconds, so
+the suite counts restarts of every container named `slapd` in the test
+namespace (both fleets, and any cluster a spec creates, such as
+`slapd-restore`). It checks at the end of `BeforeSuite`, after every spec and
+in `AfterSuite`; a restart fails that node with a message that starts
+`slapd container restarted on <pod>`, gives the restart count and the last
+exit (code, reason, signal, time), and saves the current and the previous
+container's log under `E2E_ARTIFACT_DIR` (`slapd-restart-<time>/`). A pod
+that was deleted and recreated has a new UID and starts from zero restarts,
+so deleting pods is not a restart. A spec that restarts the slapd container
+itself on purpose carries `Label("restarts-slapd")`; its restarts are logged
+instead. No spec does today. A second `test` run on the same setup fails at
+`BeforeSuite` while any slapd container still carries a restart; recreate
+that pod, or set the fixture up again.
+
 ### Node access (NodePort reachability)
 
 The runner reaches those NodePorts at an address the script calls the *node
@@ -258,7 +274,7 @@ three-site run went 104/0 with one pod storming the whole time.
 | `E2E_BACKUP` | *(unset)* | Set to `1` to enable the S3 backup/restore tests. `e2e.sh test` then deploys `tests/resources/versitygw.yaml` (a lean Apache-2.0 S3 server — not minio) and runs `backup_test.go` + `restore_test.go`. The restore spec spins up a second single-replica `slapd-restore` cluster and exercises the scale-to-0 restore machine. See `docs/BACKUP.md`. |
 | `E2E_REMOTE_ROOT_PW` | *(set by script from the remote cluster)* | Multi-site only: the **remote** site's `cn=config` admin password. Each SlapdCluster auto-generates its own `<name>-config-password`, so unlike the database credentials (which `e2e.sh` pre-creates identically everywhere) it is not shared — the suite's `rootPW` is the local site's and cannot bind `cn=admin,cn=config` remotely. Without this the cross-site diagnostics fail with `Invalid Credentials` and never dump the remote syncrepl stanzas. |
 | `DB2_CR_NAME` / `DB2_SUFFIX` / `DB2_CREDENTIALS_SECRET` | *(set by script from `database2.yaml`)* | Second replicated `SlapdDatabase`. Unset for resource sets with only one database, which makes `accesslog_test.go` skip. |
-| `E2E_ARTIFACT_DIR` | `<repo-root>/e2e-debug` | Where a failing `replication-converged` spec saves every pod's full slapd log, and the previous container's log for a pod whose slapd restarted. The default is the directory the CI workflow uploads. The same failure prints, per pod and replicated database, `contextCSN`, the suffix `entryCSN`, the journal's `contextCSN`/`minCSN`, the `cn=Monitor` syncrepl instances and the slapd restart count. |
+| `E2E_ARTIFACT_DIR` | `<repo-root>/e2e-debug` | Where a restarted slapd container's logs are saved (see "A slapd container that restarted fails the suite"), and where a failing `replication-converged` spec saves every pod's full slapd log, and the previous container's log for a pod whose slapd restarted. The default is the directory the CI workflow uploads. The same failure prints, per pod and replicated database, `contextCSN`, the suffix `entryCSN`, the journal's `contextCSN`/`minCSN`, the `cn=Monitor` syncrepl instances and the slapd restart count. |
 | `E2E_SCALEUP` | *(unset)* | Set to `1` to enable the standalone → HA transition test (`scaleup_test.go`). Spins up a second `slapd-scaleup` cluster (replicas=1, replication off, custom schema, seeded entry), then flips it to replicas=2 + `replication.enabled=true` and asserts runtime convergence: schema on the new pod, pod-0 becomes a provider (modules/overlays added live), replication both directions, `olcServerID` `[1]` → `[1 2]`. No extra infrastructure needed. See `docs/reconcile-loop-fixes.md` (2026-07-15) and the ADR-003 amendment. |
 
 **Readpw ACL tests** require plaintext passwords for the readpw service accounts. The suite
