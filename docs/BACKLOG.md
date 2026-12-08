@@ -4856,17 +4856,40 @@ database (a crash milliseconds after an `olcSyncRepl` + `olcMultiProvider` MOD),
 setup had no earlier delete. Inherited behaviour (ADR-052): the segfault is slapd's, and so is
 the regeneration.
 
-**Next:**
-- The spec now records evidence at the moment it fails, including each pod's slapd restart
-  count and the crashed container's log (`slapd.previous.log`), into the directory CI uploads
-  — the next occurrence carries the crash log. A smoke run on the `-debug` slapd variant
-  (`docs/DEBUG-IMAGES.md`) would add resolved backtraces; then decide the upstream report.
-- Make a slapd crash fail as itself: a check after setup and around specs that any slapd
-  container with `restartCount > 0` fails or warns. Today it surfaces three minutes later as a
-  CSN divergence.
-- Document the consequence as inherited (`docs/SLAPD-BEHAVIOUR.md`, ADR-045): after an
-  unclean stop before the first checkpoint a pod advertises a CSN no entry carries. Optionally
-  `ReplicationConverged` could name that case rather than plain `CSNsDiverged`.
+**What is in place** (user-facing: `docs/SLAPD-BEHAVIOUR.md`, "slapd 2.7.2 can crash while its
+replication configuration is changed" and the `contextCSN` section after it):
+
+- The `replication-converged` spec captures per-pod CSN evidence when it fails, including each
+  pod's slapd restart count and the crashed container's log (`slapd.previous.log`), into the
+  directory CI uploads.
+- The e2e suite fails as soon as any slapd container has restarted, naming the pod and saving
+  the crashed container's log, so a crash is reported as a crash and not minutes later as a CSN
+  divergence.
+
+**Observing it.** Every CI smoke run (a pull request labelled `dev images`) now reports a slapd
+crash as its own failure, with the crash log. Record each occurrence here: date, run, image
+flavour, pod, what the operator wrote to that pod in the preceding seconds.
+
+| date | run | image | pod | preceding operator write |
+|---|---|---|---|---|
+| 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
+| 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-0 | unanalysed (09:02, later specs) |
+| 2026-12-07 | 47897105369 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
+
+**Research, when there is time and CI capacity** (each item costs CI runs, so it waits):
+
+1. *A rate.* Add a label-filter input to the e2e workflow's manual trigger, then run the
+   `replication-converged` spec straight after setup about ten times. With the restart check
+   in place a pass also says whether slapd crashed, so passes count.
+2. *2.6 or 2.7.* The same runs on the `-ol26` pair (the selector's `lmdb0.9` cells on a fresh
+   fixture). Only 2.7.2 has been seen crashing.
+3. *A backtrace.* Run the 2.7 arm on the `-debug` slapd variant (`docs/DEBUG-IMAGES.md`), so the
+   next crash names its site; the ASan variant if it looks like memory corruption.
+4. *Upstream.* With a crash site, decide whether it is a known ITS or a new report (the
+   maintainer files upstream reports). Compare with the 2.7.1 crash recorded under deleting and
+   re-creating a replicated database, which also followed an `olcSyncRepl` modify.
+5. *Optionally* let `ReplicationConverged` name the case it can see — a serverID in one pod's
+   `contextCSN` that no entry carries — instead of a plain `CSNsDiverged`.
 
 Raising the timeout, writing to the database inside the spec, or pinning the spec order would
 each hide the case and are not fixes.
