@@ -203,37 +203,51 @@ var _ = Describe("LDAP directory", func() {
 
 	// ── ACL enforcement ───────────────────────────────────────────────────────
 
-	Describe("ACL enforcement", func() {
-		It("allows anonymous read of non-sensitive attributes", func() {
-			conn, err := ldap.Dial("tcp", localLDAPAddr)
-			Expect(err).NotTo(HaveOccurred())
-			defer conn.Close()
-
-			// no Bind call = anonymous
-			req := ldap.NewSearchRequest(baseDN,
-				ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
-				0, 0, false, "(uid=alice)", []string{"uid", "cn", "homeDirectory"}, nil)
-			result, err := conn.Search(req)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Entries).To(HaveLen(1))
-			Expect(result.Entries[0].GetAttributeValue("uid")).To(Equal("alice"))
+	Describe("ACL enforcement", Label("acl-enforcement"), Ordered, func() {
+		// The user these specs read. Added here rather than relied on from
+		// "user management" or readpw's setup: the suite runs in random order,
+		// so either may run after this container. ldapAdd ignores an existing
+		// entry, and the attributes match those containers' alice.
+		BeforeAll(func() {
+			addUser("alice", "Alice", "Smith", 10001, 10000, testUserPassword)
 		})
 
-		It("hides userPassword from anonymous searches", func() {
-			conn, err := ldap.Dial("tcp", localLDAPAddr)
-			Expect(err).NotTo(HaveOccurred())
-			defer conn.Close()
+		// A fresh dial routes to whichever pod kube-proxy picks, which may not
+		// yet hold the alice ldapConn just wrote, so each search waits for her.
+		It("allows anonymous read of non-sensitive attributes", func(ctx SpecContext) {
+			Eventually(ctx, func(g Gomega) {
+				conn, err := ldap.Dial("tcp", localLDAPAddr)
+				g.Expect(err).NotTo(HaveOccurred())
+				defer conn.Close()
 
-			req := ldap.NewSearchRequest(baseDN,
-				ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
-				0, 0, false, "(uid=alice)", []string{"userPassword"}, nil)
-			result, err := conn.Search(req)
-			Expect(err).NotTo(HaveOccurred())
-			// ACL: userPassword by anonymous auth by * none — not readable in search
-			if len(result.Entries) > 0 {
-				Expect(result.Entries[0].GetAttributeValue("userPassword")).To(BeEmpty(),
+				// no Bind call = anonymous
+				req := ldap.NewSearchRequest(baseDN,
+					ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
+					0, 0, false, "(uid=alice)", []string{"uid", "cn", "homeDirectory"}, nil)
+				result, err := conn.Search(req)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(result.Entries).To(HaveLen(1))
+				g.Expect(result.Entries[0].GetAttributeValue("uid")).To(Equal("alice"))
+			}).WithTimeout(30 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+		})
+
+		It("hides userPassword from anonymous searches", func(ctx SpecContext) {
+			Eventually(ctx, func(g Gomega) {
+				conn, err := ldap.Dial("tcp", localLDAPAddr)
+				g.Expect(err).NotTo(HaveOccurred())
+				defer conn.Close()
+
+				req := ldap.NewSearchRequest(baseDN,
+					ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
+					0, 0, false, "(uid=alice)", []string{"userPassword"}, nil)
+				result, err := conn.Search(req)
+				g.Expect(err).NotTo(HaveOccurred())
+				// alice has a userPassword, so an empty result would prove nothing.
+				g.Expect(result.Entries).To(HaveLen(1))
+				// ACL: userPassword by anonymous auth by * none — not readable in search
+				g.Expect(result.Entries[0].GetAttributeValue("userPassword")).To(BeEmpty(),
 					"userPassword must not be returned to anonymous")
-			}
+			}).WithTimeout(30 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 		})
 
 		It("allows readpw users to authenticate", func(ctx SpecContext) {
