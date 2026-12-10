@@ -340,6 +340,22 @@ func retryConnectLDAP(ctx context.Context, addr, base, password string) *ldap.Co
 	return conn
 }
 
+// existsOnPod dials one read-write pod afresh, binds as the data admin and
+// reports whether dn exists there; any dial, bind or search failure reads as
+// "not yet". A fresh connection per call is what makes it safe across a
+// restart of that pod: a pod born without its databases is restarted once by
+// the operator after they exist (ADR-056 decision 8), and the per-pod NodePort
+// Service follows the replacement pod by name.
+func existsOnPod(pod, dn string) bool {
+	conn, err := tryDialAnyPod(pod, fmt.Sprintf("cn=admin,%s", baseDN), adminPW)
+	if err != nil {
+		fmt.Fprintf(GinkgoWriter, "existsOnPod(%s): %v\n", pod, err)
+		return false
+	}
+	defer conn.Close()
+	return ldapExists(conn, dn)
+}
+
 // refreshPodConn checks if a per-pod LDAP connection is still alive and
 // re-establishes it via dialPodLDAP if dead. Call this before first use when
 // the connection may have sat idle (e.g. while other connections were being

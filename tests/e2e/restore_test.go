@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
+	ldap "github.com/go-ldap/ldap/v3"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -178,12 +180,23 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 		By("verifying the restored DIT matches the source")
 		addr := exposeRestoreNodePort(ctx, restoreCluster, restoreNPSvc, nodeIP)
 		credPW := readSecretKey(ctx, restoreDB+"-credentials", "root-password")
-		conn := retryConnectLDAP(ctx, addr, restoreSuffix, credPW)
-		defer conn.Close()
-
-		entries := ldapSearch(conn, restoreSuffix, "(objectClass=*)", "dn")
-		Expect(entries).To(HaveLen(sourceCount), "restored entry count should equal the source")
-		Expect(ldapExists(conn, "ou=People,"+restoreSuffix)).To(BeTrue(), "ou=People should be restored")
+		// A fresh connection per attempt: the restored cluster was born
+		// without its databases, so once the restore is done the operator
+		// restarts each read-write pod once (ADR-056 decision 8), and a held
+		// connection can land on a pod that is going away. The assertions are
+		// the same; only the dial is retried.
+		Eventually(ctx, func(g Gomega) {
+			conn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+			g.Expect(err).NotTo(HaveOccurred(), "dial %s", addr)
+			defer conn.Close()
+			conn.SetTimeout(10 * time.Second)
+			g.Expect(conn.Bind("cn=admin,"+restoreSuffix, credPW)).To(Succeed())
+			res, err := conn.Search(ldap.NewSearchRequest(restoreSuffix, ldap.ScopeWholeSubtree,
+				ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"dn"}, nil))
+			g.Expect(err).NotTo(HaveOccurred(), "search %s", restoreSuffix)
+			g.Expect(res.Entries).To(HaveLen(sourceCount), "restored entry count should equal the source")
+			g.Expect(ldapExists(conn, "ou=People,"+restoreSuffix)).To(BeTrue(), "ou=People should be restored")
+		}).WithTimeout(2 * time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
 		// A bootstrapFrom database is never seeded — spec.seed is absent by
 		// construction (it is mutually exclusive with bootstrapFrom). Until

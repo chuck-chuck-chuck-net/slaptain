@@ -164,14 +164,11 @@ var _ = Describe("data loss recovery via replication",
 		}).WithTimeout(3 * time.Minute).WithPolling(2 * time.Second).Should(BeTrue(),
 			"%s should come back with a new UID and become Ready within 3 min", targetPod)
 
-		By("connecting directly to the new " + targetPod + " via its per-pod NodePort")
-		// dialPodLDAP requires E2E_NODE_IP + E2E_POD_NODEPORT_BASE — set by e2e.sh.
-		podConn, podCancel := dialPodLDAP(namespace, targetPod, "")
-		defer func() {
-			podConn.Close()
-			podCancel()
-		}()
-
+		// Each check below dials the new pod afresh (existsOnPod, via its
+		// per-pod NodePort; E2E_NODE_IP + E2E_POD_NODEPORT_BASE are set by
+		// e2e.sh). The pod was born without its databases, so the operator
+		// restarts it once after they exist (ADR-056 decision 8); a connection
+		// held across that restart would read as a failed recovery.
 		By("verifying the seeded OUs converge on " + targetPod + " via replication")
 		// Replication needs a moment to drain the change journal from peers
 		// into the empty pod. The operator never re-seeds (ADR-012); whatever
@@ -179,7 +176,7 @@ var _ = Describe("data loss recovery via replication",
 		for _, ou := range []string{"People", "Mail", readpwOU} {
 			dn := fmt.Sprintf("ou=%s,%s", ou, baseDN)
 			Eventually(ctx, func() bool {
-				return ldapExists(podConn, dn)
+				return existsOnPod(targetPod, dn)
 			}).WithTimeout(2*time.Minute).WithPolling(2*time.Second).Should(BeTrue(),
 				"ou=%s should converge to %s via syncrepl after PVC reset", ou, targetPod)
 		}
@@ -191,7 +188,7 @@ var _ = Describe("data loss recovery via replication",
 		// operator doesn't know about it. Witness convergence => replication
 		// is the recovery mechanism, not seed.
 		Eventually(ctx, func() bool {
-			return ldapExists(podConn, addedUserDN)
+			return existsOnPod(targetPod, addedUserDN)
 		}).WithTimeout(2*time.Minute).WithPolling(2*time.Second).Should(BeTrue(),
 			"%s should converge via syncrepl — confirms recovery is replication-driven, "+
 				"not a fake re-seed", addedUserDN)

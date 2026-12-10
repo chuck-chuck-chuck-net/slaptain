@@ -220,6 +220,12 @@ back Ready, never two down together, with the StatefulSet revision unchanged and
 every read-only pod untouched, and afterwards every read-write pod sources the new
 database's session log from its journal. Removing it must replace no pod at all.
 
+A pod born without its databases is restarted once after they exist, so the
+specs that rebuild one dial it afresh for every check rather than holding a
+connection: the PVC-loss recovery in `dataloss_recovery_test.go` (`existsOnPod`)
+and the restored-DIT check in `restore_test.go`. Their assertions and windows
+are unchanged.
+
 **The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
 (standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on
 the fixture cluster and reads `olcWriteTimeout: 60` back from `cn=config` on
