@@ -166,10 +166,14 @@ const (
 )
 
 // reasonConverged is the True reason for every condition whose question is
-// "does the live cn=config match what the CR declares" — TunablesConverged and
-// StartupConfigConverged ask it of different attributes, and a reader moving
-// between them should not have to check whether the word is spelled the same.
+// "does the live cn=config match what the CR declares", so a reader moving
+// between them does not have to check whether the word is spelled the same.
 const reasonConverged = "Converged"
+
+// retiredStartupConfigCondition is the condition an operator before ADR-056
+// published on both SlapdCluster and SlapdDatabase. The startup-only class it
+// reported on is retired (ADR-056 decision 6), so each controller removes it.
+const retiredStartupConfigCondition = "StartupConfigConverged"
 
 // replicationModeConsumerOnly is spec.replication.mode for a cluster that only
 // pulls from its external peers (ADR-010).

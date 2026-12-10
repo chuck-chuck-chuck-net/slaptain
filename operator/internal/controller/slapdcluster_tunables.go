@@ -34,20 +34,16 @@ import (
 // depends on it having run, and a tunable that lands one reconcile later has
 // cost nobody anything — whereas an unreachable pod failing the cluster's
 // status update would hide the very outage that made it unreachable.
-//
-// It returns what each pod's cn=config said about the cluster's startup-only
-// configuration (ADR-034): one observation per pod, unread unless the pod was
-// bound and answered. Observation only; nothing here writes those attributes.
 func (r *SlapdClusterReconciler) reconcileTunables(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
-) []startupConfigObservation {
+) {
 	log := logf.FromContext(ctx)
 
 	configPW, err := r.getConfigPassword(ctx, sc)
 	if err != nil {
 		log.Info("tunable convergence skipped: cannot read the cn=config password", "err", err)
-		return nil
+		return
 	}
 
 	replicas := sc.Spec.Replicas
@@ -70,17 +66,13 @@ func (r *SlapdClusterReconciler) reconcileTunables(
 		})
 	}
 
-	wantWriteTimeout, _ := desiredWriteTimeout(sc)
-	observations := make([]startupConfigObservation, len(targets))
-	for i, t := range targets {
-		observations[i].pod = t.name
+	for _, t := range targets {
 		host := fmt.Sprintf("%s.%s.%s.svc.%s", t.name, t.headless, sc.Namespace, r.ClusterDomain)
-		if err := r.reconcilePodTunables(ctx, host, configPW, sc, &observations[i], wantWriteTimeout); err != nil {
+		if err := r.reconcilePodTunables(ctx, host, configPW, sc); err != nil {
 			log.Info("per-pod infrastructure convergence skipped for pod (will retry)",
 				"pod", t.name, "err", err)
 		}
 	}
-	return observations
 }
 
 // reconcilePodInfrastructure is the per-pod work this controller owns on an
@@ -132,8 +124,6 @@ func (r *SlapdClusterReconciler) reconcilePodTunables(
 	ctx context.Context,
 	host, configPW string,
 	sc *ldapv1alpha1.SlapdCluster,
-	obs *startupConfigObservation,
-	wantWriteTimeout string,
 ) error {
 	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
 	conn, err := ldap.DialURL("ldap://"+addr,
@@ -148,8 +138,6 @@ func (r *SlapdClusterReconciler) reconcilePodTunables(
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
 	}
-	observeClusterStartupConfig(conn, obs, wantWriteTimeout)
-
 	return r.reconcilePodInfrastructure(ctx, conn, host, sc)
 }
 
@@ -170,42 +158,14 @@ func (r *SlapdClusterReconciler) ensureGlobalTunables(
 
 	cipher, writeCipher := desiredTLSCipherSuite(sc)
 
-	// NOT here, deliberately: olcIdleTimeout and olcWriteTimeout. Neither may
-	// ever be written to a running slapd. olcWriteTimeout is offered all the
-	// same, as spec.tuning.writeTimeout, through the startup-only table: the
-	// init container sets it offline at pod start (ADR-034 amendment
-	// 2026-12-06) and startup_only_guard.go refuses it here. olcIdleTimeout is
-	// not offered.
-	//
-	// The production-config review proposed both as converged cluster tunables
-	// and this function shipped them that way for exactly one deployment. On
-	// t3e they took down the entire cluster twice: an ldapmodify of either
-	// attribute against a running slapd 2.7.1 HANGS the process — not a crash, a
-	// hang. The modify's CSN is queued and the operation never returns:
-	//
-	//	conn=1050 op=2 MOD dn="cn=config"
-	//	conn=1050 op=2 MOD attr=olcIdleTimeout
-	//	slap_get_csn: conn=1050 op=2 generated new csn=…
-	//	slap_queue_csn: queueing …
-	//	<nothing, ever>
-	//
-	// From then on the pod answers nothing at all — not even an anonymous
-	// rootDSE — and a SIGTERM sticks in "slapd shutdown: waiting for 2
-	// operations/tasks to finish". Observed on three of four pods in one
-	// deployment and on all three RW pods in another; recovered only by
-	// restarting every pod. The mechanism is the daemon thread: writing a
-	// non-zero global_idletimeout arms connections_timeout_idle, which walks the
-	// connection table (connections_mutex, then each connection's own mutex)
-	// from the daemon loop while the modify that armed it is still executing
-	// inside one of those connections.
-	//
-	// Both values are FINE when they come from the boot config — slapd-0 ran for
-	// twenty minutes with olcIdleTimeout 3600 and olcWriteTimeout 300 loaded at
-	// startup and served normally throughout. So the finding is real and the
-	// placement was wrong: they are not R1. olcWriteTimeout is startup-only
-	// (ADR-024's fourth class); olcIdleTimeout stays recorded in
-	// docs/BACKLOG.md rather than shipped as an API field that does nothing
-	// (ADR-024 R4 — a field that cannot be honoured is not offered).
+	// olcWriteTimeout is converged here too, as its own step below: its unset
+	// state is slapd's 0, which a bootstrapped configuration carries
+	// literally, so it is not a globalTunable (whose "unset" deletes any
+	// value). An earlier record said a live modify of it, and of
+	// olcIdleTimeout, hangs slapd 2.7. Re-measured, neither does: what hangs is
+	// the pause every cn=config modify waits on, held by a thread blocked
+	// writing to a consumer that stopped reading, whatever attribute is
+	// written (ADR-056, ADR-052). olcIdleTimeout stays without a field.
 	wants := []globalTunable{
 		{"olcToolThreads", strconv.FormatInt(int64(desiredToolThreads(sc)), 10), true},
 		{attrOlcPasswordHash, desiredPasswordHash(sc), true},
@@ -242,7 +202,7 @@ func (r *SlapdClusterReconciler) ensureGlobalTunables(
 				log.Info("removing global tunable", "host", host, "attr", w.attr)
 				modReq := ldap.NewModifyRequest(dn, nil)
 				modReq.Delete(w.attr, nil)
-				if err := guardedModify(conn, modReq); err != nil {
+				if err := conn.Modify(modReq); err != nil {
 					return fmt.Errorf("delete %s on %s at %s: %w", w.attr, dn, host, err)
 				}
 				return nil
@@ -254,7 +214,7 @@ func (r *SlapdClusterReconciler) ensureGlobalTunables(
 				"dn", dn, "from", current, "to", w.value)
 			modReq := ldap.NewModifyRequest(dn, nil)
 			modReq.Replace(w.attr, []string{w.value})
-			if err := guardedModify(conn, modReq); err != nil {
+			if err := conn.Modify(modReq); err != nil {
 				return fmt.Errorf("set %s on %s at %s: %w", w.attr, dn, host, err)
 			}
 
@@ -284,12 +244,16 @@ func (r *SlapdClusterReconciler) ensureGlobalTunables(
 				"movedTo", dn)
 			del := ldap.NewModifyRequest("cn=config", nil)
 			del.Delete(w.attr, nil)
-			if err := guardedModify(conn, del); err != nil {
+			if err := conn.Modify(del); err != nil {
 				return fmt.Errorf("delete deprecated %s on cn=config at %s: %w", w.attr, host, err)
 			}
 			return nil
 		}})
 	}
+
+	steps = append(steps, convergenceStep{attrOlcWriteTimeout, func() error {
+		return ensureWriteTimeout(ctx, conn, host, sc)
+	}})
 
 	return runConvergenceSteps(steps...)
 }
@@ -317,7 +281,7 @@ func ensureMonitorDatabase(ctx context.Context, conn *ldap.Conn, host string) er
 		// entryAlreadyExists (slapd assigns the {N}, so the DN never collides)
 		// but with 80 "only one monitor database allowed". So a failed ADD is
 		// judged by looking: if a monitor database now exists, the goal is met.
-		if err := guardedAdd(conn, monitorDBAddRequest()); err != nil {
+		if err := conn.Add(monitorDBAddRequest()); err != nil {
 			if dn, _, ferr := findMonitorDB(conn); ferr != nil || dn == "" {
 				return fmt.Errorf("add monitor database at %s: %w", host, err)
 			}
@@ -327,7 +291,7 @@ func ensureMonitorDatabase(ctx context.Context, conn *ldap.Conn, host string) er
 		log.Info("aligning the monitor database ACL", "host", host, "dn", dbDN, "from", acl)
 		mod := ldap.NewModifyRequest(dbDN, nil)
 		mod.Replace("olcAccess", []string{monitorDBACL})
-		if err := guardedModify(conn, mod); err != nil {
+		if err := conn.Modify(mod); err != nil {
 			return fmt.Errorf("set olcAccess on %s at %s: %w", dbDN, host, err)
 		}
 	}

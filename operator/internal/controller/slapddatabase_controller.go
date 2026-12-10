@@ -31,6 +31,7 @@ import (
 	ldap "github.com/go-ldap/ldap/v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -229,6 +230,21 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		LastTransitionTime: metav1.Now(),
 		ObservedGeneration: sd.Generation,
 	})
+	// A session-log value stored before ADR-056 is refused at admission now,
+	// and never applied: the init container gives the database its journal
+	// whatever the CR says. Said here, where a tunable the operator does not
+	// apply is said (ADR-024 R4). The per-pod work below may still overwrite
+	// this with a RecreateRequired, which asks for an action this does not.
+	if msg := sessionlogFieldsUnavailable(sd); msg != "" {
+		setCondition(&sd.Status.Conditions, metav1.Condition{
+			Type:               tunablesConvergedCondition,
+			Status:             metav1.ConditionFalse,
+			Reason:             reasonSessionlogSourceUnavailable,
+			Message:            msg,
+			LastTransitionTime: metav1.Now(),
+			ObservedGeneration: sd.Generation,
+		})
+	}
 
 	// Judge this database's declared RID segment, here rather than at step 10,
 	// and on every pass whether or not it replicates — see reconcileRIDSegment
@@ -254,9 +270,8 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Apply to every RW and RO pod. healthyPods are the pods whose per-pod
 	// reconcile completed: reconcileReplication writes syncrepl stanzas only
-	// to these — see the comment on its healthyPods parameter. startupObs
-	// carries one startup-only observation per READ-WRITE pod (ADR-034 R3).
-	appliedPods, failedPods, healthyPods, startupObs, purgeObs, authObs :=
+	// to these — see the comment on its healthyPods parameter.
+	appliedPods, failedPods, healthyPods, purgeObs, authObs :=
 		r.applyToPods(ctx, sc, sd, configPW, rootPW)
 
 	// Track whether any step was incomplete — forces requeue even if database
@@ -368,13 +383,9 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		sd.Status.DataObserved = true
 	}
 
-	// 10b. Publish StartupConfigConverged from what step 7 observed (ADR-034
-	//      R3). Observation only, like DataPresent: the change path is a pod
-	//      restart and the operator does not take it — restarting a provider
-	//      fleet is a topology event at every peer (ADR-016). The verdict is
-	//      recomputed wholly from this pass, so a restarted fleet clears it with
-	//      no special case (ADR-001).
-	setCondition(&sd.Status.Conditions, startupConfigConvergedFor(sd, startupObs))
+	// 10b. StartupConfigConverged was retired with the startup-only class
+	//      (ADR-056 decision 6). An older operator published it; it goes.
+	meta.RemoveStatusCondition(&sd.Status.Conditions, retiredStartupConfigCondition)
 
 	// 10c. Publish AccesslogPurgeConverged (ADR-037, ADR-024 R6). Observation
 	//      of what the per-pod pass above actually managed to write, plus the
@@ -424,19 +435,14 @@ func (r *SlapdDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 // applyToPods runs reconcilePodDatabase against every RW pod, then every RO
 // pod, and sorts them into applied and failed. healthyPods holds the applied
-// ones by name. startupObs carries one startup-only observation per READ-WRITE
-// pod (ADR-034 R3): allocated before the pod's reconcile and kept whatever that
-// reconcile returns, so a pod that could not be dialled leaves its observation
-// unassessed — which is how "we did not look" stays distinct from "we looked
-// and it differs". RO pods get none; they carry no syncprov overlay (ADR-019
-// R3), so there is nothing on them to compare.
+// ones by name.
 func (r *SlapdDatabaseReconciler) applyToPods(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
 	sd *ldapv1alpha1.SlapdDatabase,
 	configPW, rootPW string,
 ) (appliedPods, failedPods []string, healthyPods map[string]bool,
-	startupObs []startupConfigObservation, purgeObs []purgePhaseObservation,
+	purgeObs []purgePhaseObservation,
 	authObs []authorshipObservation,
 ) {
 	log := logf.FromContext(ctx)
@@ -455,7 +461,6 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 	replicas := declaredReplicas(sc)
 	headlessSvc := sc.Name + "-headless"
 	healthyPods = map[string]bool{}
-	startupObs = make([]startupConfigObservation, 0, replicas)
 	purgeObs = make([]purgePhaseObservation, 0, replicas)
 
 	// One rotation decision for the whole pass, from the same pure function the
@@ -469,12 +474,10 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 		podName := fmt.Sprintf("%s-%d", sc.Name, i)
 		host := fmt.Sprintf("%s.%s.%s.svc.%s",
 			podName, headlessSvc, sc.Namespace, r.ClusterDomain)
-		obs := startupConfigObservation{pod: podName}
 		pobs := purgePhaseObservation{pod: podName}
 		aobs := authorshipObservation{pod: podName}
-		err := r.reconcilePodDatabase(ctx, host, configPW, rootPW, sd, sc, false, i, &obs,
+		err := r.reconcilePodDatabase(ctx, host, configPW, rootPW, sd, sc, false, i,
 			rotation, &pobs, &aobs)
-		startupObs = append(startupObs, obs)
 		purgeObs = append(purgeObs, pobs)
 		authObs = append(authObs, aobs)
 		if err != nil {
@@ -496,10 +499,9 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 				podName, roHeadless, sc.Namespace, r.ClusterDomain)
 			// ordinal is unused for RO pods (serverID is RW-only), but the
 			// signature requires it. Neither observation applies: an RO pod
-			// carries no syncprov overlay (ADR-034) and no accesslog overlay at
-			// all (ADR-019 R3), so it has no purge phase to take and must never
-			// count toward either verdict.
-			if err := r.reconcilePodDatabase(ctx, host, configPW, rootPW, sd, sc, true, i, nil,
+			// carries no accesslog overlay at all (ADR-019 R3), so it has no
+			// purge phase to take and holds no authorship to recover.
+			if err := r.reconcilePodDatabase(ctx, host, configPW, rootPW, sd, sc, true, i,
 				rotation, nil, nil); err != nil {
 				log.Info("database reconcile skipped for read-only pod (will retry)",
 					"pod", podName, "err", err)
@@ -510,7 +512,7 @@ func (r *SlapdDatabaseReconciler) applyToPods(
 			}
 		}
 	}
-	return appliedPods, failedPods, healthyPods, startupObs, purgeObs, authObs
+	return appliedPods, failedPods, healthyPods, purgeObs, authObs
 }
 
 // reconcileSeed is step 8 for a database that still needs its seed. It
@@ -721,7 +723,6 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 	sc *ldapv1alpha1.SlapdCluster,
 	readOnly bool,
 	ordinal int32,
-	startupObs *startupConfigObservation,
 	rotation rotationPlan,
 	purgeObs *purgePhaseObservation,
 	authObs *authorshipObservation,
@@ -894,7 +895,7 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 
 	if !readOnly {
 		if dataDN, err = r.convergeProviderInfra(ctx, conn, host, dataDN, ensureDirs, sd, sc,
-			ordinal, wantsSyncProv, wantsAccesslog, startupObs, rotation, purgeObs); err != nil {
+			ordinal, wantsSyncProv, wantsAccesslog, rotation, purgeObs); err != nil {
 			return err
 		}
 	}
@@ -989,7 +990,6 @@ func (r *SlapdDatabaseReconciler) convergeProviderInfra(
 	sc *ldapv1alpha1.SlapdCluster,
 	ordinal int32,
 	wantsSyncProv, wantsAccesslog bool,
-	startupObs *startupConfigObservation,
 	rotation rotationPlan,
 	purgeObs *purgePhaseObservation,
 ) (string, error) {
@@ -1047,7 +1047,7 @@ func (r *SlapdDatabaseReconciler) convergeProviderInfra(
 		}
 	}
 	if wantsSyncProv {
-		if err := r.ensureSyncProvOverlay(ctx, conn, host, dataDN, sd, startupObs); err != nil {
+		if err := r.ensureSyncProvOverlay(ctx, conn, host, dataDN, sd); err != nil {
 			return dataDN, fmt.Errorf("ensure syncprov overlay at %s: %w", host, err)
 		}
 	}
@@ -1154,7 +1154,7 @@ func (r *SlapdDatabaseReconciler) createDatabase(
 		addReq.Attribute("olcReadOnly", []string{olcTrue})
 	}
 
-	if err := guardedAdd(conn, addReq); err != nil {
+	if err := conn.Add(addReq); err != nil {
 		return "", err
 	}
 
@@ -1204,7 +1204,7 @@ func (r *SlapdDatabaseReconciler) applyACLs(
 	log.Info("replacing ACL rules", "host", host, "rules", len(acls))
 	modReq := ldap.NewModifyRequest(dataDN, nil)
 	modReq.Replace("olcAccess", acls)
-	return guardedModify(conn, modReq)
+	return conn.Modify(modReq)
 }
 
 // aclsMatch returns true when the stored olcAccess values (with {N} prefixes)
@@ -1263,7 +1263,7 @@ func (r *SlapdDatabaseReconciler) applyIndices(
 	log.Info("adding indices", "host", host, "count", len(missing))
 	modReq := ldap.NewModifyRequest(dataDN, nil)
 	modReq.Add("olcDbIndex", missing)
-	return guardedModify(conn, modReq)
+	return conn.Modify(modReq)
 }
 
 // ── Seed Data ────────────────────────────────────────────────────────────────
@@ -1302,20 +1302,20 @@ func dataDBOverlays(conn *ldap.Conn, dataDN string) (hasAccesslog, hasSyncprov b
 // of whether it offers delta-sync. ensureAccesslogOverlay is the additional
 // step that opts a provider into delta-sync.
 //
-// Also converges olcSpSessionlog on every reconcile (ADR-022), which is why
-// this does not early-return on an already-present overlay: the sessionlog is
-// on by default, so an overlay added by an operator predating ADR-022 — or a
-// changed spec value, or a hand-edit — must be brought into line without
-// recreating the overlay.
+// Creates the overlay with neither olcSpSessionlog nor olcSpSessionlogSource
+// (ADR-056 decision 3). A delta-syncrepl database's session log is its own
+// journal, which the init container names offline at the pod's next start:
+// slapd cannot take the source on a running server, the Add of the overlay
+// entry included. A database without a journal gets no session log, and any
+// value an older operator left on it is not this function's to touch.
 //
-// Idempotent: checks for existing overlay before adding, and writes
-// olcSpSessionlog only when it differs from desired.
+// Idempotent: checks for an existing overlay before adding, then converges the
+// checkpoint, which is live-writable.
 func (r *SlapdDatabaseReconciler) ensureSyncProvOverlay(
 	ctx context.Context,
 	conn *ldap.Conn,
 	host, dataDN string,
 	sd *ldapv1alpha1.SlapdDatabase,
-	startupObs *startupConfigObservation,
 ) error {
 	log := logf.FromContext(ctx)
 
@@ -1323,9 +1323,6 @@ func (r *SlapdDatabaseReconciler) ensureSyncProvOverlay(
 	if err != nil {
 		return err
 	}
-
-	decision := desiredSessionlog(sd)
-	ops, sessionlog := decision.overlayCreationSessionlog()
 
 	if !hasSyncprov {
 		log.Info("adding syncprov overlay to data database", "host", host, "dataDN", dataDN)
@@ -1336,46 +1333,34 @@ func (r *SlapdDatabaseReconciler) ensureSyncProvOverlay(
 		if checkpoint := desiredSyncprovCheckpoint(sd); checkpoint != "" {
 			addReq.Attribute(attrOlcSpCheckpoint, []string{checkpoint})
 		}
-		if sessionlog {
-			addReq.Attribute("olcSpSessionlog", []string{strconv.Itoa(int(ops))})
-		}
-		if err := guardedAdd(conn, addReq); err != nil {
+		if err := conn.Add(addReq); err != nil {
 			if !ldap.IsErrorWithCode(err, ldap.LDAPResultEntryAlreadyExists) {
 				return fmt.Errorf("add syncprov overlay: %w", err)
 			}
 		}
 	}
 
-	return r.ensureSyncprovTunables(ctx, conn, host, dataDN,
-		desiredSyncprovCheckpoint(sd), decision, startupObs)
+	return ensureSyncprovCheckpoint(ctx, conn, host, dataDN, desiredSyncprovCheckpoint(sd))
 }
 
-// ensureSyncprovTunables converges the two tunables the operator owns on the
-// data DB's syncprov overlay: the in-memory sessionlog (ADR-022) and the
-// checkpoint interval (ADR-024 R4). One search, up to two writes.
-//
-// The checkpoint used to be written only into the overlay-creation addReq,
-// which meant a later spec edit was silently ignored on every pod whose overlay
-// already existed — the write-once anti-pattern ADR-024 R4 forbids. Both
-// attributes now follow the same observe/compare/write rule, on a live-modify
-// path verified not to crash or hang slapd.
+// ensureSyncprovCheckpoint converges the checkpoint interval on the data DB's
+// syncprov overlay (ADR-024 R4, ADR-045), on a live-modify path verified not
+// to crash or hang slapd.
 //
 // The overlay's real DN carries a {N} ordering prefix assigned by slapd, so it
 // is read back rather than reconstructed. No overlay means nothing to converge —
 // the caller's add either has not happened yet or was removed concurrently, and
 // the next reconcile handles it (ADR-001).
-func (r *SlapdDatabaseReconciler) ensureSyncprovTunables(
+func ensureSyncprovCheckpoint(
 	ctx context.Context,
 	conn *ldap.Conn,
 	host, dataDN string,
 	checkpoint string,
-	decision sessionlogDecision,
-	startupObs *startupConfigObservation,
 ) error {
 	sr, err := conn.Search(ldap.NewSearchRequest(
 		dataDN, ldap.ScopeSingleLevel, ldap.NeverDerefAliases,
 		0, 0, false, "(objectClass=olcSyncProvConfig)",
-		[]string{"olcSpSessionlog", attrOlcSpCheckpoint, startupAttrSessionlogSource}, nil,
+		[]string{attrOlcSpCheckpoint}, nil,
 	))
 	if err != nil {
 		return fmt.Errorf("search syncprov overlay under %s: %w", dataDN, err)
@@ -1383,283 +1368,8 @@ func (r *SlapdDatabaseReconciler) ensureSyncprovTunables(
 	if len(sr.Entries) == 0 {
 		return nil
 	}
-	overlayDN := sr.Entries[0].DN
-
-	// The startup-only half of this overlay, OBSERVED off the search that was
-	// already happening — no second pass, no second connection (ADR-034 R3).
-	// Nothing below may act on it: olcSpSessionlogSource is a double free on
-	// every online path, and the guard would refuse the write anyway.
-	liveSource := sr.Entries[0].GetEqualFoldAttributeValues(startupAttrSessionlogSource)
-	observeStartupConfig(startupObs, decision, liveSource)
-
-	if err := r.ensureSyncprovSessionlog(ctx, conn, host, overlayDN,
-		sr.Entries[0].GetEqualFoldAttributeValues("olcSpSessionlog"),
-		decision, anyNonBlank(liveSource)); err != nil {
-		return err
-	}
-
-	return ensureOverlayAttr(ctx, conn, host, overlayDN, attrOlcSpCheckpoint,
+	return ensureOverlayAttr(ctx, conn, host, sr.Entries[0].DN, attrOlcSpCheckpoint,
 		sr.Entries[0].GetEqualFoldAttributeValues(attrOlcSpCheckpoint), checkpoint)
-}
-
-// defaultSyncprovSessionlogOps is the sessionlog size the operator applies when
-// spec.replication.syncprovSessionlog is unset (ADR-022). One entry is a CSN, an
-// entryUUID and an op tag, so 5000 of them stay well under a megabyte resident.
-const defaultSyncprovSessionlogOps int32 = 5000
-
-// sessionlogKind is WHERE this database wants its data DB's syncprov session
-// log, which ADR-034 made a question of its own: the log is no longer only a
-// size.
-type sessionlogKind int
-
-const (
-	// sessionlogKindNone — no session log at all (syncprovSessionlog: 0).
-	// OpenLDAP's own out-of-the-box behaviour.
-	sessionlogKindNone sessionlogKind = iota
-	// sessionlogKindInMemory — olcSpSessionlog at Ops operations, the ADR-022
-	// default. A live-writable attribute.
-	sessionlogKindInMemory
-	// sessionlogKindAccesslog — olcSpSessionlogSource pointed at SourceDN, this
-	// database's own change journal, and NO olcSpSessionlog. Startup-only: the
-	// attribute reaches cn=config through the init container's offline
-	// convergence, never over LDAP (ADR-034 R1/R2).
-	sessionlogKindAccesslog
-)
-
-// sessionlogDecision is the resolved answer for one database. Ops is meaningful
-// for sessionlogKindInMemory only, SourceDN for sessionlogKindAccesslog only;
-// both are zero otherwise, so a consumer that reads the wrong one gets nothing
-// rather than a stale number.
-type sessionlogDecision struct {
-	Kind     sessionlogKind
-	Ops      int32
-	SourceDN string
-}
-
-// desiredSessionlog resolves spec.replication.syncprovSessionlogSource and
-// spec.replication.syncprovSessionlog into the one session log this database
-// wants (ADR-022 for the size, ADR-034 for the place):
-//
-//   - source Accesslog → sourced from cn=accesslog-<CR name> (ADR-019 R1). The
-//     source REPLACES the in-memory log rather than merely outranking it: slapd
-//     calls both at once wasteful and an admission rule refuses the
-//     combination. Replaces, though, is not the same as "is already gone" — the
-//     swap happens at the pod's restart, and planSessionlog is what keeps the
-//     in-memory log in place until the replacement has actually arrived.
-//   - syncprovSessionlog 0 → no session log at all.
-//   - otherwise → the in-memory log, at the field's value or the operator
-//     default when unset.
-//
-// Pure. Applies to the DATA database's syncprov overlay only — an accesslog
-// DB's syncprov must never carry a session log of its own (ADR-022), which is a
-// different thing from being the SOURCE of the data DB's one.
-func desiredSessionlog(sd *ldapv1alpha1.SlapdDatabase) sessionlogDecision {
-	src := sd.Spec.Replication.SyncprovSessionlogSource
-	accesslog := sessionlogDecision{
-		Kind:     sessionlogKindAccesslog,
-		SourceDN: ldapv1alpha1.AccesslogSuffix(sd.Name),
-	}
-
-	// An EXPLICIT Accesslog outranks everything below, including
-	// syncprovSessionlog 0: the user named a source, which is a louder
-	// statement than a size of zero.
-	if src == ldapv1alpha1.SyncprovSessionlogSourceAccesslog {
-		return accesslog
-	}
-
-	ops := defaultSyncprovSessionlogOps
-	if sd.Spec.Replication.SyncprovSessionlog != nil {
-		ops = *sd.Spec.Replication.SyncprovSessionlog
-	}
-	if ops <= 0 {
-		// ADR-022's explicit "no session log at all". The default below must
-		// not reach past it and hand the user the thing they switched off —
-		// a default fills a silence, it does not overrule a statement.
-		return sessionlogDecision{Kind: sessionlogKindNone}
-	}
-
-	// UNSET now means Accesslog (ADR-034 amendment). The in-memory log does not
-	// survive a restart, so a consumer reconnecting after one falls outside the
-	// window and takes a full refresh it did not need; the journal is already
-	// on disk and already written. InMemory remains available by name, and is
-	// what to set if the journal is unusually small or the restart case does
-	// not matter.
-	if src == ldapv1alpha1.SyncprovSessionlogSourceInMemory {
-		return sessionlogDecision{Kind: sessionlogKindInMemory, Ops: ops}
-	}
-	return accesslog
-}
-
-// inMemoryOps is the in-memory half of a decision already in hand: the
-// operation count, and whether olcSpSessionlog is what this database wants.
-//
-// Both non-InMemory outcomes report false, for the same reason by different
-// routes — sessionlogKindNone never had a log, sessionlogKindAccesslog has one
-// somewhere the operator may not write. What this does NOT say is when the
-// in-memory log may actually be taken away: that depends on whether the
-// replacement has reached the pod yet, which only planSessionlog knows.
-//
-// The one derivation: a caller holding a sessionlogDecision must never
-// recompute these two scalars beside it, or a signature carrying all three
-// could disagree with itself about whether olcSpSessionlog is wanted.
-func (d sessionlogDecision) inMemoryOps() (int32, bool) {
-	return d.Ops, d.Kind == sessionlogKindInMemory
-}
-
-// overlayCreationSessionlog is the in-memory log a FRESHLY created syncprov
-// overlay must carry — a different question from inMemoryOps, and the reason it
-// is a second method rather than the same one.
-//
-// A database that declares the accesslog source cannot have it at creation:
-// every online path through sp_cf_gen is the double free, the Add of the
-// overlay entry included (ADR-034 context, fact 1), and guardedAdd refuses the
-// attribute for exactly that reason. The attribute arrives at the pod's next
-// start, from the init container's offline converger.
-//
-// So the overlay is created with the in-memory DEFAULT standing in, and the
-// converger swaps the two offline. The alternative — create it with no session
-// log at all — leaves a brand-new pod serving every reconnect from the
-// present-phase path until somebody restarts it, which is the gap this
-// milestone exists to close.
-func (d sessionlogDecision) overlayCreationSessionlog() (int32, bool) {
-	if d.Kind == sessionlogKindAccesslog {
-		return defaultSyncprovSessionlogOps, true
-	}
-	return d.inMemoryOps()
-}
-
-// anyNonBlank reports whether a live cn=config attribute has a value at all,
-// ignoring values that are only whitespace.
-func anyNonBlank(values []string) bool {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// sessionlogAction is what planSessionlog decided to do with olcSpSessionlog.
-type sessionlogAction int
-
-const (
-	sessionlogNoop sessionlogAction = iota
-	sessionlogSet
-	sessionlogRemove
-	// sessionlogLeave — do not touch olcSpSessionlog, because removing or
-	// setting it right now would leave the database with the wrong NUMBER of
-	// session logs rather than the wrong size of one.
-	sessionlogLeave
-)
-
-// planSessionlog compares the live olcSpSessionlog values against desired and
-// returns the single write needed, if any. Pure — the LDAP half only executes
-// the verdict.
-//
-// It is given the POD'S live state, not the spec alone, because the two halves
-// of a handover land at different moments. olcSpSessionlog is live-writable;
-// olcSpSessionlogSource is not and cannot arrive before the pod's next start
-// (ADR-034). Deciding from the spec alone therefore removes the in-memory log
-// the instant the field is set and leaves the database with NO session log of
-// any kind until a restart a human schedules and may never take — every
-// consumer that falls behind in that window paying a full present-phase
-// refresh, the storm class ADR-022 exists to avoid.
-//
-// So the rule is a handover, never a drop: the database always has exactly one
-// session log, and this function never returns the write that would give it
-// none or two. sourceLive is what makes that decidable —
-//
-//	declared    source live   verdict
-//	Accesslog   no            leave: the in-memory log is the only one there is
-//	Accesslog   yes           remove: the handover completed on this pod
-//	InMemory    yes           leave: the sourced log is still serving
-//	InMemory    no            converge it, exactly as ADR-022 always did
-//
-// A live value that does not parse as an integer is treated as differing, not
-// as an error: cn=config holds whatever was last written there, and converging
-// it is the point.
-func planSessionlog(
-	current []string, decision sessionlogDecision, sourceLive bool,
-) (sessionlogAction, string) {
-	if decision.Kind == sessionlogKindAccesslog {
-		// The sourced log is what this database wants. Until the pod carries
-		// it, the in-memory one stays whatever it is — including absent, which
-		// is a gap only a restart can close either way.
-		if !sourceLive {
-			return sessionlogLeave, ""
-		}
-		if len(current) == 0 {
-			return sessionlogNoop, ""
-		}
-		return sessionlogRemove, ""
-	}
-
-	// The spec wants the in-memory log (or none), but this pod still runs the
-	// sourced one: the reverse handover, equally unfinished. Writing an
-	// in-memory log now would make two, and removing one would be acting on a
-	// database whose session log is not the attribute we are looking at. Both
-	// resolve themselves when the source goes, at the restart.
-	if sourceLive {
-		return sessionlogLeave, ""
-	}
-
-	ops, enabled := decision.inMemoryOps()
-	if !enabled {
-		if len(current) == 0 {
-			return sessionlogNoop, ""
-		}
-		return sessionlogRemove, ""
-	}
-	want := strconv.Itoa(int(ops))
-	if len(current) == 1 {
-		if live, err := strconv.Atoi(strings.TrimSpace(current[0])); err == nil && live == int(ops) {
-			return sessionlogNoop, ""
-		}
-	}
-	return sessionlogSet, want
-}
-
-// ensureSyncprovSessionlog aligns olcSpSessionlog on the data DB's syncprov
-// overlay to what planSessionlog wants. Same shape as ensureAccesslogACL:
-// observe, compare, write only on a difference.
-//
-// The overlay DN and its current values are read by the caller
-// (ensureSyncprovTunables), which converges the checkpoint off the same search.
-func (r *SlapdDatabaseReconciler) ensureSyncprovSessionlog(
-	ctx context.Context,
-	conn *ldap.Conn,
-	host, overlayDN string,
-	current []string,
-	decision sessionlogDecision,
-	sourceLive bool,
-) error {
-	log := logf.FromContext(ctx)
-
-	action, value := planSessionlog(current, decision, sourceLive)
-	if action == sessionlogNoop || action == sessionlogLeave {
-		return nil
-	}
-
-	modReq := ldap.NewModifyRequest(overlayDN, nil)
-	switch action {
-	case sessionlogSet:
-		log.Info("setting syncprov sessionlog on data database",
-			"host", host, "dn", overlayDN, "ops", value)
-		modReq.Replace("olcSpSessionlog", []string{value})
-	case sessionlogRemove:
-		log.Info("removing syncprov sessionlog from data database",
-			"host", host, "dn", overlayDN)
-		modReq.Delete("olcSpSessionlog", nil)
-	case sessionlogNoop, sessionlogLeave:
-		return nil
-	}
-	if err := guardedModify(conn, modReq); err != nil {
-		if action == sessionlogRemove && ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchAttribute) {
-			return nil
-		}
-		return fmt.Errorf("set olcSpSessionlog on %s: %w", overlayDN, err)
-	}
-	return nil
 }
 
 // ensureAccesslogOverlay adds the accesslog overlay to the data DB's
@@ -1705,7 +1415,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogOverlay(
 		if purge != "" {
 			addReq.Attribute("olcAccessLogPurge", []string{purge})
 		}
-		addErr := guardedAdd(conn, addReq)
+		addErr := conn.Add(addReq)
 		// Attempt, then report (ADR-037, PURGE-ROTATION-PLAN Phase 3). A stock
 		// slapd refuses the phase at config-parse time and takes the WHOLE add
 		// down with it, so this retry is not an optimisation: without it a
@@ -1719,7 +1429,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogOverlay(
 				"host", host, "dataDN", dataDN, "wanted", purge, "fallback", pp.Fallback)
 			markPurgePhaseUnsupported(obs)
 			addReq.Attributes = replacePurgeAttr(addReq.Attributes, pp.Fallback)
-			addErr = guardedAdd(conn, addReq)
+			addErr = conn.Add(addReq)
 		}
 		if addErr != nil {
 			if !ldap.IsErrorWithCode(addErr, ldap.LDAPResultEntryAlreadyExists) {
@@ -1805,7 +1515,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogPurge(
 	// here on, whichever way the write goes. Every earlier return — the dial,
 	// the bind, this search — leaves the observation unassessed, which is how
 	// "we did not look" stays distinct from "we looked and it differs"
-	// (ADR-025, carried over from the ADR-034 observation).
+	// (ADR-025's rule).
 	markPurgeAssessed(obs)
 
 	live := sr.Entries[0].GetEqualFoldAttributeValues(attrOlcAccessLogPurge)
@@ -1907,7 +1617,7 @@ func (r *SlapdDatabaseReconciler) ensureModulesLoaded(
 		"dn", entry.DN, "modules", missing)
 	modReq := ldap.NewModifyRequest(entry.DN, nil)
 	modReq.Add("olcModuleLoad", missing)
-	if err := guardedModify(conn, modReq); err != nil {
+	if err := conn.Modify(modReq); err != nil {
 		if !ldap.IsErrorWithCode(err, ldap.LDAPResultAttributeOrValueExists) {
 			return fmt.Errorf("add olcModuleLoad %v: %w", missing, err)
 		}
@@ -2007,7 +1717,7 @@ func (r *SlapdDatabaseReconciler) ensureServerIDs(
 		"current", current, "desired", desired)
 	modReq := ldap.NewModifyRequest("cn=config", nil)
 	modReq.Replace("olcServerID", desired)
-	if err := guardedModify(conn, modReq); err != nil {
+	if err := conn.Modify(modReq); err != nil {
 		return fmt.Errorf("replace olcServerID: %w", err)
 	}
 	return nil
@@ -2115,7 +1825,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogDB(
 			addReq.Attribute("olcDbNoSync", []string{olcTrue})
 		}
 		addReq.Attribute("olcDbCheckpoint", []string{defaultAccesslogCheckpoint})
-		if err := guardedAdd(conn, addReq); err != nil {
+		if err := conn.Add(addReq); err != nil {
 			if !ldap.IsErrorWithCode(err, ldap.LDAPResultEntryAlreadyExists) {
 				return fmt.Errorf("add accesslog DB %s: %w", logSuffix, err)
 			}
@@ -2215,7 +1925,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogDB(
 		if cp := desiredAccesslogSyncprovCheckpoint(sd); cp != "" {
 			addReq.Attribute(attrOlcSpCheckpoint, []string{cp})
 		}
-		if err := guardedAdd(conn, addReq); err != nil {
+		if err := conn.Add(addReq); err != nil {
 			if !ldap.IsErrorWithCode(err, ldap.LDAPResultEntryAlreadyExists) {
 				return fmt.Errorf("add syncprov overlay to accesslog DB: %w", err)
 			}
@@ -2265,14 +1975,14 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogSyncprovCheckpoint(
 		log.Info("converging accesslog syncprov checkpoint", "host", host, "dn", overlayDN, "value", value)
 		mod := ldap.NewModifyRequest(overlayDN, nil)
 		mod.Replace(attrOlcSpCheckpoint, []string{value})
-		if err := guardedModify(conn, mod); err != nil {
+		if err := conn.Modify(mod); err != nil {
 			return fmt.Errorf("set %s on %s: %w", attrOlcSpCheckpoint, overlayDN, err)
 		}
 	case overlayAttrRemove:
 		log.Info("removing accesslog syncprov checkpoint", "host", host, "dn", overlayDN)
 		mod := ldap.NewModifyRequest(overlayDN, nil)
 		mod.Delete(attrOlcSpCheckpoint, nil)
-		if err := guardedModify(conn, mod); err != nil {
+		if err := conn.Modify(mod); err != nil {
 			return fmt.Errorf("remove %s on %s: %w", attrOlcSpCheckpoint, overlayDN, err)
 		}
 	}
@@ -2338,7 +2048,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogIndices(
 	log.Info("adding missing accesslog indices", "host", host, "dn", dbDN, "add", missing)
 	modReq := ldap.NewModifyRequest(dbDN, nil)
 	modReq.Add("olcDbIndex", missing)
-	return guardedModify(conn, modReq)
+	return conn.Modify(modReq)
 }
 
 // accesslogACL, and every other spelling of a replication identity, lives in
@@ -2372,7 +2082,7 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogACL(
 	log.Info("setting accesslog DB ACL", "host", host, "dn", dbDN)
 	modReq := ldap.NewModifyRequest(dbDN, nil)
 	modReq.Replace("olcAccess", desired)
-	if err := guardedModify(conn, modReq); err != nil {
+	if err := conn.Modify(modReq); err != nil {
 		return fmt.Errorf("set olcAccess on %s: %w", dbDN, err)
 	}
 	return nil
@@ -3592,7 +3302,7 @@ func (r *SlapdDatabaseReconciler) applySyncreplToPod(
 	if mmChanged {
 		modReq.Replace("olcMultiProvider", []string{mirrorMode})
 	}
-	return guardedModify(conn, modReq)
+	return conn.Modify(modReq)
 }
 
 // syncreplMatch compares current and desired syncrepl stanzas (RID-based, order-insensitive).
@@ -4061,8 +3771,8 @@ const (
 
 // planOverlayAttr compares an overlay attribute's live values against the
 // desired one and returns the single write needed, if any. Pure — the LDAP half
-// only executes the verdict. Generalises planSessionlog (ADR-022) to the
-// string-valued overlay tunables: olcAccessLogPurge and olcSpCheckpoint.
+// only executes the verdict. Used for the string-valued overlay tunables:
+// olcAccessLogPurge and olcSpCheckpoint.
 //
 // An empty want means the attribute should not be present. Comparison
 // normalises whitespace on both sides, because slapd echoes these values back
@@ -4104,8 +3814,8 @@ func normalizeOverlayAttrValue(v string) string {
 // caller passes the DN it read back rather than one it reconstructed. Both
 // attributes handled here were verified live-modifiable on a running slapd
 // before being converged at all — the precondition ADR-024's amendments made
-// mandatory for this class, after olcDbMaxSize was found to segfault and
-// olcIdleTimeout to hang on exactly this kind of write.
+// mandatory for this class, after olcDbMaxSize was found to segfault on
+// exactly this kind of write.
 func ensureOverlayAttr(
 	ctx context.Context,
 	conn *ldap.Conn,
@@ -4134,7 +3844,7 @@ func ensureOverlayAttr(
 		return nil
 	}
 
-	if err := guardedModify(conn, modReq); err != nil {
+	if err := conn.Modify(modReq); err != nil {
 		if action == overlayAttrRemove && ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchAttribute) {
 			return nil
 		}

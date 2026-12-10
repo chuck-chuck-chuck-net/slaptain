@@ -598,93 +598,61 @@ spec:
                     type: string
                   syncprovSessionlog:
                     description: |-
-                      syncprovSessionlog sizes the syncprov overlay's in-memory session log on
-                      this database's *data* DB, in operations (olcSpSessionlog). The session
-                      log lets a reconnecting consumer whose cookie is still inside the window
-                      be answered from memory instead of a present-phase scan of the whole
-                      database.
+                      syncprovSessionlog would size an in-memory syncprov session log on this
+                      database's data DB (olcSpSessionlog). It must be left unset.
 
-                      Three states:
-                        - unset (nil) — the operator applies its default of 5000 operations
-                          whenever this database's data DB gets a syncprov overlay. This is the
-                          normal case; the default is on.
-                        - 0 — disabled. No olcSpSessionlog is written, and an existing one is
-                          removed. OpenLDAP's own out-of-the-box behaviour.
-                        - >0 — that operation count.
+                      A delta-syncrepl database takes its session log from its own change
+                      journal (see syncprovSessionlogSource), and slapd cannot change a
+                      database's session log on a running server, so the in-memory log is not
+                      offered: any value is refused at admission. Sizes return when slapd can
+                      change the session log on a running server (ADR-056).
 
-                      Never applied to an accesslog database's syncprov overlay: there a
-                      session log would displace the minCSN guard and turn a loud
-                      REFRESH_REQUIRED into silent under-replication. See ADR-022 for the
-                      placement rule, the cost model behind the default, and the limits (the
-                      log is in-memory, so empty after a restart, and self-wiping on
-                      refresh-phase traffic).
+                      An object stored with a value before this rule is reported on the
+                      TunablesConverged condition (reason SessionlogSourceUnavailable) and the
+                      value is not applied.
                     format: int32
-                    minimum: 0
                     type: integer
+                    x-kubernetes-validations:
+                    - message: 'spec.replication.syncprovSessionlog must be left unset:
+                        a delta-syncrepl database takes its session log from its own
+                        journal. Sizes for an in-memory session log return when slapd
+                        can change the session log on a running server (ADR-056).'
+                      rule: "false"
                   syncprovSessionlogSource:
                     description: |-
-                      syncprovSessionlogSource chooses WHERE the data DB's syncprov session log
-                      lives. Two values:
+                      syncprovSessionlogSource says where the data DB's syncprov session log
+                      lives. Unset or Accesslog, which mean the same thing: a delta-syncrepl
+                      database answers a reconnecting consumer from its own change journal,
+                      cn=accesslog-<name of this SlapdDatabase> (olcSpSessionlogSource on the
+                      data DB's syncprov overlay), which is already on disk and survives a
+                      restart. A database without a journal (replication.enabled false, or
+                      deltaSync false) has no session log, and Accesslog is refused there.
 
-                        - InMemory (the default; also what an unset field means) — the
-                          in-memory log sized by syncprovSessionlog above. A second copy of the
-                          recent history in RAM, empty again after a restart.
-                        - Accesslog — the log REPLACES the in-memory one.
-                          olcSpSessionlogSource on the data DB's syncprov overlay names this
-                          database's own accesslog DB (cn=accesslog-<name of this
-                          SlapdDatabase>, ADR-019 R1), so syncprov answers a reconnecting
-                          consumer from the change journal that already exists on disk and
-                          survives a restart. Requires replication.enabled and deltaSync — with
-                          no accesslog database there is nothing to source from — and excludes
-                          syncprovSessionlog, which must be unset or 0 (both at once is the
-                          combination slapd itself calls wasteful).
+                      The init container sets the source at every pod start, from the pod's
+                      own configuration, because slapd cannot set it on a running server. A
+                      database added to a running pod therefore gets its session log at that
+                      pod's next restart; until then a consumer that falls back from the
+                      journal costs the provider a present phase, never data.
 
-                      Replaces, and the two are exchanged at the pod's restart, in one offline
-                      write: the database is never left without a session log. Until the
-                      replacement is actually on the pod the in-memory log stays exactly where
-                      it is, because dropping it at the moment you edit this field would leave
-                      every reconnecting consumer taking a full refresh for as long as the
-                      restart is outstanding — which may be forever, since nothing restarts the
-                      pod for you.
+                      InMemory is refused at admission. It returns when slapd can change the
+                      session log on a running server (ADR-056). An object stored with it
+                      before this rule is reported on the TunablesConverged condition (reason
+                      SessionlogSourceUnavailable), and the database gets its journal anyway.
 
                       NOT the same thing as a session log ON the accesslog database, which
-                      ADR-022 still forbids: that one would displace the minCSN guard and turn a
-                      loud REFRESH_REQUIRED into silent under-replication. This is the DATA DB's
-                      session log being READ FROM the journal — a different attribute on a
-                      different database.
-
-                      STARTUP-ONLY (ADR-034 R2). Writing olcSpSessionlogSource to a running
-                      slapd is a double free in every released version — 2.5.20 through 2.7.1
-                      and master carry byte-identical code, so there is nothing to upgrade to —
-                      and it has already killed two live providers. The operator therefore NEVER
-                      writes this attribute over LDAP, neither as a Modify nor inside the Add of
-                      the overlay entry (slapd takes the online path for both). It reaches
-                      cn=config only through the init container's offline convergence at pod
-                      start, when nothing holds the configuration open (ADR-034 R1).
-
-                      The consequence for you: editing this field changes nothing on a running
-                      pod. The operator reports the divergence as
-                      StartupConfigConverged=False/RestartRequired, naming the pods, and leaves
-                      the restart to you (ADR-034 R3) — restarting a provider fleet is a
-                      topology event at every peer, and a tunable edit must not trigger one
-                      behind your back. A cluster's first generation of pods likewise does not
-                      carry the attribute; it runs the in-memory log until then, and one
-                      restart later the two are swapped.
-
-                      UNSET MEANS Accesslog since 0.5.0. The in-memory log does not survive a
-                      restart, so a consumer that reconnects after one is outside the window
-                      and takes a full-DIT refresh it did not need; the journal is already on
-                      disk and already written, so sourcing from it costs no additional write
-                      and survives. Set InMemory by name for the old behaviour.
-
-                      One interaction worth knowing: `syncprovSessionlog: 0` is ADR-022's "no
-                      session log at all" and this default does NOT reach past it — a default
-                      fills a silence, it does not overrule a statement. An EXPLICIT Accesslog
-                      does outrank a 0, because naming a source is the louder of the two.
+                      ADR-022 forbids: this is the DATA DB's session log being READ FROM the
+                      journal.
                     enum:
                     - InMemory
                     - Accesslog
                     type: string
+                    x-kubernetes-validations:
+                    - message: 'spec.replication.syncprovSessionlogSource admits only
+                        Accesslog (or unset, which means the same): a delta-syncrepl
+                        database takes its session log from its own journal. InMemory
+                        returns when slapd can change the session log on a running
+                        server (ADR-056).'
+                      rule: self == 'Accesslog'
                 type: object
               rootDN:
                 description: |-
@@ -801,12 +769,6 @@ spec:
             - message: 'spec.seed and spec.bootstrapFrom are mutually exclusive: a
                 restore replaces seeding. Set at most one.'
               rule: '!(has(self.seed) && has(self.bootstrapFrom))'
-            - message: 'spec.replication.syncprovSessionlogSource=Accesslog excludes
-                an in-memory session log: clear spec.replication.syncprovSessionlog
-                or set it to 0.'
-              rule: '!has(self.replication.syncprovSessionlogSource) || self.replication.syncprovSessionlogSource
-                != ''Accesslog'' || !has(self.replication.syncprovSessionlog) || self.replication.syncprovSessionlog
-                == 0'
             - message: 'spec.replication.syncprovSessionlogSource=Accesslog requires
                 replication.enabled and deltaSync: with no accesslog database there
                 is nothing to source the session log from.'

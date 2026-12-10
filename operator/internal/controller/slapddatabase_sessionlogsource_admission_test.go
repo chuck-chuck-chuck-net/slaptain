@@ -22,22 +22,12 @@ import (
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
-// ADR-034: syncprovSessionlogSource=Accesslog has two preconditions that are
-// cheap to state and expensive to discover later.
-//
-// The in-memory log must be gone, because the two together are what slapd
-// itself calls wasteful — and because the field is STARTUP-ONLY: the operator
-// never writes olcSpSessionlogSource to a running server, so a spec that asks
-// for both resolves to one of them and the user would have no way to see which
-// until a restart.
-//
-// And there must BE an accesslog database to source from. replication.enabled
-// plus deltaSync is exactly the condition under which the operator creates
-// cn=accesslog-<name>; without it the attribute would name a backend that is
-// absent at startup, and syncprov_db_open returns -1 on that — an UNBOOTABLE
-// pod (ADR-034 R4, the failure shape ADR-026 exists for). Admission is the only
-// place to catch it where the cost is a rejected kubectl apply rather than a
-// pod that comes back from its next restart dead.
+// ADR-056 decision 4: slapd cannot change a database's session log on a
+// running server, so a delta-syncrepl database takes its journal and nothing
+// else. syncprovSessionlogSource admits unset or Accesslog, syncprovSessionlog
+// admits unset only, and each refusal says the other values return when slapd
+// can make the change live. Accesslog still requires the two switches that
+// produce the journal (replication.enabled and deltaSync).
 //
 // These specs run against the REAL CRD envtest installed, so they also answer
 // whether the rules install at all: a CEL expression the API server rejects
@@ -78,69 +68,56 @@ func dbWithSessionlogSource(
 	}
 }
 
-var _ = Describe("syncprovSessionlogSource admission (ADR-034)", func() {
+var _ = Describe("syncprovSessionlogSource and syncprovSessionlog admission (ADR-056)", func() {
 	ctx := context.Background()
 	i := func(v int32) *int32 { return &v }
 	b := func(v bool) *bool { return &v }
 
-	It("admits a database that names no source at all", func() {
-		// The proof that the rules INSTALLED: every existing SlapdDatabase in
-		// the world omits this field, and a CEL expression the API server
-		// refused would take this create down with it.
+	It("admits a database that sets neither field", func() {
+		// The proof that the rules INSTALLED.
 		ns := sessionlogSourceNamespace(ctx)
 		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns, "", nil, nil, nil))).To(Succeed())
-	})
-
-	It("admits an absent source alongside an in-memory sessionlog", func() {
-		// The combination the first rule forbids is legal in every shape that
-		// does not ask for the accesslog source — a rule that tripped on an
-		// ABSENT field would break the common case.
-		ns := sessionlogSourceNamespace(ctx)
-		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns, "", i(5000), nil, nil))).To(Succeed())
-	})
-
-	It("admits InMemory alongside an in-memory sessionlog", func() {
-		ns := sessionlogSourceNamespace(ctx)
-		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns,
-			ldapv1alpha1.SyncprovSessionlogSourceInMemory, i(5000), nil, nil))).To(Succeed())
 	})
 
 	It("admits Accesslog on a replicated delta-sync database", func() {
 		ns := sessionlogSourceNamespace(ctx)
 		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns,
-			ldapv1alpha1.SyncprovSessionlogSourceAccesslog, nil, nil, nil))).To(Succeed())
-	})
-
-	It("admits Accesslog with an explicit sessionlog of 0", func() {
-		// 0 means "no in-memory log", which is precisely what the source
-		// requires — refusing it would make the explicit spelling illegal
-		// while the implicit one passes.
-		ns := sessionlogSourceNamespace(ctx)
-		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns,
-			ldapv1alpha1.SyncprovSessionlogSourceAccesslog, i(0), nil, nil))).To(Succeed())
-	})
-
-	It("admits Accesslog with replication and deltaSync set explicitly true", func() {
-		ns := sessionlogSourceNamespace(ctx)
-		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns,
 			ldapv1alpha1.SyncprovSessionlogSourceAccesslog, nil, b(true), b(true)))).To(Succeed())
 	})
+
+	It("admits a database excluded from replication that sets neither field", func() {
+		ns := sessionlogSourceNamespace(ctx)
+		Expect(k8sClient.Create(ctx, dbWithSessionlogSource(ns, "", nil, b(false), nil))).To(Succeed())
+	})
+
+	It("refuses InMemory, saying when it returns", func() {
+		ns := sessionlogSourceNamespace(ctx)
+		err := k8sClient.Create(ctx, dbWithSessionlogSource(ns,
+			ldapv1alpha1.SyncprovSessionlogSourceInMemory, nil, nil, nil))
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("syncprovSessionlogSource"))
+		Expect(err.Error()).To(ContainSubstring("running server"))
+		Expect(err.Error()).To(ContainSubstring("ADR-056"))
+	})
+
+	DescribeTable("refuses any syncprovSessionlog, saying when it returns",
+		func(v int32) {
+			ns := sessionlogSourceNamespace(ctx)
+			err := k8sClient.Create(ctx, dbWithSessionlogSource(ns, "", i(v), nil, nil))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("syncprovSessionlog"))
+			Expect(err.Error()).To(ContainSubstring("running server"))
+			Expect(err.Error()).To(ContainSubstring("ADR-056"))
+		},
+		Entry("5000", int32(5000)),
+		Entry("0", int32(0)),
+	)
 
 	It("refuses an unknown source value", func() {
 		ns := sessionlogSourceNamespace(ctx)
 		err := k8sClient.Create(ctx, dbWithSessionlogSource(ns, "accesslog", nil, nil, nil))
 		Expect(err).To(HaveOccurred(),
-			"the enum is the first line of defence: a typo must not resolve to the default silently")
-	})
-
-	It("refuses Accesslog together with a non-zero in-memory sessionlog", func() {
-		ns := sessionlogSourceNamespace(ctx)
-		err := k8sClient.Create(ctx, dbWithSessionlogSource(ns,
-			ldapv1alpha1.SyncprovSessionlogSourceAccesslog, i(5000), nil, nil))
-		Expect(err).To(HaveOccurred(),
-			"asking for the accesslog source means the in-memory log is gone, not that it is also kept")
-		Expect(err.Error()).To(ContainSubstring("syncprovSessionlog"),
-			"the refusal must name the field to clear, not merely say the object is invalid")
+			"a typo must not resolve to the default silently")
 	})
 
 	It("refuses Accesslog on a database excluded from replication", func() {
@@ -148,14 +125,11 @@ var _ = Describe("syncprovSessionlogSource admission (ADR-034)", func() {
 		err := k8sClient.Create(ctx, dbWithSessionlogSource(ns,
 			ldapv1alpha1.SyncprovSessionlogSourceAccesslog, nil, b(false), nil))
 		Expect(err).To(HaveOccurred(),
-			"a non-replicated database has no accesslog DB, so the source would name an absent backend")
-		Expect(err.Error()).To(ContainSubstring("deltaSync"),
-			"the refusal must name the two switches that produce the accesslog database")
+			"a non-replicated database has no accesslog DB, so there is no journal to source from")
+		Expect(err.Error()).To(ContainSubstring("deltaSync"))
 	})
 
 	It("refuses Accesslog on a database with deltaSync off", func() {
-		// The half that the enabled check alone would miss: plain syncrepl
-		// replicates happily and creates no change journal at all.
 		ns := sessionlogSourceNamespace(ctx)
 		err := k8sClient.Create(ctx, dbWithSessionlogSource(ns,
 			ldapv1alpha1.SyncprovSessionlogSourceAccesslog, nil, nil, b(false)))

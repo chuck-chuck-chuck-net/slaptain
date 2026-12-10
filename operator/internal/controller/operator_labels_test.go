@@ -72,7 +72,6 @@ func TestClusterControllerLabelsEverythingItWrites(t *testing.T) {
 		{"reconcileHeadlessService", r.reconcileHeadlessService},
 		{"reconcileClusterIPService", r.reconcileClusterIPService},
 		{"reconcileDatabaseDirsConfigMap", r.reconcileDatabaseDirsConfigMap},
-		{"reconcileStartupConfigMap", r.reconcileStartupConfigMap},
 		{"reconcileStatefulSet", r.reconcileStatefulSet},
 		{"reconcileReadOnlyHeadlessService", r.reconcileReadOnlyHeadlessService},
 		{"reconcileReadOnlyService", r.reconcileReadOnlyService},
@@ -93,9 +92,9 @@ func TestClusterControllerLabelsEverythingItWrites(t *testing.T) {
 			t.Fatalf("list %T: %v", l, err)
 		}
 	}
-	// Counted so an empty list cannot pass: 1 Secret, 2 ConfigMaps, 4 Services, 2 StatefulSets.
-	if len(secrets.Items) != 1 || len(cms.Items) != 2 || len(svcs.Items) != 4 || len(stss.Items) != 2 {
-		t.Fatalf("wrote %d Secrets, %d ConfigMaps, %d Services, %d StatefulSets; want 1, 2, 4, 2",
+	// Counted so an empty list cannot pass: 1 Secret, 1 ConfigMap, 4 Services, 2 StatefulSets.
+	if len(secrets.Items) != 1 || len(cms.Items) != 1 || len(svcs.Items) != 4 || len(stss.Items) != 2 {
+		t.Fatalf("wrote %d Secrets, %d ConfigMaps, %d Services, %d StatefulSets; want 1, 1, 4, 2",
 			len(secrets.Items), len(cms.Items), len(svcs.Items), len(stss.Items))
 	}
 	for _, o := range secrets.Items {

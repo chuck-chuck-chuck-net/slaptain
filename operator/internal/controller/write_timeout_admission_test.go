@@ -27,13 +27,12 @@ import (
 )
 
 // spec.tuning.writeTimeout becomes olcWriteTimeout, a whole number of seconds
-// in which 0 means "never" (ADR-034 amendment 2026-12-06). So the field admits
+// in which 0 means "never" (ADR-056 decision 5). So the field admits
 // whole seconds of 1 or more and nothing else: a fraction has no representation
 // on the server, and a 0 would be a second spelling of leaving the field out.
 //
-// Checked at admission because the value otherwise travels through a ConfigMap
-// to an init container and is found wrong at a pod's next start, which may be
-// weeks after the apply.
+// Checked at admission because a value that got past it would be written to no
+// pod at all, and nothing else would say why.
 //
 // These specs run against the REAL CRD envtest installed, so the valid creates
 // also prove the rule installed at all.
@@ -56,7 +55,7 @@ func clusterWithTimeoutIn(ctx context.Context, d *time.Duration) *ldapv1alpha1.S
 	return sc
 }
 
-var _ = Describe("spec.tuning.writeTimeout is whole seconds, 1s or more (ADR-034)", func() {
+var _ = Describe("spec.tuning.writeTimeout is whole seconds, 1s or more (ADR-056)", func() {
 	ctx := context.Background()
 	dur := func(d time.Duration) *time.Duration { return &d }
 

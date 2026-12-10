@@ -238,18 +238,11 @@ type SlapdTLSConfig struct {
 
 // SlapdTuningConfig is the server-global tuning family: attributes that live on
 // cn=config itself rather than on a database (ADR-024 R6). All of them are
-// converged per pod on every reconcile — verified live on OpenLDAP 2.7.1, each
-// one takes an ldapmodify against a running slapd without incident — with one
-// exception.
+// converged per pod on every reconcile — verified live, each one takes an
+// ldapmodify against a running slapd without incident (writeTimeout
+// re-measured on 2.6.16, 2.7.1 and 2.7.2, ADR-056).
 //
-// writeTimeout is the exception: it is startup-only (ADR-034), converged
-// offline by the init container at each pod's start and never written to a
-// running slapd, because an ldapmodify of olcWriteTimeout against a running
-// slapd 2.7.1 HANGS the process outright. See ensureGlobalTunables for the
-// captured evidence.
-//
-// olcIdleTimeout hangs slapd the same way and is deliberately ABSENT. Offering
-// a field the operator cannot honour is what ADR-024 R4 forbids.
+// olcIdleTimeout is deliberately absent: nobody has needed it yet.
 //
 // The thread and buffer knobs the review also listed (olcThreads,
 // olcListenerThreads, olcConcurrency, olcSockbufMaxIncoming,
@@ -307,13 +300,10 @@ type SlapdTuningConfig struct {
 	// is slow to read its results. A consumer cut this way reconnects and
 	// resumes.
 	//
-	// It takes effect at each pod's NEXT START, read-write and read-only pods
-	// alike. A change of olcWriteTimeout on a running slapd hangs it, so the
-	// operator never writes it there: the init container sets it offline at
-	// pod start (ADR-034). Until a pod has restarted the SlapdCluster reports
-	// StartupConfigConverged=False/RestartRequired and names it; the operator
-	// does not restart pods. Clearing the field returns a pod to 0 at its next
-	// start in the same way.
+	// Converged live on every pod, read-write and read-only alike, with no
+	// restart; clearing the field returns each pod to 0. A change that
+	// arrives while a write is already blocked waits behind it, as every
+	// cn=config change does (ADR-056).
 	//
 	// Sizing: longer than the longest time a live consumer stops reading,
 	// measured or estimated on your own deployment. A consumer that is busy,
@@ -951,9 +941,8 @@ type SlapdClusterSpec struct {
 	// +optional
 	LogLevel *int32 `json:"logLevel,omitempty"`
 	// tuning holds the server-global tuning family — tool threads, the
-	// cluster-wide durability posture, the write timeout. Converged per pod,
-	// except writeTimeout, which takes effect at each pod's next start; see
-	// SlapdTuningConfig.
+	// cluster-wide durability posture, the write timeout. Converged per pod;
+	// see SlapdTuningConfig.
 	// +optional
 	Tuning SlapdTuningConfig `json:"tuning,omitempty"`
 	// backend configures the back-mdb BACKEND (olcBackend={0}mdb), as opposed

@@ -119,7 +119,7 @@ func (r *SlapdDatabaseReconciler) convergeReadOnly(
 	}
 	mod := ldap.NewModifyRequest(dataDN, nil)
 	mod.Replace("olcReadOnly", []string{want})
-	return guardedModify(conn, mod)
+	return conn.Modify(mod)
 }
 
 // evaluateAuthorship gathers the evidence for one held database on one pod and

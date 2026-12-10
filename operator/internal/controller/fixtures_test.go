@@ -25,18 +25,11 @@ const (
 	// testCustomRepo is a repository a user pinned explicitly, used wherever a
 	// test asserts that an explicit value outranks an operator-derived default.
 	testCustomRepo = "example.com/custom/slapd"
-	// testAccesslogDB is the journal database of testDBName (ADR-019).
-	testAccesslogDB = "cn=accesslog-example-db"
 
 	testDBName    = "example-db"
 	testDefaultDB = "default"
-	// testAccesslogRDN is the accesslog database naming the "default" data
-	// database (ADR-019); testAccesslogDN appends the throwaway suffix the
-	// startup-only comparison tests use, where the suffix carries no meaning.
-	testAccesslogRDN = "cn=accesslog-" + testDefaultDB
-	testAccesslogDN  = testAccesslogRDN + ",dc=x"
-	testDB2          = "db2"
-	testSuffix       = "dc=example,dc=org"
+	testDB2       = "db2"
+	testSuffix    = "dc=example,dc=org"
 
 	testPod0   = "slapd-0"
 	testPod1   = "slapd-1"
