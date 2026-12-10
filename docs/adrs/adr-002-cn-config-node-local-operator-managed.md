@@ -293,6 +293,9 @@ guessing at the root from `cn=Monitor`. Three reasons to drop it:
 The setting is offered as `SlapdCluster.spec.tuning.writeTimeout`, startup-only
 (ADR-034, amendment of the same date), with no default.
 
+> Since ADR-056 (2026-12-10) `writeTimeout` converges live, with no restart: the
+> live-modify hang was the pause freeze (ADR-024 amendment of 2026-12-10).
+
 **Measured on a three-site mesh with a real cut of one site's links,
 2026-12-06, one run per arm.**
 

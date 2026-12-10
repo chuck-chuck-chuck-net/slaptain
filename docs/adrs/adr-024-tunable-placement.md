@@ -594,3 +594,36 @@ slapd takes a change to it. The two are independent.
 `olcIdleTimeout` is unchanged: a live modify hangs slapd, nothing has asked for
 it since, and there is no field.
 
+
+## Amendment, 2026-12-10: the 2026-09-13 "hang" was the pause freeze; `olcWriteTimeout` is R1
+
+The amendment of 2026-09-13 recorded that a live modify of `olcIdleTimeout` or
+`olcWriteTimeout` hangs slapd: the modify's CSN queued and never graduating, no
+answer to an anonymous rootDSE read, `SIGTERM` waiting for operations to finish.
+**Re-measured 2026-12-10, it does not.** 688 live modifies (411 of
+`olcWriteTimeout`, 277 of `olcIdleTimeout`) on 2.7.1, 2.7.2 and 2.6.16, idle
+and under write load with a live consumer: 0 hangs, latency identical to
+control attributes. A value set live is in force on new and existing
+connections.
+
+What hangs is slapd's pause freeze (ADR-052): every `cn=config` modify waits
+for running operations, and a thread blocked writing to a consumer that
+stopped reading holds it, whatever attribute is written. With the
+`timeout=300` syncrepl stanzas present on 2026-09-13 (removed the same
+evening), a control attribute reproduces all three recorded symptoms. This is
+strongly indicated, not proven: the clusters of that day no longer exist.
+
+Consequences:
+
+- **`olcWriteTimeout` moves to R1.** `spec.tuning.writeTimeout` converges live
+  on every pod, read-write and read-only, with no restart (ADR-056 decision 5).
+  The amendment of 2026-12-06, which made it startup-only, is superseded with
+  the class (ADR-056 decision 6). Unset converges to absence; a lone `0` is the
+  same state.
+- **`olcIdleTimeout` is R1 by the same evidence** and still has no field;
+  nothing has asked for one.
+- **The fourth class goes.** The amendment of 2026-10-15 is superseded by
+  ADR-056; its one real member, `olcSpSessionlogSource`, is set by the init
+  container at every pod start and is no longer a configurable tunable.
+- The `cn=monitor` ACL "hang" of the same amendment was re-measured as not
+  reproducing on 2026-10-08 (ADR-033); the same explanation is the likely one.

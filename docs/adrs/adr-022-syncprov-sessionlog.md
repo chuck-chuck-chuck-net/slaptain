@@ -231,3 +231,25 @@ restarted pod can replay from it immediately. That is the whole reason the
 feature was wanted — and the reason the original reservation survives as a
 reservation rather than a prohibition: the journal is still purged, and a
 consumer whose cookie predates the purge still takes a full refresh.
+
+## Amendment, 2026-12-10: a delta-syncrepl database takes its journal, and nothing else
+
+ADR-056 replaces the choice. Every delta-syncrepl data database takes its
+session log from its own journal (`olcSpSessionlogSource`); the init container
+sets it at every pod start from the pod's own `slapd.d` and removes an
+in-memory `olcSpSessionlog` beside it in the same offline write, and the
+operator writes neither attribute. `syncprovSessionlogSource` admits only
+`Accesslog` and `syncprovSessionlog` only unset, because slapd cannot change
+the source on a running server and every mechanism for changing it was a
+source of states nobody declared (ADR-056 Context). A database without a
+journal (`deltaSync: false`) gets no session log.
+
+The in-memory log, and the sizes, return with ADR-056 decision 7: when the
+OpenLDAP release slaptain's default image is built from sets
+`olcSpSessionlogSource` live without fault, both values become ordinary
+converged attributes again.
+
+**What does not change:** R1. No accesslog database carries a session log, and
+the e2e still asserts it. The amendment of 2026-10-15's point about the replay
+window changing units holds for every delta-syncrepl database now, not only
+for one that opted in.

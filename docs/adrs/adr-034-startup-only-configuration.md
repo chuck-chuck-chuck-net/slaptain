@@ -1,7 +1,14 @@
 # ADR-034: Startup-only configuration has a change path — the init container converges `cn=config` offline
 
-**Status:** Accepted
+**Status:** Superseded by ADR-056
 **Date:** 2026-10-14
+
+> **Superseded (2026-12-10).** ADR-056 retires the startup-only class. Its one
+> real member, `olcSpSessionlogSource`, is set by the init container at every
+> pod start, derived from the pod's own `slapd.d`, with no table, ConfigMap,
+> guard or condition; `olcWriteTimeout` converges live (ADR-024 R1). R3, the
+> operator does not restart a provider, survives in ADR-056. The text below is
+> the record of what was built and why.
 
 ## Context
 

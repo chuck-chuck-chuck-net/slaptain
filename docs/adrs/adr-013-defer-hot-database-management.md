@@ -543,6 +543,9 @@ ConfigMap named for what it holds and accepts the single roll at the upgrade
 that introduces it, rather than hiding the table inside this ADR's own
 `database-dirs` ConfigMap to avoid the restart.
 
+> ADR-056 (2026-12-10) retired that table and its ConfigMap; the upgrade that
+> removes the volume is itself one roll, decided the same way.
+
 ## Amendment, 2026-12-06: the convergence probe's premise is withdrawn, its deferral stands
 
 This ADR deferred a data-convergence readiness probe because, with persistent

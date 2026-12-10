@@ -59,6 +59,9 @@ ConfigMap, named for what it holds, and accepts the single roll at the upgrade
 that introduces it. ADR-033's pod-template goldens are regenerated deliberately
 when the two features meet, citing this ADR.
 
+> ADR-056 (2026-12-10) retired ADR-034's table and its ConfigMap; R4 stands as
+> the record of the case.
+
 ## Consequences
 
 - ADR-013's 2026-10-08 amendment keeps its force for what it was written

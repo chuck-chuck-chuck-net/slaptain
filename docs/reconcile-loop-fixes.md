@@ -2192,3 +2192,44 @@ with replication already on.
 to be zero; it was two, and the test that would have said so had been told not
 to look. When a guard documents a boundary it does not cover, the boundary is
 the thing to go and check — not to take the comment's word that it is fine.
+
+## 2026-12-09: a pod left with no session log at all, after the source was cleared and the pods restarted
+
+**Symptom.** A mesh e2e cycle cleared `spec.replication.syncprovSessionlogSource`
+on a database whose session log came from its journal, restarted the pods, and
+found one pod whose data database's syncprov overlay carried neither
+`olcSpSessionlogSource` nor `olcSpSessionlog`. Nothing reported it:
+`StartupConfigConverged` judged the declared table, and the table was satisfied.
+
+**Root cause.** Two halves of ADR-034's machinery each assumed the other would
+finish the move:
+
+- the **reverse handover** (journal back to in-memory) dropped the journal
+  source offline at the restart and left the in-memory log to a later live
+  write by the operator, because `olcSpSessionlog` is the one half slapd
+  accepts on a running server;
+- `planSessionlog`'s **"leave" cell** kept a database with no session log as it
+  was once `Accesslog` was declared again, because the source cannot be written
+  live and the next restart would set it.
+
+When the declaration flipped back before the operator's live write landed, the
+first half had removed one log and the second half refused to add the other.
+The database sat with no session log until its next restart, which the operator
+never takes.
+
+**Fix.** Not a repair of either half. ADR-056 removes the transitions: a
+delta-syncrepl database takes its session log from its own journal and nothing
+else, the init container derives the source from `slapd.d` at every pod start,
+and the operator writes neither attribute. There is no handover, no stand-in
+and no decision table left for a state to fall between.
+
+**Why it was hard to spot.** Each cell of the decision table was right on its
+own, and each handover was right in the order the specs drove it. The hole is
+in the interleaving of an offline write at restart with a live write by the
+operator, and only a declaration that changes twice inside one restart window
+reaches it.
+
+**Lesson.** Machinery built around a value slapd cannot change on a running
+server breeds states nobody declared. When the reason for a mechanism is that a
+value must not change live, the cheaper fix is usually to stop offering the
+change.

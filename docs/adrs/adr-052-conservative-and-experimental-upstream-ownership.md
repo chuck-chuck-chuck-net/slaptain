@@ -143,6 +143,9 @@ how we produce evidence for an upstream fix.
   (ADR-002, amendment of 2026-12-06): it avoided one trigger where the setting
   removes the cause.
 
+  > Since ADR-056 (2026-12-10) `writeTimeout` converges live: the live-modify
+  > hang was this pause freeze (ADR-024 amendment of 2026-12-10).
+
 - **ADR-036's gate is part of the conservative flavour.** It is correct
   operation of unmodified slapd, done with `olcReadOnly`.
 
