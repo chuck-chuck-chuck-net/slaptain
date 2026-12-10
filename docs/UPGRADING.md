@@ -138,7 +138,9 @@ the CRDs** (`make operator-crd-apply`).
 A cluster that pins its images (`spec.images`) to a release before this one
 rolls on the operator upgrade with the old init image, which finds no table and
 changes nothing: its databases keep the in-memory log an older operator created
-and get no journal source until the images move, which is a second roll.
+and get no journal source until the images move, which is a second roll. The
+operator does not restart such a pod for a database added meanwhile; the
+SlapdCluster's `Ready` condition names it as not restarted.
 
 ### What is left alone
 

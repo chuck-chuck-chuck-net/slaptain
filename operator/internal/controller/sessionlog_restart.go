@@ -69,6 +69,7 @@ type sessionlogRestartGate struct {
 type sessionlogRestart struct {
 	Pod    string
 	Reason string
+	Stuck  bool // a restart would not help; named, never restarted
 }
 
 // sameDN compares two DNs as DNs, case and spacing aside, falling back to a
@@ -177,8 +178,32 @@ func sessionlogRestartReason(p sessionlogPodState) string {
 		"until its journal is set at the next start (ADR-056)", strings.Join(missing, ", "))
 }
 
+// sessionlogStuckReason says why a read-write pod lacks a session log source
+// that a restart would not bring, or "" when it does not: a database whose
+// syncprov overlay already existed when the pod's init container ran, and
+// still has no source. The init container declined (refused on doubt) or
+// predates ADR-056. Pure.
+func sessionlogStuckReason(p sessionlogPodState) string {
+	if !p.Read { // an unknown InitFinished is zero, and nothing is before it
+		return ""
+	}
+	var stuck []string
+	for _, j := range p.Journals {
+		if !j.Sourced && j.Created.Before(p.InitFinished) {
+			stuck = append(stuck, j.Database)
+		}
+	}
+	if len(stuck) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s lacks the journal session log source; its init container did not set it "+
+		"(pinned pre-ADR-056 image, or refused on doubt: see the init container's log); not restarted",
+		strings.Join(stuck, ", "))
+}
+
 // planSessionlogRestart picks at most one read-write pod to restart this pass,
-// and lists every pod that needs one. It restarts only when every declared
+// and lists every pod that needs one, and every pod a restart would not help
+// (Stuck: named, never restarted). It restarts only when every declared
 // read-write pod exists, is Ready and is not terminating, no restore is in
 // progress and the StatefulSet is not rolling; otherwise every qualifying pod
 // waits for a later pass. The first qualifying pod by name goes first. Pure.
@@ -191,13 +216,20 @@ func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate
 		}
 		if reason := sessionlogRestartReason(p); reason != "" {
 			waiting = append(waiting, sessionlogRestart{Pod: p.Name, Reason: reason})
+		} else if reason := sessionlogStuckReason(p); reason != "" {
+			waiting = append(waiting, sessionlogRestart{Pod: p.Name, Reason: reason, Stuck: true})
 		}
 	}
 	sort.Slice(waiting, func(i, j int) bool { return waiting[i].Pod < waiting[j].Pod })
-	if !settled || len(waiting) == 0 {
+	if !settled {
 		return "", waiting
 	}
-	return waiting[0].Pod, waiting
+	for _, w := range waiting {
+		if !w.Stuck {
+			return w.Pod, waiting
+		}
+	}
+	return "", waiting
 }
 
 // restartForSessionlog builds this pass's pod states from the readings the
@@ -301,10 +333,21 @@ func sessionlogWaitingMessage(waiting []sessionlogRestart) string {
 	if len(waiting) == 0 {
 		return ""
 	}
-	names := make([]string, 0, len(waiting))
+	var restarting, stuck []string
 	for _, w := range waiting {
-		names = append(names, w.Pod)
+		if w.Stuck {
+			stuck = append(stuck, w.Pod+" ("+w.Reason+")")
+		} else {
+			restarting = append(restarting, w.Pod)
+		}
 	}
-	return "; restarting one at a time so the init container sets the session log source " +
-		"(ADR-056): " + strings.Join(names, ", ")
+	out := ""
+	if len(restarting) > 0 {
+		out += "; restarting one at a time so the init container sets the session log source " +
+			"(ADR-056): " + strings.Join(restarting, ", ")
+	}
+	if len(stuck) > 0 {
+		out += "; not restarted (ADR-056): " + strings.Join(stuck, "; ")
+	}
+	return out
 }

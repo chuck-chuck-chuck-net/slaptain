@@ -181,3 +181,52 @@ func TestPlanSessionlogRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionlogStuckReason(t *testing.T) {
+	initDone := time.Date(2026, 12, 10, 20, 40, 0, 0, time.UTC)
+	pod := func(read bool, init time.Time, j ...journalSourceReading) sessionlogPodState {
+		return sessionlogPodState{Name: testPod0, Ready: true, Read: read, InitFinished: init, Journals: j}
+	}
+	unsourced := func(created time.Time) journalSourceReading {
+		return journalSourceReading{Database: tsDB, Journal: tsJrnl, Created: created}
+	}
+	sourced := journalSourceReading{Database: tsDB, Journal: tsJrnl, Sourced: true, Created: initDone.Add(-time.Hour)}
+	cases := []struct {
+		name string
+		pod  sessionlogPodState
+		want bool
+	}{
+		{"overlay predates the init container and lacks the source: stuck",
+			pod(true, initDone, unsourced(initDone.Add(-time.Hour))), true},
+		{"overlay created after the init container: a restart helps, not stuck",
+			pod(true, initDone, unsourced(initDone.Add(time.Minute))), false},
+		{"sourced: not stuck", pod(true, initDone, sourced), false},
+		{"not read this pass: not stuck", pod(false, initDone, unsourced(initDone.Add(-time.Hour))), false},
+		{"init finish unknown: not stuck", pod(true, time.Time{}, unsourced(initDone.Add(-time.Hour))), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sessionlogStuckReason(tc.pod)
+			if (got != "") != tc.want {
+				t.Errorf("sessionlogStuckReason = %q, want stuck=%v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanSessionlogRestartNamesStuckPods(t *testing.T) {
+	initDone := time.Date(2026, 12, 10, 20, 40, 0, 0, time.UTC)
+	stuck := []journalSourceReading{{Database: tsDB, Journal: tsJrnl, Created: initDone.Add(-time.Hour)}}
+	fine := []journalSourceReading{{Database: tsDB, Journal: tsJrnl, Sourced: true, Created: initDone.Add(-time.Hour)}}
+	pods := []sessionlogPodState{
+		{Name: testPod0, Ready: true, Read: true, InitFinished: initDone, Journals: fine},
+		{Name: testPod1, Ready: true, Read: true, InitFinished: initDone, Journals: stuck},
+	}
+	restart, waiting := planSessionlogRestart(pods, sessionlogRestartGate{Replicas: 2})
+	if restart != "" {
+		t.Errorf("a stuck pod must not be restarted; got %q", restart)
+	}
+	if len(waiting) != 1 || waiting[0].Pod != testPod1 || !waiting[0].Stuck || waiting[0].Reason == "" {
+		t.Errorf("the stuck pod must be named, marked stuck, with a reason; got %+v", waiting)
+	}
+}

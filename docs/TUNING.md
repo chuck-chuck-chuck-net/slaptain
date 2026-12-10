@@ -276,7 +276,9 @@ it on the same volumes, and the init container sets the source. One pod at a tim
 while every read-write pod is Ready and no restore or rollout is running; read-only pods
 are never restarted, and the pod template does not change. A new cluster does this once,
 after its databases are created. While pods wait, the SlapdCluster's `Ready` condition
-names them, and each restart is logged. Each restart is a topology event at every peer,
+names them, and each restart is logged. A pod whose init container ran and still did
+not set the source (a data-plane image pinned to a release before this one, or a
+refusal its log explains) is named there as not restarted: a restart would not help. Each restart is a topology event at every peer,
 130–268 s of address rediscovery on `pod-routed`, measured
 ([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)). Removing a database
 restarts nothing.

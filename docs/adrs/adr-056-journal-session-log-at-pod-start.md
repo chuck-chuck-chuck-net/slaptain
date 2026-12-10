@@ -175,7 +175,11 @@ needs none of the apparatus above as long as the value never changes.
    pods); otherwise a later pass decides again. The gate is readiness, not
    `ReplicationConverged`: the pod keeps its volumes. Each restart is logged
    with the pod and the reason, and the pods still waiting are named on the
-   SlapdCluster's `Ready` condition. Nothing is stored; every pass derives it.
+   SlapdCluster's `Ready` condition. A pod the time half excludes, a database
+   without the source whose overlay predates the pod's init container, is
+   named there too, with its own text: it lacks the source, its init container
+   did not set it (a pinned pre-ADR-056 image, or a refusal on doubt), and it
+   is not restarted. Nothing is stored; every pass derives it.
 
    **It collides with two rules, decided here on the merits (ADR-035).**
    ADR-034 R3, which this ADR had kept, says the operator never restarts a
@@ -201,10 +205,10 @@ needs none of the apparatus above as long as the value never changes.
   peers rediscover it in 130–268 s (ADR-016). Removing a database restarts
   nothing.
 - **A pod that cannot take the source is not restarted again.** An init
-  container that refuses (ADR-056 decision 2) or predates this ADR leaves the
-  overlay without a source; its creation time is then before the init
-  container's, so the pod no longer qualifies, and the database runs with no
-  session log until somebody looks. The init container's log says why.
+  container that refuses (decision 2) or predates this ADR leaves the overlay
+  without a source; its creation time is then before the init container's, so
+  the pod no longer qualifies. It is named on the `Ready` condition as not
+  restarted, and the init container's log says why.
 - **Upgrade.** Clusters already carry the source on disk; nothing moves. The
   `<cluster>-startup-config` ConfigMap is left behind by the old operator and
   removed by the new one. `StartupConfigConverged` disappears from both kinds.
