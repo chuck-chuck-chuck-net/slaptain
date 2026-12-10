@@ -63,38 +63,22 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 		rwPods = rwPodNames(ctx, "slapd")
 	}, NodeTimeout(7*time.Minute))
 
+	// A database the operator created on a running pod gets its source when
+	// the operator restarts that pod (ADR-056 decision 8), one pod at a time,
+	// so on a fresh cluster this converges some minutes after the databases
+	// reach Running. The budget is that convergence, not a retry for flakes.
 	It("sources every RW pod's data database session log from its own journal", func(ctx SpecContext) {
-		for _, pod := range rwPods {
-			By("inspecting cn=config on " + pod)
-			conn := dialPodConfigEventually(ctx, pod)
-
-			dataDB, ok := findMdb(observedMdbDatabases(conn), dataSuffix)
-			Expect(ok).To(BeTrue(), "pod %s has no data database %q", pod, dataSuffix)
-
-			dn, inMemory := syncprovAttr(conn, dataDB.dn, "olcSpSessionlog")
-			_, source := syncprovAttr(conn, dataDB.dn, "olcSpSessionlogSource")
-			conn.Close()
-
-			Expect(dn).NotTo(BeEmpty(),
-				"pod %s: data database %q has no syncprov overlay", pod, dataSuffix)
-			Expect(inMemory).To(BeEmpty(),
-				"pod %s: %s carries the in-memory olcSpSessionlog %v; a delta-syncrepl "+
-					"database takes its session log from its journal, and the init container "+
-					"removes an in-memory log at pod start (ADR-056)", pod, dn, inMemory)
-
-			if !deltaSync {
-				Expect(source).To(BeEmpty(),
-					"pod %s: %s has no journal, so it must carry no olcSpSessionlogSource", pod, dn)
-				continue
+		Eventually(ctx, func() error {
+			for _, pod := range rwPods {
+				if err := sessionlogSourceProblem(pod, dataSuffix, logSuffix, deltaSync); err != nil {
+					return err
+				}
 			}
-			Expect(source).To(HaveLen(1),
-				"pod %s: %s must carry exactly one olcSpSessionlogSource, set by the init "+
-					"container at pod start (ADR-056); got %v", pod, dn, source)
-			Expect(strings.EqualFold(source[0], logSuffix)).To(BeTrue(),
-				"pod %s: %s olcSpSessionlogSource is %q, not the database's own journal %q",
-				pod, dn, source[0], logSuffix)
-		}
-	}, NodeTimeout(5*time.Minute))
+			return nil
+		}).WithTimeout(12*time.Minute).WithPolling(10*time.Second).Should(Succeed(),
+			"every RW pod's data database must take its session log from its own journal, "+
+				"with no in-memory log beside it (ADR-056)")
+	}, NodeTimeout(15*time.Minute))
 
 	It("leaves the accesslog database's syncprov without a sessionlog", func(ctx SpecContext) {
 		for _, pod := range rwPods {
@@ -187,4 +171,47 @@ func syncprovAttr(conn *ldap.Conn, dbDN, attr string) (string, []string) {
 		}
 	}
 	return res.Entries[0].DN, out
+}
+
+// sessionlogSourceProblem reads one pod's data database syncprov overlay and
+// says what is wrong with its session log, or nil: a delta-syncrepl database
+// carries exactly one olcSpSessionlogSource naming its own journal and no
+// olcSpSessionlog; a database without a journal carries neither.
+func sessionlogSourceProblem(pod, dataSuffix, logSuffix string, deltaSync bool) error {
+	conn, err := tryDialPodConfig(pod)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	res, err := conn.Search(ldap.NewSearchRequest(
+		"cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
+		"(&(objectClass=olcMdbConfig)(olcSuffix="+ldap.EscapeFilter(dataSuffix)+"))",
+		[]string{"dn"}, nil))
+	if err != nil {
+		return fmt.Errorf("pod %s: search for %s: %w", pod, dataSuffix, err)
+	}
+	if len(res.Entries) != 1 {
+		return fmt.Errorf("pod %s: %d databases serve %s", pod, len(res.Entries), dataSuffix)
+	}
+	res, err = conn.Search(ldap.NewSearchRequest(
+		res.Entries[0].DN, ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
+		"(objectClass=olcSyncProvConfig)", []string{"olcSpSessionlogSource", "olcSpSessionlog"}, nil))
+	if err != nil {
+		return fmt.Errorf("pod %s: search the syncprov overlay: %w", pod, err)
+	}
+	if len(res.Entries) != 1 {
+		return fmt.Errorf("pod %s: %d syncprov overlays on %s", pod, len(res.Entries), dataSuffix)
+	}
+	e := res.Entries[0]
+	source := e.GetEqualFoldAttributeValues("olcSpSessionlogSource")
+	inMemory := e.GetEqualFoldAttributeValues("olcSpSessionlog")
+	switch {
+	case len(inMemory) > 0:
+		return fmt.Errorf("pod %s: %s carries the in-memory olcSpSessionlog %v", pod, e.DN, inMemory)
+	case !deltaSync && len(source) > 0:
+		return fmt.Errorf("pod %s: %s has no journal but carries olcSpSessionlogSource %v", pod, e.DN, source)
+	case deltaSync && (len(source) != 1 || !strings.EqualFold(strings.TrimSpace(source[0]), logSuffix)):
+		return fmt.Errorf("pod %s: %s olcSpSessionlogSource is %v, not its own journal %q", pod, e.DN, source, logSuffix)
+	}
+	return nil
 }
