@@ -193,6 +193,8 @@ var _ = Describe("data loss recovery via replication",
 			"%s should converge via syncrepl — confirms recovery is replication-driven, "+
 				"not a fake re-seed", addedUserDN)
 
+		waitSessionlogSettled(ctx, targetPod)
+
 		// The recovered pod came back with a new IP, which peer sites' syncrepl
 		// stanzas still do not know about (ADR-016). Same contract as the
 		// resilience specs: whoever moves an address waits for the peers.

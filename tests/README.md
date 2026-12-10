@@ -224,7 +224,10 @@ A pod born without its databases is restarted once after they exist, so the
 specs that rebuild one dial it afresh for every check rather than holding a
 connection: the PVC-loss recovery in `dataloss_recovery_test.go` (`existsOnPod`)
 and the restored-DIT check in `restore_test.go`. Their assertions and windows
-are unchanged.
+are unchanged. The PVC-loss and authorship-gate specs then wait
+(`waitSessionlogSettled`) until the rebuilt pod sources every journal and is
+Ready, so that restart cannot land in the next spec; it did once, inside the
+authorship-gate spec's network cut.
 
 **The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
 (standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on

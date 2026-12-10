@@ -356,6 +356,45 @@ func existsOnPod(pod, dn string) bool {
 	return ldapExists(conn, dn)
 }
 
+// waitSessionlogSettled waits until a rebuilt read-write pod sources every
+// delta-syncrepl database's session log from its own journal and is Ready. A
+// pod born without its databases gets the source only from the one restart
+// the operator gives it after they exist (ADR-056 decision 8); a spec that
+// rebuilds a pod waits here so that restart does not land in the next spec.
+func waitSessionlogSettled(ctx SpecContext, pod string) {
+	By("waiting for " + pod + "'s session-log restart to have happened (ADR-056)")
+	Eventually(ctx, func() error {
+		p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if p.DeletionTimestamp != nil || !podConditionReady(p) {
+			return fmt.Errorf("%s is not Ready", pod)
+		}
+		list := &ldapv1alpha1.SlapdDatabaseList{}
+		if err := crdClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
+			return err
+		}
+		checked := 0
+		for i := range list.Items {
+			sd := &list.Items[i]
+			if sd.Spec.ClusterRef != "slapd" || sd.DeletionTimestamp != nil || !sd.DeltaSyncEnabled() {
+				continue
+			}
+			checked++
+			if err := sessionlogSourceProblem(pod, sd.Spec.Suffix,
+				ldapv1alpha1.AccesslogSuffix(sd.Name), true); err != nil {
+				return err
+			}
+		}
+		if checked == 0 {
+			return fmt.Errorf("no delta-syncrepl SlapdDatabase of cluster slapd to check")
+		}
+		return nil
+	}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(Succeed(),
+		"%s must take every journal's session log source after its one restart", pod)
+}
+
 // refreshPodConn checks if a per-pod LDAP connection is still alive and
 // re-establishes it via dialPodLDAP if dead. Call this before first use when
 // the connection may have sat idle (e.g. while other connections were being

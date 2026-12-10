@@ -292,6 +292,7 @@ func authorshipScenario(ctx SpecContext, what string, lost []string) {
 		g.Expect(sd.Status.AuthorshipHolds).To(BeEmpty())
 	}).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
+	waitSessionlogSettled(ctx, podA)
 	waitForCrossSiteReplication(ctx, "the pod-0 rebuild ("+what+")")
 }
 
