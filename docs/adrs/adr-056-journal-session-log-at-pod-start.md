@@ -86,14 +86,24 @@ needs none of the apparatus above as long as the value never changes.
    journal, and nothing else.** No option chooses another.
 
 2. **The init container sets it at every pod start, derived from the pod's own
-   configuration.** For each data database carrying an accesslog overlay,
-   unless its syncprov overlay's `olcSpSessionlogSource` already names the
-   database in that overlay's `olcAccessLogDB`, the init container sets it to
-   that database, and removes an
+   configuration.** For each data database carrying an accesslog overlay, the
+   init container reads the journal's suffix from that overlay's
+   `olcAccessLogDB`. The database is already correct when its syncprov overlay
+   carries exactly one `olcSpSessionlogSource`, naming that suffix (compared
+   as a normalised DN), and **no** `olcSpSessionlog` beside it: the pair is
+   the property, so a correct source with an in-memory log beside it is
+   corrected too. Otherwise the init container sets the source and removes an
    `olcSpSessionlog` from the same entry, in one offline `slapmodify` record
    (the swap ADR-034's amendment of 2026-10-15 measured). It reads no
    ConfigMap and no CR. A database without a journal (`deltaSync: false`) gets
    no session log.
+
+   It refuses on doubt: a data database with more than one accesslog overlay,
+   an accesslog overlay without `olcAccessLogDB`, a journal suffix that no
+   configured database serves, or a data database without exactly one
+   syncprov overlay is logged and left as it is, and the pod starts. A write
+   it made that does not read back fails the init container, as ADR-034's
+   converger did.
 
 3. **The operator writes neither attribute** on a delta-syncrepl database, and
    creates its syncprov overlay without either. On a database without a journal
@@ -103,7 +113,10 @@ needs none of the apparatus above as long as the value never changes.
    restricted.** CEL admits `syncprovSessionlogSource` unset or `Accesslog`, and
    `syncprovSessionlog` unset only, each with a message saying the other values
    return when slapd can change the session log on a running server (this ADR).
-   The doc comments say the same. A stored object that already carries a value
+   The doc comments say the same. The rules sit on the fields, not on the
+   spec struct, so CRD validation ratcheting judges each field alone: an
+   update that leaves a stored refused value unchanged passes. The enum keeps
+   `InMemory`, so a stored value still decodes. A stored object that already carries a value
    now refused is reported on the SlapdDatabase's existing
    `TunablesConverged` condition, reason `SessionlogSourceUnavailable`, naming
    the field and value; the database gets the journal regardless, because the init
@@ -111,7 +124,13 @@ needs none of the apparatus above as long as the value never changes.
 
 5. **`olcWriteTimeout` is converged live**, like any operator-managed tunable
    (ADR-024 R1). `spec.tuning.writeTimeout` keeps its grammar and its absence of
-   a default; a change takes effect without a restart. A change that arrives
+   a default; a change takes effect without a restart, on read-write and
+   read-only pods alike. Unset converges to the attribute's absence; a lone
+   `0` (what `slaptest` writes into a bootstrapped configuration) is the same
+   state and is left alone. A value that got past admission but cannot be
+   written is logged and the pod is not written, as for the other global
+   tunables; ADR-034's `WriteTimeoutNotUsable` reason goes with its condition.
+   A change that arrives
    while a writer is already blocked waits behind it, as every `cn=config`
    change does (ADR-052).
 
@@ -119,7 +138,11 @@ needs none of the apparatus above as long as the value never changes.
    ConfigMap and its rendering, the table-driven converger, the guard that
    refuses these attributes on the wire, `StartupConfigConverged` on SlapdCluster
    and SlapdDatabase, `planSessionlog` and the stand-in at overlay creation.
-   ADR-034 is superseded.
+   ADR-034 is superseded. The operator deletes a leftover
+   `<cluster>-startup-config` only when that SlapdCluster controls it, and
+   both controllers remove a stale `StartupConfigConverged` from status
+   (status is applied from the object in memory, so a condition nobody sets
+   would otherwise stay).
 
 7. **The way back is named.** When an OpenLDAP release that slaptain's default
    image is built from sets `olcSpSessionlogSource` live without fault, the
@@ -140,6 +163,9 @@ needs none of the apparatus above as long as the value never changes.
   would have bypassed (ADR-022). It costs work, never data, and it ends at the
   pod's next restart: `kubectl rollout restart` per site at the next maintenance.
   An operator-driven rolling restart remains ADR-023's subject.
+  Measured 2026-12-10 on a three-pod cluster: a database added live got its
+  syncprov overlay with neither attribute on every pod; after one pod
+  restarted, that pod carried the source and the others still had none.
 - **A pod restart is how the source reaches a pod that lacks it**, and the
   operator still never restarts a provider (ADR-034 R3, which survives the ADR).
   Nothing reports the gap: the condition that did is removed, and the gap is
@@ -151,7 +177,18 @@ needs none of the apparatus above as long as the value never changes.
   CRD validation ratcheting (on by default since Kubernetes 1.30) lets an update
   that leaves such a field unchanged pass; without it every update of that
   object is refused, the operator's own finalizer write included. So the
-  `UPGRADING.md` entry tells users to clear those fields first.
+  `UPGRADING.md` entry tells users to clear those fields first. The new pod
+  template drops the ConfigMap's volume, so the operator upgrade rolls each
+  cluster once (ADR-035); measured on a 3+1 cluster, one revision per
+  StatefulSet, after which every read-write pod carried the source and no
+  in-memory log.
+- **Two states the upgrade leaves alone.** A cluster that pins
+  pre-ADR-056 data-plane images (`spec.images`) rolls on the operator upgrade
+  with the old init image, which finds no table and changes nothing: it keeps
+  ADR-034's in-memory stand-in and gets no source until its images move,
+  which is a second roll. And an existing `deltaSync: false` database keeps
+  the `olcSpSessionlog` an older operator wrote; that log is live and
+  harmless, and nothing touches it.
 - **The e2e changes.** The startup-config specs, which flip between the two
   values and restart the fleet twice, are deleted. In their place: every RW pod
   carries the source after start and no in-memory log beside it; a refused
