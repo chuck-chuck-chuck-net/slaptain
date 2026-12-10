@@ -30,7 +30,7 @@ import (
 )
 
 var _ = Describe("data loss recovery via replication",
-	Label("resilience"), Ordered, func() {
+	Label("resilience", "dataloss"), Ordered, func() {
 
 	const targetPod = "slapd-1" // pick a non-seed pod to keep this orthogonal to seed semantics
 
