@@ -97,8 +97,10 @@ new cluster, is not in the configuration the init container read, so **the
 operator restarts the read-write pods that hold one**, one at a time, only
 while every read-write pod is Ready and no restore or rollout is running. It
 deletes the pod; the pod template does not change, and read-only pods are never
-restarted. A new cluster restarts its read-write pods once after its databases
-are created, and adding a database does it again. Each restart is a topology
+restarted. A read-write pod born without its databases (a new cluster, a pod
+rebuilt after losing its volumes, a restore) restarts once, after all of them
+exist; adding a database to a running cluster restarts each read-write pod
+once. Each restart is a topology
 event at every peer. The in-memory log, the sizes and the restart go when slapd
 can change the session log on a running server.
 

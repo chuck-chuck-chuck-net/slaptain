@@ -79,6 +79,7 @@ needs none of the apparatus above as long as the value never changes.
 | Remove `syncprovSessionlogSource` and `syncprovSessionlog` from the API | A stored explicit value is pruned without a word, which drops a user's declaration (ADR-024 R4). And when slapd is fixed, both come back: two API changes instead of a widened rule. |
 | Carry the fix as a slaptain patch and converge the source live on that flavour | A patched binary is experimental (ADR-052), the default image is pure, and the operator would branch on what the running binary can do (ADR-040 decision 6). It closes nothing a restart does not close, and the upstream fix closes it for everyone. |
 | Give a database added to a running pod an in-memory log until the next start | Brings back the stand-in and the swap, the state this decision removes. Worse, it delays a restart that is required anyway for an unknown time, and in the meantime the pod behaves differently in a way nobody can see: "the database ran on the in-memory log for months" would be the first line of a future root-cause analysis. The difference is hidden behaviour, not a performance trade. |
+| Restart a pod as soon as one of its databases qualifies, and accept several restarts while a pod's databases arrive one by one | The number of restarts per pod becomes the number of databases, unbounded, and each restart is a topology event at every peer (ADR-016). A pod rebuilt after losing its volumes was restarted twice inside its recovery window. Waiting until every declared database exists costs nothing but the wait. |
 | Leave the restart to a runbook (`kubectl rollout restart` after adding a database) | Nobody does it. A step that only a careful reader of the upgrade notes performs leaves most clusters, every new one included, without a session log, and nothing reports it. |
 
 ## Decision
@@ -160,7 +161,14 @@ needs none of the apparatus above as long as the value never changes.
    on the connection its tunables pass already holds. A pod qualifies when a
    database's syncprov overlay does not carry `olcSpSessionlogSource` naming
    its journal **and** that overlay was created (`createTimestamp`) after the
-   pod's init container finished. The second half keeps a restart from
+   pod's init container finished, **and** every journal-backed SlapdDatabase
+   of the cluster is already in the pod's `cn=config` (the list the controller
+   publishes as `<name>-database-dirs`, read in the same pass). The last part
+   makes a pod born without its databases (a new cluster, a PVC-loss rebuild,
+   a restore) restart once, after the last of them exists, rather than once
+   per database as they arrive; while one is missing the pod is named as
+   waiting for it, and a database that is never created leaves it waiting and
+   named. The time half keeps a restart from
    repeating when it cannot help: an overlay the init container saw and left
    without a source was refused on doubt, or the init image predates this ADR.
    Databases the init container would refuse are not read as qualifying at
@@ -195,9 +203,15 @@ needs none of the apparatus above as long as the value never changes.
 
 ## Consequences
 
-- **Every new cluster restarts its read-write pods once**, one at a time,
-  after its databases are created; **adding a database restarts them again**,
-  the same way. Measured before decision 8 on a three-pod cluster: a database
+- **What a restart costs, and how many.** A read-write pod born without its
+  databases (every pod of a new cluster, a pod rebuilt after losing its
+  volumes, a restored cluster) restarts **once**, after all of them exist.
+  **Adding a database to a running cluster restarts each read-write pod
+  once**, one at a time. Nothing else restarts a pod for this. The first
+  implementation restarted a pod once per database as each arrived: five
+  restarts for three pods at a two-database bring-up, and two restarts of a
+  rebuilt pod inside the recovery window, which the PVC-loss e2e caught.
+  Measured before decision 8 on a three-pod cluster: a database
   the operator created had its syncprov overlay with neither attribute on
   every pod, and a pod carried the source after its next start. On a mesh,
   each site does it independently, through its own operator. Peers see each
@@ -234,7 +248,9 @@ needs none of the apparatus above as long as the value never changes.
   values and restart the fleet twice, are deleted. In their place: every RW pod
   carries the source and no in-memory log beside it once the restarts of
   decision 8 have run; adding a database restarts each read-write pod exactly
-  once, one at a time, and no read-only pod; a refused value is rejected at
+  once, one at a time, and no read-only pod; the PVC-loss and bootstrapFrom
+  restore specs re-dial per check, so the one restart of the rebuilt pod
+  does not read as a failed recovery; a refused value is rejected at
   admission; `writeTimeout` changes live and reads back on every pod without a
   restart.
 - **ADR-024's amendment of 2026-09-13 is corrected:** `olcWriteTimeout` and

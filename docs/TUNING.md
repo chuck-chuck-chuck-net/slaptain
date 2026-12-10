@@ -274,11 +274,14 @@ a database on a running pod, where the source cannot go, so it then restarts eac
 read-write pod that holds such a database: it deletes the pod, the StatefulSet recreates
 it on the same volumes, and the init container sets the source. One pod at a time, only
 while every read-write pod is Ready and no restore or rollout is running; read-only pods
-are never restarted, and the pod template does not change. A new cluster does this once,
-after its databases are created. While pods wait, the SlapdCluster's `Ready` condition
+are never restarted, and the pod template does not change. A pod born without its
+databases (a new cluster, a pod rebuilt after losing its volumes, a restore) restarts once,
+after all of them exist, and is named as waiting for the rest until then; adding a database
+to a running cluster restarts each read-write pod once. While pods wait, the SlapdCluster's `Ready` condition
 names them, and each restart is logged. A pod whose init container ran and still did
 not set the source (a data-plane image pinned to a release before this one, or a
-refusal its log explains) is named there as not restarted: a restart would not help. Each restart is a topology event at every peer,
+refusal its log explains) is named there as not restarted: a restart would not help.
+Each restart is a topology event at every peer,
 130–268 s of address rediscovery on `pod-routed`, measured
 ([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)). Removing a database
 restarts nothing.
@@ -634,7 +637,7 @@ project.
 - [ADR-022](adrs/adr-022-syncprov-sessionlog.md) — the sessionlog's placement and its
   cost model, amended: a delta-syncrepl database takes its journal.
 - [ADR-056](adrs/adr-056-journal-session-log-at-pod-start.md) — the journal is the
-  session log, set at pod start; why the restart is yours to take.
+  session log, set at pod start; why the operator restarts a pod for it.
 - [ADR-020](adrs/adr-020-accesslog-access-control.md) — accesslog access control and
   the limits amendment.
 - [ADR-019](adrs/adr-019-per-database-accesslog.md) — one journal per database.
