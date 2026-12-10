@@ -135,7 +135,7 @@ var _ = Describe("slapd chart", func() {
 				Expect(err).NotTo(HaveOccurred())
 				expectOperatorLabels("Service "+name, svc.Labels)
 			}
-			for _, name := range []string{"slapd-database-dirs", "slapd-startup-config"} {
+			for _, name := range []string{"slapd-database-dirs"} {
 				cm, err := k8sClient.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
 				Expect(err).NotTo(HaveOccurred())
 				expectOperatorLabels("ConfigMap "+name, cm.Labels)

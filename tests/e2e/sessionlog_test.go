@@ -2,40 +2,41 @@ package e2e_test
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	ldap "github.com/go-ldap/ldap/v3"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
-// Syncprov in-memory sessionlog (ADR-022).
+// Syncprov session log placement (ADR-022, ADR-056).
 //
 // Two assertions, one per half of the decision:
 //
-//	data DB      — the syncprov overlay on the *data* database carries
-//	               olcSpSessionlog, sized from spec.replication.syncprovSessionlog
-//	               (unset → the operator default of 5000). Red against any
-//	               operator predating ADR-022, which wrote no such attribute.
+//	data DB      — on a delta-syncrepl database, the syncprov overlay carries
+//	               olcSpSessionlogSource naming the database's own journal and
+//	               no olcSpSessionlog beside it (ADR-056: the init container
+//	               sets it at every pod start). A database without a journal
+//	               carries neither.
 //	accesslog DB — the syncprov overlay on an *accesslog* database carries no
 //	               sessionlog at all. This is the placement rule, not a detail:
 //	               a successful replay there displaces the minCSN guard and
 //	               trades a loud REFRESH_REQUIRED for silent under-replication.
 //
 // Ungated: it needs nothing beyond the standard fixture, and the state it checks
-// is what every replicated cluster must carry.
+// is what every replicated cluster must carry. It reads the fixture database,
+// which exists from the first pod start; a database added to a running pod
+// gets the source only at that pod's next start (ADR-056 Consequences).
 var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 
 	var (
 		rwPods     []string
 		dataSuffix string
 		logSuffix  string
-		wantOps    string // "" means: the attribute must be absent
+		deltaSync  bool
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -52,38 +53,17 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 		dataSuffix = sd.Spec.Suffix
 		Expect(dataSuffix).NotTo(BeEmpty())
 		logSuffix = ldapv1alpha1.AccesslogSuffix(sd.Name)
-
-		// Mirror ADR-022's tristate: unset → the operator default, 0 →
-		// disabled, >0 → verbatim. Spelled out here rather than imported so
-		// the e2e states the contract instead of restating the code.
-		switch v := sd.Spec.Replication.SyncprovSessionlog; {
-		case v == nil:
-			wantOps = "5000"
-		case *v <= 0:
-			wantOps = ""
-		default:
-			wantOps = strconv.Itoa(int(*v))
-		}
+		deltaSync = sd.DeltaSyncEnabled()
 
 		Eventually(ctx, func() bool {
 			return slapdDatabaseRunning(crdClient, namespace, dbCRName)
-		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(BeTrue(),
+		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(BeTrue(),
 			"SlapdDatabase %s never reached Running", dbCRName)
 
-		By("reading the RW StatefulSet")
-		sts, err := k8sClient.AppsV1().StatefulSets(namespace).Get(ctx, "slapd", metav1.GetOptions{})
-		Expect(err).NotTo(HaveOccurred())
-		n := int32(1)
-		if sts.Spec.Replicas != nil {
-			n = *sts.Spec.Replicas
-		}
-		rwPods = nil
-		for i := int32(0); i < n; i++ {
-			rwPods = append(rwPods, fmt.Sprintf("slapd-%d", i))
-		}
+		rwPods = rwPodNames(ctx, "slapd")
 	}, NodeTimeout(7*time.Minute))
 
-	It("sizes the sessionlog on every RW pod's data database", func(ctx SpecContext) {
+	It("sources every RW pod's data database session log from its own journal", func(ctx SpecContext) {
 		for _, pod := range rwPods {
 			By("inspecting cn=config on " + pod)
 			conn := dialPodConfigEventually(ctx, pod)
@@ -91,36 +71,28 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 			dataDB, ok := findMdb(observedMdbDatabases(conn), dataSuffix)
 			Expect(ok).To(BeTrue(), "pod %s has no data database %q", pod, dataSuffix)
 
-			dn, values := syncprovSessionlog(conn, dataDB.dn)
+			dn, inMemory := syncprovAttr(conn, dataDB.dn, "olcSpSessionlog")
 			_, source := syncprovAttr(conn, dataDB.dn, "olcSpSessionlogSource")
 			conn.Close()
 
 			Expect(dn).NotTo(BeEmpty(),
 				"pod %s: data database %q has no syncprov overlay", pod, dataSuffix)
+			Expect(inMemory).To(BeEmpty(),
+				"pod %s: %s carries the in-memory olcSpSessionlog %v; a delta-syncrepl "+
+					"database takes its session log from its journal, and the init container "+
+					"removes an in-memory log at pod start (ADR-056)", pod, dn, inMemory)
 
-			if wantOps == "" {
-				Expect(values).To(BeEmpty(),
-					"pod %s: syncprovSessionlog is 0, so %s must carry no olcSpSessionlog", pod, dn)
+			if !deltaSync {
+				Expect(source).To(BeEmpty(),
+					"pod %s: %s has no journal, so it must carry no olcSpSessionlogSource", pod, dn)
 				continue
 			}
-
-			// EXACTLY ONE session log, which is ADR-034's actual invariant —
-			// not "the in-memory one", which is only where the database starts.
-			// Since the ADR-034 amendment an unset source means Accesslog, so a
-			// pod that has restarted since its database was created carries the
-			// journal source instead, and the in-memory log is legitimately
-			// gone. Asserting the in-memory log unconditionally would make this
-			// spec depend on whether some earlier spec happened to restart the
-			// fleet.
-			if len(source) > 0 {
-				Expect(values).To(BeEmpty(),
-					"pod %s: %s is sourced from %v, so the in-memory olcSpSessionlog must "+
-						"be gone — slapd must never be given both (ADR-034)", pod, dn, source)
-				continue
-			}
-			Expect(values).To(ConsistOf(wantOps),
-				"pod %s: %s has no session-log source, so it must carry the in-memory "+
-					"olcSpSessionlog %s (ADR-022)", pod, dn, wantOps)
+			Expect(source).To(HaveLen(1),
+				"pod %s: %s must carry exactly one olcSpSessionlogSource, set by the init "+
+					"container at pod start (ADR-056); got %v", pod, dn, source)
+			Expect(strings.EqualFold(source[0], logSuffix)).To(BeTrue(),
+				"pod %s: %s olcSpSessionlogSource is %q, not the database's own journal %q",
+				pod, dn, source[0], logSuffix)
 		}
 	}, NodeTimeout(5*time.Minute))
 
@@ -136,7 +108,7 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 					pod, logSuffix))
 			}
 
-			dn, values := syncprovSessionlog(conn, logDB.dn)
+			dn, values := syncprovAttr(conn, logDB.dn, "olcSpSessionlog")
 			conn.Close()
 
 			Expect(dn).NotTo(BeEmpty(),
@@ -196,21 +168,23 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 	}, NodeTimeout(5*time.Minute))
 })
 
-// syncprovSessionlog returns the DN of the syncprov overlay under dbDN and its
-// olcSpSessionlog values (trimmed, {N}-prefix-free). An empty DN means the
-// database carries no syncprov overlay at all.
-func syncprovSessionlog(conn *ldap.Conn, dbDN string) (string, []string) {
+// syncprovAttr returns the DN of the syncprov overlay under dbDN and the values
+// of one attribute on it (trimmed). An empty DN means there is no syncprov
+// overlay.
+func syncprovAttr(conn *ldap.Conn, dbDN, attr string) (string, []string) {
 	res, err := conn.Search(ldap.NewSearchRequest(
 		dbDN, ldap.ScopeSingleLevel, ldap.NeverDerefAliases,
 		0, 0, false, "(objectClass=olcSyncProvConfig)",
-		[]string{"olcSpSessionlog"}, nil))
+		[]string{attr}, nil))
 	Expect(err).NotTo(HaveOccurred(), "search syncprov overlay under %s", dbDN)
 	if len(res.Entries) == 0 {
 		return "", nil
 	}
 	var out []string
-	for _, v := range res.Entries[0].GetEqualFoldAttributeValues("olcSpSessionlog") {
-		out = append(out, strings.TrimSpace(v))
+	for _, v := range res.Entries[0].GetEqualFoldAttributeValues(attr) {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
 	}
 	return res.Entries[0].DN, out
 }

@@ -75,12 +75,9 @@ var _ = Describe("scale and operations tunables", Label("tunables"), Ordered, Co
 			By("inspecting cn=config on " + pod)
 			conn := dialPodConfigEventually(ctx, pod)
 
-			// NOT asserted: olcIdleTimeout and olcWriteTimeout. The
-			// production-config review wanted both converged; writing either on
-			// a running slapd 2.7.1 hangs the process (see
-			// ensureGlobalTunables for the captured evidence), so the operator
-			// does not write them and there is nothing here to guard. They stay
-			// in docs/BACKLOG.md as a bootstrap-time item.
+			// NOT asserted: olcIdleTimeout, which has no field, and
+			// olcWriteTimeout, which has no default; write_timeout_test.go
+			// drives the latter live (ADR-056 decision 5).
 
 			// slapadd reads this during a restore, with the cluster at zero
 			// replicas for the whole window (finding 12).
