@@ -20,7 +20,7 @@ no list and are never touched: the first is re-converged by the operator, and a
 journal holds no authorship.
 
 The stamp is read back. A pod that could not be stamped fails here rather than
-starting writable: unlike ADR-034's table, which may refuse and still boot, an
+starting writable: unlike the session-log step, which may refuse and still boot, an
 unstamped empty database is the defect this exists to prevent.
 """
 
@@ -28,7 +28,7 @@ import os
 import subprocess
 import sys
 
-import startup_config as sc
+import offline_config as sc
 
 
 LMDB_FILE = "data.mdb"

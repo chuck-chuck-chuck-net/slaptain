@@ -31,20 +31,6 @@ LDAP_READONLY_REPLICA="${LDAP_READONLY_REPLICA:-false}"
 DATABASE_DIRS_PATH="${DATABASE_DIRS_PATH:-/etc/slaptain/database-dirs}"
 DATABASE_DIRS="${DATABASE_DIRS:-}"
 
-# The declared table of startup-only cn=config attributes (ADR-034), rendered by
-# the operator into the <cluster>-startup-config ConfigMap and mounted read-only.
-# One TAB-separated record per line: <attribute> <database-suffix> <value>.
-#
-# The DIRECTORY the ConfigMap is mounted at, exactly like DATABASE_DIRS_PATH
-# above — the key inside it is the file name, and resolving it is the reading
-# side's job. Pointing this at the file instead cost every pod of every cluster
-# an Init:CrashLoopBackOff on 2026-10-15: a ConfigMap volume projects a
-# directory, and the converger opened it.
-#
-# Absent mount = nothing is managed; a mount that cannot be read is reported and
-# skipped, never fatal. See startup_config.py for the semantics.
-STARTUP_CONFIG_PATH="${STARTUP_CONFIG_PATH:-/etc/slaptain/startup-config}"
-
 # read_dir_list <file> — emit one directory name per line, ignoring blanks.
 read_dir_list() {
     [[ -r "$1" ]] || return 0
@@ -267,25 +253,19 @@ EOF
     rm -f "$TMP_CONF"
 fi
 
-# ── Converge the startup-only cn=config attributes (ADR-034) ──────────────────
-# Runs on EVERY pod start, fresh config or not. A handful of slapd settings
-# cannot be written to a running server — olcSpSessionlogSource is a double free
-# that no release fixes — and this is the only moment the configuration is on
-# disk with nothing holding it open. slapcat reads it, slapmodify writes it;
-# neither runs the configuration parser, so the online path is never taken.
-#
-# This retires the invariant that the init container never touches an existing
-# configuration. It is retired deliberately and narrowly: the blast radius is
-# exactly the table compiled into startup_config.py, which is why the table is
-# declared rather than inferred. The converger refuses on doubt and verifies by
-# reading back, because the error it must never produce is a pod that will not
-# start.
-#
-# It runs AFTER the generation block above, so a configuration written moments
-# ago is converged in the same pass if the table already applies to it.
-echo "Converging startup-only configuration (table: $STARTUP_CONFIG_PATH)"
-STARTUP_CONFIG_PATH="$STARTUP_CONFIG_PATH" \
-    python3 /usr/local/bin/startup_config.py "$CONFIG_DIR/slapd.d"
+# ── The journal is the session log (ADR-056) ─────────────────────────────────
+# Runs on EVERY pod start, fresh config or not. slapd cannot set
+# olcSpSessionlogSource on a running server (the online path is a double free),
+# so every data database carrying an accesslog overlay gets its journal as
+# session log here, offline, derived from this pod's own slapd.d: the source
+# names the database its accesslog overlay's olcAccessLogDB names, and any
+# in-memory olcSpSessionlog beside it goes in the same record. It reads no
+# ConfigMap and no CR. A fresh configuration has no data database yet (the
+# operator creates them), so on a first start this finds nothing to do; a
+# database added to a running pod gets its source at the pod's next start.
+# Refuses on doubt and starts the pod anyway; fails it only when a write it
+# made does not read back.
+python3 /usr/local/bin/sessionlog_source.py "$CONFIG_DIR/slapd.d"
 
 # ── Stamp a lost data volume read-only (ADR-036) ──────────────────────────────
 # A read-write pod whose data volume was lost and whose configuration survived
@@ -293,7 +273,7 @@ STARTUP_CONFIG_PATH="$STARTUP_CONFIG_PATH" \
 # data.mdb is given olcReadOnly: TRUE here, offline, and the operator releases
 # it once the pod's own history is back — the same gate a pod rebuilt from
 # nothing passes through. Read-only replicas are read-only by configuration
-# and never stamped. Unlike the table above, a stamp that does not take fails
+# and never stamped. A stamp that does not take fails
 # the pod: an unstamped empty database is the defect this exists to prevent.
 if [[ "$READONLY_REPLICA" != "true" ]]; then
     python3 /usr/local/bin/authorship_stamp.py \

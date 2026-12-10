@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 import authorship_stamp as st
-import startup_config as sc
+import offline_config as sc
 
 
 def mdb(index, suffix, directory, readonly=None):

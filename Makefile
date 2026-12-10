@@ -782,9 +782,9 @@ monitoring-prometheus: ## Port-forward Prometheus to http://localhost:9090
 	@echo "Prometheus → http://localhost:9090"
 	$(KUBECTL) --namespace $(MONITORING_NS) port-forward svc/$(MONITORING_STACK_RELEASE)-kube-prometheus-prometheus 9090:9090
 
-## test-init: the init container's own unit tests — the offline startup-only
-## cn=config converger (ADR-034). Standard library only and no container, so it
-## runs anywhere python3 does; the fixtures are real `slapcat -n 0` output.
+## test-init: the init container's own unit tests — its offline cn=config steps
+## (the session log source, ADR-056; the authorship stamp, ADR-036). Standard
+## library only and no container, so it runs anywhere python3 does.
 test-init:
 	cd images/openldap/init && python3 -m unittest discover -s . -p 'test_*.py' -v
 
