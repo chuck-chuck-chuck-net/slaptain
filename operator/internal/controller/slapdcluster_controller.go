@@ -162,7 +162,7 @@ func stripImageTag(imageRef string) string {
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services;configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=ldap.chuck-chuck-chuck.net,resources=slapddatabases,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ldap.chuck-chuck-chuck.net,resources=slapddatabases/status,verbs=get;update;patch
@@ -377,8 +377,13 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Only attempted once at least one pod is ready: during bootstrap there is
 	// nothing to bind to, and the reconcile is requeued every 10s until Running
 	// anyway.
+	var sessionlogWaiting []sessionlogRestart
 	if ready > 0 {
-		r.reconcileTunables(ctx, sc)
+		journals := r.reconcileTunables(ctx, sc)
+		// The session log restart (ADR-056 decision 8): a read-write pod
+		// whose database was created after its init container ran is
+		// deleted, one at a time, so the init container sets the source.
+		sessionlogWaiting = r.restartForSessionlog(ctx, sc, sts, journals)
 	}
 	// Retired with the startup-only class (ADR-056 decision 6).
 	meta.RemoveStatusCondition(&sc.Status.Conditions, retiredStartupConfigCondition)
@@ -395,6 +400,7 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	discoveryFailed := r.observeExternalPeers(ctx, sc, dbInfos, localNewest)
 	setReadyPhase(sc, ready, desired)
+	noteSessionlogWaiting(sc, sessionlogWaiting)
 
 	// Replication mode wiring conditions (ADR-010). These are informational
 	// handoffs to the human operating the cross-cluster migration; slaptain
