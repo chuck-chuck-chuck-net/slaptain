@@ -2,19 +2,24 @@ package controller
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	ldap "github.com/go-ldap/ldap/v3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
 const (
-	tsDB     = "olcDatabase={3}mdb,cn=config"
-	tsLogDB  = "olcDatabase={2}mdb,cn=config"
-	tsProv   = "olcOverlay={0}syncprov," + tsDB
-	tsLog    = "olcOverlay={1}accesslog," + tsDB
-	tsJrnl   = "cn=accesslog-example-db"
-	tsCreate = "20261210204312Z"
+	tsCluster = "c1"
+	tsDB      = "olcDatabase={3}mdb,cn=config"
+	tsLogDB   = "olcDatabase={2}mdb,cn=config"
+	tsProv    = "olcOverlay={0}syncprov," + tsDB
+	tsLog     = "olcOverlay={1}accesslog," + tsDB
+	tsJrnl    = "cn=accesslog-example-db"
+	tsCreate  = "20261210204312Z"
 
 	tsAttrCreate = "createTimestamp"
 	tsAttrSuffix = "olcSuffix"
@@ -228,5 +233,80 @@ func TestPlanSessionlogRestartNamesStuckPods(t *testing.T) {
 	}
 	if len(waiting) != 1 || waiting[0].Pod != testPod1 || !waiting[0].Stuck || waiting[0].Reason == "" {
 		t.Errorf("the stuck pod must be named, marked stuck, with a reason; got %+v", waiting)
+	}
+}
+
+func TestPlanSessionlogRestartWaitsForDeclaredDatabases(t *testing.T) {
+	initDone := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	const otherJrnl = "cn=accesslog-example-db2"
+	fresh := []journalSourceReading{{Database: tsDB, Journal: tsJrnl, Created: initDone.Add(time.Minute)}}
+	pods := []sessionlogPodState{
+		{Name: testPod0, Ready: true, Read: true, InitFinished: initDone, Journals: fresh},
+	}
+	t.Run("a declared journal is not on the pod yet: named, not restarted", func(t *testing.T) {
+		restart, waiting := planSessionlogRestart(pods,
+			sessionlogRestartGate{Replicas: 1, Journals: []string{tsJrnl, otherJrnl}})
+		if restart != "" {
+			t.Errorf("must wait for %s before restarting; restarted %q", otherJrnl, restart)
+		}
+		if len(waiting) != 1 || waiting[0].Pod != testPod0 ||
+			!strings.Contains(waiting[0].Reason, "waiting for "+otherJrnl+" to be created") {
+			t.Errorf("the pod must be named as waiting for %s; got %+v", otherJrnl, waiting)
+		}
+	})
+	t.Run("every declared journal is on the pod: restarted (positive control)", func(t *testing.T) {
+		restart, _ := planSessionlogRestart(pods,
+			sessionlogRestartGate{Replicas: 1, Journals: []string{"CN=Accesslog-Example-DB"}})
+		if restart != testPod0 {
+			t.Errorf("all declared journals present (DN-equal) must restart %s; got %q", testPod0, restart)
+		}
+	})
+}
+
+func TestDeclaredJournals(t *testing.T) {
+	off := false
+	now := metav1.Now()
+	db := func(name, cluster string, mutate func(*ldapv1alpha1.SlapdDatabase)) ldapv1alpha1.SlapdDatabase {
+		d := ldapv1alpha1.SlapdDatabase{Name: name}
+		d.Spec.ClusterRef = cluster
+		if mutate != nil {
+			mutate(&d)
+		}
+		return d
+	}
+	dbs := []ldapv1alpha1.SlapdDatabase{
+		db("b", tsCluster, nil),
+		db("a", tsCluster, nil),
+		db("other", "elsewhere", nil),
+		db("plain", tsCluster, func(d *ldapv1alpha1.SlapdDatabase) { d.Spec.Replication.DeltaSync = &off }),
+		db("excluded", tsCluster, func(d *ldapv1alpha1.SlapdDatabase) { d.Spec.Replication.Enabled = &off }),
+		db("going", tsCluster, func(d *ldapv1alpha1.SlapdDatabase) {
+			d.DeletionTimestamp = &now
+			d.Finalizers = []string{"x"}
+		}),
+	}
+	sc := func(enabled bool, mode string) *ldapv1alpha1.SlapdCluster {
+		c := &ldapv1alpha1.SlapdCluster{}
+		c.Name = tsCluster
+		c.Spec.Replication.Enabled = enabled
+		c.Spec.Replication.Mode = mode
+		return c
+	}
+	cases := []struct {
+		name string
+		sc   *ldapv1alpha1.SlapdCluster
+		want []string
+	}{
+		{"replicated peer cluster: its delta-sync databases, sorted",
+			sc(true, ""), []string{ldapv1alpha1.AccesslogSuffix("a"), ldapv1alpha1.AccesslogSuffix("b")}},
+		{"replication off: none", sc(false, ""), nil},
+		{"consumer-only: none", sc(true, "consumer-only"), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := declaredJournals(dbs, tc.sc); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("declaredJournals = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

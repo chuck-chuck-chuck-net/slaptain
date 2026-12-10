@@ -125,12 +125,15 @@ func (d databaseDirs) configMapData() map[string]string {
 // with SSA like every other resource this controller owns. Content-addressed by
 // nothing: the lists are sorted and deduplicated, so an unchanged database set
 // produces a byte-identical object and the apply is a no-op (ADR-001).
+//
+// It returns the SlapdDatabases it listed, so the session log restart judges
+// the same database set this pass published (ADR-056 decision 8).
 func (r *SlapdClusterReconciler) reconcileDatabaseDirsConfigMap(
 	ctx context.Context, sc *ldapv1alpha1.SlapdCluster,
-) error {
+) ([]ldapv1alpha1.SlapdDatabase, error) {
 	var dbList ldapv1alpha1.SlapdDatabaseList
 	if err := r.List(ctx, &dbList, client.InNamespace(sc.Namespace)); err != nil {
-		return err
+		return nil, err
 	}
 
 	cm := &corev1.ConfigMap{
@@ -141,11 +144,11 @@ func (r *SlapdClusterReconciler) reconcileDatabaseDirsConfigMap(
 		Data:      databaseDirsFor(dbList.Items, sc.Name).configMapData(),
 	}
 	if err := controllerutil.SetControllerReference(sc, cm, r.Scheme); err != nil {
-		return err
+		return nil, err
 	}
 	ac, err := applyConfiguration(cm)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return r.Apply(ctx, ac, client.ForceOwnership, client.FieldOwner(fieldManager))
+	return dbList.Items, r.Apply(ctx, ac, client.ForceOwnership, client.FieldOwner(fieldManager))
 }

@@ -271,7 +271,8 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	//     roll when a database is added or removed (ADR-013 amendment,
 	//     2026-09-28). Written before the StatefulSet so a pod that starts as
 	//     a result of this pass already finds the current list.
-	if err := r.reconcileDatabaseDirsConfigMap(ctx, sc); err != nil {
+	databases, err := r.reconcileDatabaseDirsConfigMap(ctx, sc)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("reconcileDatabaseDirsConfigMap: %w", err)
 	}
 
@@ -383,7 +384,7 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// The session log restart (ADR-056 decision 8): a read-write pod
 		// whose database was created after its init container ran is
 		// deleted, one at a time, so the init container sets the source.
-		sessionlogWaiting = r.restartForSessionlog(ctx, sc, sts, journals)
+		sessionlogWaiting = r.restartForSessionlog(ctx, sc, sts, databases, journals)
 	}
 	// Retired with the startup-only class (ADR-056 decision 6).
 	meta.RemoveStatusCondition(&sc.Status.Conditions, retiredStartupConfigCondition)

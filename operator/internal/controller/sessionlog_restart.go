@@ -63,6 +63,11 @@ type sessionlogRestartGate struct {
 	Restoring bool  // a restore of any kind is in progress
 	Rolling   bool  // the StatefulSet is rolling out a new revision
 	Replicas  int32 // declared read-write replicas
+	// Journals are the journals every read-write pod should carry: one per
+	// journal-backed SlapdDatabase of the cluster. A pod is restarted only
+	// once all of them are in its cn=config, so it restarts once, not once
+	// per database.
+	Journals []string
 }
 
 // sessionlogRestart names a pod that needs a restart and why.
@@ -70,6 +75,47 @@ type sessionlogRestart struct {
 	Pod    string
 	Reason string
 	Stuck  bool // a restart would not help; named, never restarted
+	Held   bool // a declared database is not on the pod yet; named, restarted later
+}
+
+// declaredJournals lists the journal every read-write pod of the cluster
+// should carry, one per journal-backed SlapdDatabase of it: the same predicate
+// the SlapdDatabase controller creates the accesslog by (replication on, not
+// consumer-only, delta-sync on the database). A database being deleted is not
+// declared. Pure.
+func declaredJournals(dbs []ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCluster) []string {
+	if !sc.Spec.Replication.Enabled || sc.IsConsumerOnly() {
+		return nil
+	}
+	var out []string
+	for i := range dbs {
+		sd := &dbs[i]
+		if sd.Spec.ClusterRef != sc.Name || sd.DeletionTimestamp != nil || !sd.DeltaSyncEnabled() {
+			continue
+		}
+		out = append(out, ldapv1alpha1.AccesslogSuffix(sd.Name))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// missingJournals lists the declared journals a pod's cn=config does not show
+// yet. Pure.
+func missingJournals(p sessionlogPodState, declared []string) []string {
+	var missing []string
+	for _, want := range declared {
+		found := false
+		for _, j := range p.Journals {
+			if sameDN(j.Journal, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing = append(missing, want)
+		}
+	}
+	return missing
 }
 
 // sameDN compares two DNs as DNs, case and spacing aside, falling back to a
@@ -205,7 +251,9 @@ func sessionlogStuckReason(p sessionlogPodState) string {
 // and lists every pod that needs one, and every pod a restart would not help
 // (Stuck: named, never restarted). It restarts only when every declared
 // read-write pod exists, is Ready and is not terminating, no restore is in
-// progress and the StatefulSet is not rolling; otherwise every qualifying pod
+// progress and the StatefulSet is not rolling; a pod is restarted only once
+// every declared journal is in its cn=config (Held until then), so a pod born
+// without its databases restarts once; otherwise every qualifying pod
 // waits for a later pass. The first qualifying pod by name goes first. Pure.
 func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate) (string, []sessionlogRestart) {
 	var waiting []sessionlogRestart
@@ -215,7 +263,13 @@ func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate
 			settled = false
 		}
 		if reason := sessionlogRestartReason(p); reason != "" {
-			waiting = append(waiting, sessionlogRestart{Pod: p.Name, Reason: reason})
+			if missing := missingJournals(p, gate.Journals); len(missing) > 0 {
+				waiting = append(waiting, sessionlogRestart{Pod: p.Name, Held: true, Reason: fmt.Sprintf(
+					"waiting for %s to be created before its session-log restart (ADR-056)",
+					strings.Join(missing, ", "))})
+			} else {
+				waiting = append(waiting, sessionlogRestart{Pod: p.Name, Reason: reason})
+			}
 		} else if reason := sessionlogStuckReason(p); reason != "" {
 			waiting = append(waiting, sessionlogRestart{Pod: p.Name, Reason: reason, Stuck: true})
 		}
@@ -225,7 +279,7 @@ func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate
 		return "", waiting
 	}
 	for _, w := range waiting {
-		if !w.Stuck {
+		if !w.Stuck && !w.Held {
 			return w.Pod, waiting
 		}
 	}
@@ -241,6 +295,7 @@ func (r *SlapdClusterReconciler) restartForSessionlog(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
 	sts *appsv1.StatefulSet,
+	databases []ldapv1alpha1.SlapdDatabase,
 	journals map[string][]journalSourceReading,
 ) []sessionlogRestart {
 	log := logf.FromContext(ctx)
@@ -284,6 +339,7 @@ func (r *SlapdClusterReconciler) restartForSessionlog(
 		Restoring: sc.Status.Restore != nil || sc.Status.Phase == ldapv1alpha1.PhaseRestoring,
 		Rolling:   sts.Status.CurrentRevision != sts.Status.UpdateRevision,
 		Replicas:  replicas,
+		Journals:  declaredJournals(databases, sc),
 	}
 	restart, waiting := planSessionlogRestart(pods, gate)
 	if restart == "" {
@@ -335,7 +391,7 @@ func sessionlogWaitingMessage(waiting []sessionlogRestart) string {
 	}
 	var restarting, stuck []string
 	for _, w := range waiting {
-		if w.Stuck {
+		if w.Stuck || w.Held {
 			stuck = append(stuck, w.Pod+" ("+w.Reason+")")
 		} else {
 			restarting = append(restarting, w.Pod)
@@ -347,7 +403,7 @@ func sessionlogWaitingMessage(waiting []sessionlogRestart) string {
 			"(ADR-056): " + strings.Join(restarting, ", ")
 	}
 	if len(stuck) > 0 {
-		out += "; not restarted (ADR-056): " + strings.Join(stuck, "; ")
+		out += "; not restarting (ADR-056): " + strings.Join(stuck, "; ")
 	}
 	return out
 }
