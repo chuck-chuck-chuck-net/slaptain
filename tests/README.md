@@ -199,42 +199,23 @@ database converges cross-site" specs guard both halves (per-database marker
 writes in both directions, plus a remote bind as each database's replication
 identity).
 
-**Sessionlog (ADR-022).** `tests/e2e/sessionlog_test.go` (standard suite,
-label `sessionlog`) asserts that every RW pod's *data* DB syncprov overlay
-carries `olcSpSessionlog` at the CR-derived value (unset → the operator default
-of 5000), and that no accesslog DB's syncprov carries one — the placement rule
-is the load-bearing half of ADR-022. Observed red against a pre-ADR-022
-operator (2026-09-11), green since.
+**Session log (ADR-022, ADR-056).** `tests/e2e/sessionlog_test.go` (standard
+suite, label `sessionlog`) asserts that every RW pod's *data* DB syncprov overlay
+carries `olcSpSessionlogSource` naming the database's own journal and no
+`olcSpSessionlog` beside it (a database without a journal carries neither), and
+that no accesslog DB's syncprov carries a session log — the placement rule is the
+load-bearing half of ADR-022. Red against the previous operator's fresh fixture,
+where the in-memory stand-in sits on every data DB until a restart, and against
+one pod given an `olcSpSessionlog` by hand beside a correct source.
 
-**Startup-only configuration (ADR-034).** `tests/e2e/startup_config_test.go`
-(standard suite, label `startup-config`) drives the one attribute that cannot be
-written to a running slapd at all. It flips the fixture database to
-`replication.syncprovSessionlogSource: Accesslog`, asserts the operator
-publishes the declared table into the `slapd-startup-config` ConfigMap, asserts
-the running pods do **not** carry `olcSpSessionlogSource` and that
-`StartupConfigConverged` reads `False/RestartRequired` naming them, then
-restarts the read-write fleet one pod at a time and asserts the init container's
-offline converger put the attribute on every pod's data DB — with no
-`olcSpSessionlog` beside it and still none on the accesslog DB's own syncprov
-(ADR-022). Finally it drops the field, asserts the ConfigMap key stays present
-and goes *empty* (an absent key means "unmanaged" and would strip nothing), and
-asserts one more restart takes the attribute off the disk. The spec restores the
-fixture database's declaration and leaves the fleet converged, so it is safe
-anywhere in the order; run it alone with `E2E_LABEL_FILTER=startup-config`.
-Observed red (2026-10-15) against an init image built before the converger
-landed: the attribute never appeared after the restart.
-
-**The write timeout (ADR-034, amendment of 2026-12-06).**
-`tests/e2e/write_timeout_test.go` (standard suite, label `write-timeout`) drives
-the table's server-global member. It sets `spec.tuning.writeTimeout: 60s` on the
-fixture cluster and asserts the record `olcWriteTimeout<TAB>cn=config<TAB>60` in
-`slapd-startup-config`, unchanged StatefulSet revisions, no `olcWriteTimeout` on
-any running pod, and `StartupConfigConverged=False/RestartRequired` on the
-SlapdCluster naming every pod, read-only ones included. It restarts the fleet one
-pod at a time and reads `olcWriteTimeout: 60` back from `cn=config` on every pod,
-then clears the field and asserts one more restart takes the attribute off. It
-leaves the field as it found it; run it alone with
-`E2E_LABEL_FILTER=write-timeout`.
+**The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
+(standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on
+the fixture cluster and reads `olcWriteTimeout: 60` back from `cn=config` on
+every pod, read-only ones included, with pod UIDs, container restart counts and
+StatefulSet revisions unchanged; then clears the field and reads the attribute
+gone, again with no restart. It restarts nothing and leaves the field as it found
+it; run it alone with `E2E_LABEL_FILTER=write-timeout`. Red against the previous
+operator, which set the value only at a pod's next start.
 
 **ITS#9398 no-storm assertion.** `dataloss_recovery_test.go` also
 asserts that fewer than 50 `sync cookie is stale` lines follow the PVC-loss
@@ -266,7 +247,7 @@ three-site run went 104/0 with one pod storming the whole time.
 | `OPERATOR_NAMESPACE` | *(set by script; `slaptain-system`)* | Where `charts/operator` is installed. The RBAC specs read the operator's service account off the Deployment there. |
 | `E2E_WATCH_NAMESPACES` | *(unset)* | Set to `1` to install the operator confined to `NAMESPACE_TESTING` (`charts/operator` `watchNamespaces`, ADR-053) and run the `watch-namespaces` specs. Applied at `setup`. See "Operator RBAC specs" below. |
 | `E2E_UNWATCHED_NAMESPACE` | `adr053-unwatched-e2e` | The namespace the `watch-namespaces` specs create, use as the one the operator does not watch, and delete. `teardown` removes a leftover. |
-| `E2E_LABEL_FILTER` | *(unset — full suite)* | Ginkgo label filter to run a subset, e.g. `accesslog`, `sessionlog`, `startup-config`, `resilience` (the dataloss container), `external-replication`. |
+| `E2E_LABEL_FILTER` | *(unset — full suite)* | Ginkgo label filter to run a subset, e.g. `accesslog`, `sessionlog`, `write-timeout`, `resilience` (the dataloss container), `external-replication`. |
 | `E2E_NODE_ACCESS_IP` | *(node `InternalIP`)* | Single-site override for the address the runner uses to reach NodePorts (+ cert SAN). Set when the `InternalIP` isn't reachable from the runner. |
 | `E2E_NODE_ACCESS_IPS` | *(node `InternalIP`)* | Multi-site map, e.g. `"<ctx1>=<ip1> <ctx2>=<ip2>"`. Per-context form of `E2E_NODE_ACCESS_IP`. |
 | `LDAP_ADDR` | *(set by script)* | `<node-access-ip>:<nodeport>` — required when invoking `go test` directly |
