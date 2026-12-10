@@ -42,7 +42,7 @@ editing it on a live `SlapdDatabase` used to be a silent no-op and now converges
 
 ### Placement classes
 
-Every field below is one of four ([ADR-024](adrs/adr-024-tunable-placement.md)):
+Every field below is one of three ([ADR-024](adrs/adr-024-tunable-placement.md)):
 
 - **converged** — read, compared and written on every pod on every reconcile.
   Edit the CR and it applies. This is the default class.
@@ -50,11 +50,6 @@ Every field below is one of four ([ADR-024](adrs/adr-024-tunable-placement.md)):
   volume is first bootstrapped, and never again. Editing the field changes nothing
   on existing pods, and a pod bootstrapped later picks up the new value while its
   peers keep the old one.
-- **startup-only** — written into a pod's config by the init container at *every*
-  pod start, offline, while nothing holds the configuration open. Editing the field
-  changes nothing until a pod restarts; the fleet converges one restart at a time,
-  and the operator reports which pods are still waiting
-  ([ADR-034](adrs/adr-034-startup-only-configuration.md)).
 - **recreate-required** — written when the database is created, compared
   afterwards, and a divergence is *reported*, never applied.
 
@@ -68,11 +63,9 @@ the current value, the desired value and the change path in the message. The cha
 path is always the same: back up, delete the database, restore into a fresh one
 ([ADR-014](adrs/adr-014-s3-backup-restore.md)).
 
-Bootstrap-time and startup-only read alike from the CR — in both, an edit does
-nothing right now — and cost very differently. A bootstrap-time value is written
-once, into a config volume being created for the first time, so two pods on either
-side of an edit disagree forever and the way back is a recreate. A startup-only
-value is rewritten at every pod start, so the way back is a restart.
+A bootstrap-time value is written once, into a config volume being created for the
+first time, so two pods on either side of an edit disagree forever and the way back
+is a recreate.
 
 ### Per database — `SlapdDatabase`
 
@@ -87,8 +80,8 @@ value is rewritten at every pod start, so the way back is a restart.
 | `spec.checkpoint` | `1024 5` | converged |
 | `spec.rtxnSize` | 10000 | converged |
 | `spec.indices` | none beyond the operator's baseline | converged, **additive only** |
-| `spec.replication.syncprovSessionlog` | 5000 | converged |
-| `spec.replication.syncprovSessionlogSource` | `InMemory` | **startup-only** |
+| `spec.replication.syncprovSessionlog` | unset — **must stay unset** | not a tunable today ([ADR-056](adrs/adr-056-journal-session-log-at-pod-start.md)) |
+| `spec.replication.syncprovSessionlogSource` | `Accesslog` — **the only value admitted** | not a tunable today (ADR-056) |
 | `spec.replication.syncprovCheckpoint` | `100 10` | converged |
 | `spec.replication.accesslogPurge.enabled` | `true` | converged |
 | `spec.replication.accesslogPurge.retention` | `168h` (7 days) | converged |
@@ -256,44 +249,38 @@ kubectl patch slapddatabase <name> -n <namespace> --type=merge \
   -p '{"spec":{"replication":{"accesslogPurge":{"retention":"168h"}}}}'
 ```
 
-`spec.replication.syncprovSessionlogSource` chooses *where* the data database's
-syncprov session log lives. `InMemory` (the default, and what an unset field means)
-is the in-memory log sized by `syncprovSessionlog`. `Accesslog` points syncprov at
-this database's own change journal instead — one copy of the recent history, on
-disk, surviving a restart, where the in-memory one starts empty after every restart.
-The two are exclusive: `Accesslog` requires `syncprovSessionlog` unset or `0`, and
-needs `replication.enabled` with `deltaSync`, since without a journal there is
-nothing to read. It does **not** put a session log on the accesslog database —
-ADR-022 still forbids that, and it is a different attribute on a different database.
+### The session log — set at pod start, not a tunable
 
-Sourcing the log changes the replay window's *units*. In memory the window is an
-operation count — the last 5000 writes, however long that takes. From the journal it
-is the journal's retention, i.e. `spec.replication.accesslogPurge.retention`, seven
-days by default. Which is larger depends entirely on your write rate; size the purge window
-on purpose before relying on it (see *Journal sizing* below).
+A delta-syncrepl database takes its syncprov session log from its own change journal
+(`olcSpSessionlogSource`): one copy of the recent history, on disk, surviving a
+restart, where an in-memory log starts empty after every restart. The init container
+sets it at every pod start, derived from the pod's own configuration, and removes an
+in-memory `olcSpSessionlog` from the same entry in the same offline write. A database
+without a journal (`deltaSync: false`) gets no session log. Nothing on the accesslog
+database itself carries one: ADR-022 forbids that, and it is a different attribute on
+a different database.
 
-This field is **startup-only**, and that has consequences worth reading twice.
-`olcSpSessionlogSource` cannot be written to a running slapd at all — doing so is a
-double free in every released OpenLDAP, 2.5.20 through 2.7.1 and master, and it has
-already killed live providers — so the operator never writes it over the wire. It
-reaches `cn=config` only through the init container, which converges it offline at
-pod start. Editing the field therefore changes nothing until each pod restarts.
-`kubectl get slapddatabase <name> -o yaml` shows `StartupConfigConverged`: `False`
-with reason `RestartRequired` names the pods still running the old configuration,
-`True` means every pod that could be read carries the declared one. The operator
-does **not** restart them for you: restarting a provider fleet is a topology event
-at every peer — 130–268 s of address rediscovery each, measured
-([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)) — far too much to
-happen behind your back because you edited a tunable. Delete the pods, one at a
-time, when it suits you.
+slapd cannot change the source on a running server: a live write frees memory twice,
+in every release measured, 2.6.10 through 2.7.2. So the operator never writes it, and
+neither field offers a choice ([ADR-056](adrs/adr-056-journal-session-log-at-pod-start.md)):
+`syncprovSessionlogSource` admits only `Accesslog` (or unset, which means the same),
+and `syncprovSessionlog` must stay unset. Both return when slapd can change the
+session log on a running server. An object stored with a value now refused is
+reported on `TunablesConverged`, reason `SessionlogSourceUnavailable`, and the
+database gets its journal regardless.
 
-Through all of that the database keeps exactly one session log. Until a pod actually
-carries the source, its in-memory log is left alone, and the two are exchanged in a
-single offline write at the restart — never dropped first and replaced later. A
-cluster's first generation of pods is the same story from the other end: the operator
-creates the database and its overlays on a running server, where the attribute cannot
-go, so a brand-new pod runs the in-memory default and picks the source up one restart
-later.
+**A database added to a running pod has no session log until that pod restarts.** Its
+overlay is created live, where the source cannot go. That costs work, never data: a
+delta-syncrepl consumer reads the journal and reaches the session log only on a
+fallback, where the provider then runs a present phase instead of a replay. It ends at
+the pod's next restart; `kubectl rollout restart` at the next maintenance closes it. The
+operator does not restart providers for you: a provider restart is a topology event at
+every peer, 130–268 s of address rediscovery each, measured
+([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)).
+
+The replay window's *unit* is the journal's retention, i.e.
+`spec.replication.accesslogPurge.retention`, seven days by default, not an operation
+count. Size the purge window on purpose (see *Journal sizing* below).
 
 `spec.indices` is additive: the operator adds index definitions the database is
 missing and never removes one, because back-mdb rejects a second definition for an
@@ -307,7 +294,7 @@ back-mdb — no `slapindex` run, no downtime.
 |---|---|---|
 | `spec.tuning.noSync` | `false` | converged (per database) |
 | `spec.tuning.toolThreads` | 2 | converged |
-| `spec.tuning.writeTimeout` | none — slapd's 0, never | **startup-only** |
+| `spec.tuning.writeTimeout` | none — slapd's 0, never | converged |
 | `spec.ldap.tls.protocolMin` | `3.3` (TLS 1.2), written whether or not TLS is on | converged |
 | `spec.ldap.tls.cipherSuite` | none — OpenSSL's own list | converged when set |
 | `spec.ldap.passwordHash` | `{SSHA}` | converged |
@@ -348,17 +335,12 @@ measurement.
   recommend no value. The only value we have measured is 60 s, against a site that
   was cut off; a consumer stalled by its own accesslog purge and a slow ordinary
   client are not measured.
-- **It is startup-only.** A change of `olcWriteTimeout` on a running slapd hangs
-  it, so the operator never writes it there. The init container sets it offline at
-  pod start, and editing the field changes nothing until each pod restarts.
-  `kubectl get slapdcluster <name> -o yaml` shows `StartupConfigConverged`: `False`
-  with reason `RestartRequired` names the pods still running the old value, `True`
-  means every pod that could be read runs the declared one. The operator does not
-  restart them; delete the pods, one at a time, when it suits you. Clearing the
-  field works the same way: each pod returns to 0 at its next start.
-- **Keep the init image at the operator's version.** An init image pinned to a
-  release without this field starts the pod and leaves the timeout unset; the
-  condition keeps naming that pod.
+- **It converges live.** The operator writes it to every running pod, and a change
+  takes effect without a restart; clearing the field takes the attribute off again
+  ([ADR-056](adrs/adr-056-journal-session-log-at-pod-start.md)). Measured: all four
+  pods of a 3+1 cluster carried a new value within seconds, none restarted. A change
+  made while a pod is already frozen waits behind the freeze, like every `cn=config`
+  change; set it before you need it.
 
 ### The purge rotation lives in its own guide
 
@@ -445,14 +427,11 @@ answer immediately either way.
 
 - **`olcIdleTimeout`.** slapd's default is *never close*, so a pod behind a
   stateful firewall accumulates dead connections until it runs out of descriptors.
-  The gap is real and there is no field for it. An `ldapmodify` of it against a
-  running 2.7.1 does not fail and does not crash — it **hangs** the process. The CSN
-  is queued and never graduates, the pod answers nothing at all, not even an
-  anonymous rootDSE, and `SIGTERM` sticks. Reproduced twice on a healthy three-pod
-  cluster; recovery was restarting every pod. `olcWriteTimeout` behaves the same on
-  a live modify and is offered all the same, as the startup-only
-  `spec.tuning.writeTimeout` above; nothing has asked for the idle timeout since,
-  so it has no field. See [`docs/BACKLOG.md`](BACKLOG.md).
+  The gap is real and there is no field for it. A live modify of it is safe (688 live
+  modifies of it and `olcWriteTimeout`, 0 hangs; the hang once recorded here was
+  slapd's pause freeze, [ADR-024](adrs/adr-024-tunable-placement.md) amendment of
+  2026-12-10), so a field would be an ordinary converged one, like
+  `spec.tuning.writeTimeout` above. Nothing has asked for it, so it has none.
 - **Thread and buffer counts** (`olcThreads`, `olcListenerThreads`,
   `olcConcurrency`, `olcSockbufMaxIncoming*`, `olcConnMaxPending`). Upstream's
   defaults are defensible and we have no measurement that asks for a different one.
@@ -527,7 +506,7 @@ the **data** database's write path — so the moment the journal cannot take a w
 neither can the data. That is a slow-motion outage rather than a tuning wart, which is
 why the field is defaulted rather than left to be remembered.
 
-With `syncprovSessionlogSource: Accesslog` the same window is also the session log's
+On a delta-syncrepl database the same window is also the session log's
 replay window, so the purge policy stops being only a sizing decision and becomes
 how far behind a reconnecting consumer may be and still be answered from a delta.
 
@@ -639,20 +618,18 @@ project.
   `--short` for CI; it exits non-zero on a failed check.
 - `kubectl get slapddatabase <name> -o yaml` for the `TunablesConverged` condition.
   `False` with reason `RecreateRequired` means a value you edited cannot be applied to
-  a live database, and the message carries current, desired and the change path. The
-  same command's `StartupConfigConverged` condition answers the startup-only
-  question: `False` / `RestartRequired` names the pods whose running configuration is
-  not the declared one, and a pod that could not be read is reported as not assessed
-  rather than counted as diverged.
+  a live database, and the message carries current, desired and the change path.
+  `False` with reason `SessionlogSourceUnavailable` names a stored session-log value
+  that is no longer admitted; clear it.
 
 ## Related
 
 - [ADR-024](adrs/adr-024-tunable-placement.md) — the placement doctrine and its
-  amendments (the segfault, the hang, and the fourth class).
+  amendments (the segfault, the hang and its correction).
 - [ADR-022](adrs/adr-022-syncprov-sessionlog.md) — the sessionlog's placement and its
-  cost model, amended with the accesslog-sourced variant.
-- [ADR-034](adrs/adr-034-startup-only-configuration.md) — the startup-only class:
-  why the init container converges it offline, and why the restart is yours to take.
+  cost model, amended: a delta-syncrepl database takes its journal.
+- [ADR-056](adrs/adr-056-journal-session-log-at-pod-start.md) — the journal is the
+  session log, set at pod start; why the restart is yours to take.
 - [ADR-020](adrs/adr-020-accesslog-access-control.md) — accesslog access control and
   the limits amendment.
 - [ADR-019](adrs/adr-019-per-database-accesslog.md) — one journal per database.

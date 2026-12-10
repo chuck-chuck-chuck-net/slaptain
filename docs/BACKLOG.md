@@ -969,6 +969,11 @@ Decision, the double free and all four amendments:
 [ADR-034](adrs/adr-034-startup-only-configuration.md); the placement class is
 ADR-024's fourth, the user-facing field is in `docs/TUNING.md`.
 
+*Superseded 2026-12-10 by ADR-056:* every delta-syncrepl database takes the
+journal, set by the init container at every pod start from the pod's own
+`slapd.d`; the table, the guard, the handovers and the condition are gone, and
+the field admits only `Accesslog`.
+
 The analysis below is kept as the evidence for why the design is shaped this
 way, and reads as of the time it was written.
 
@@ -1986,7 +1991,8 @@ overlay; the `planSessionlog` seam did generalize, as `planOverlayAttr`. See the
 R4-debt entry above.
 
 **The source half is DONE (2026-10-15, ADR-034)** —
-`spec.replication.syncprovSessionlogSource: Accesslog`, opt-in and startup-only.
+`spec.replication.syncprovSessionlogSource: Accesslog`, opt-in and startup-only. *(Since ADR-056,
+2026-12-10, the journal is the only source, set at every pod start.)*
 ADR-022's reservation (it reads the journal, the one artifact purged or
 contaminated in exactly the scenarios a persistent log would pay for) is why it
 is opt-in rather than defaulted, and it still stands as a reservation: a
@@ -2326,8 +2332,8 @@ provider thread waiting to send to a consumer that no longer reads
 (`slapd_wait_writer`, `daemon.c`), which waits without limit while
 `olcWriteTimeout` is 0. Reproduced on a three-site mesh by cutting one site's
 links: 314 s frozen at timeout 0, 45.5 s with 60 s in force.
-`SlapdCluster.spec.tuning.writeTimeout` sets the timeout, startup-only, no
-default (ADR-034 and ADR-002, amendments of 2026-12-06;
+`SlapdCluster.spec.tuning.writeTimeout` sets the timeout, converged live since
+ADR-056, no default (ADR-002, amendment of 2026-12-06;
 `docs/SLAPD-BEHAVIOUR.md`). What stays open here:
 
 - the liveness assertion class below is still unbuilt;
@@ -2540,12 +2546,12 @@ re-entered below with their evidence.
 
 - **Connection lifetimes cannot be converged — `olcIdleTimeout` and
   `olcWriteTimeout`** (degrades; was the urgent half of the review's finding
-  10). *Half resolved 2026-12-06:* `olcWriteTimeout` is offered as the
-  startup-only `spec.tuning.writeTimeout`, converged offline at every pod
-  start (ADR-034 amendment), not through the R2 route sketched at the end of
-  this item. `olcIdleTimeout` is unchanged and has no field; the same route
-  is open to it when something asks for it. The evidence below stands for
-  both. slapd's default for both is *never close*, so a pod behind a stateful
+  10). *Resolved 2026-12-10:* the live-modify hang below did not reproduce in
+  688 live modifies and was most likely slapd's pause freeze (ADR-024
+  amendment of 2026-12-10). `olcWriteTimeout` is offered as
+  `spec.tuning.writeTimeout` and converges live (ADR-056). `olcIdleTimeout`
+  has no field; it would be an ordinary converged one when something asks for
+  it. The evidence below is the record of 2026-09-13, not a current finding. slapd's default for both is *never close*, so a pod behind a stateful
   firewall accumulates connections whose peer is long gone until it runs out of
   file descriptors. The gap is real. The **placement was wrong**: an
   `ldapmodify` of either attribute against a running OpenLDAP 2.7.1 does not
@@ -4035,11 +4041,11 @@ multiplies a default while the nodes idle.
 ### Shape of a fix (not written)
 
 - **Determine the placement class first, empirically, before any field
-  exists.** This family has already produced two directives that hang slapd
-  outright on a live `ldapmodify` — `olcIdleTimeout` and `olcWriteTimeout`,
-  which is why the first has no field and the second is startup-only. Test `olcThreads` against a live pod,
-  then pick ADR-024 R1 (converged), R2 (bootstrap-time) or ADR-034
-  (startup-only, converged offline at pod start). Offering a field the operator
+  exists.** This family once looked as if it had two directives that hang slapd
+  on a live `ldapmodify` (`olcIdleTimeout`, `olcWriteTimeout`); re-measured,
+  neither does, and the hang was the pause freeze (ADR-024 amendment of
+  2026-12-10). Test `olcThreads` against a live pod, idle and under load, then
+  pick ADR-024 R1 (converged) or R2 (bootstrap-time). Offering a field the operator
   cannot honour is what ADR-024 R4 forbids.
 - Then `spec.tuning.threads`, with **no default and no recommended value** —
   the `leadTime` precedent. Unset means slapd's 16.
@@ -4368,8 +4374,8 @@ between this entry and a root cause.
 - It may be a third member of a family ADR-024 already names: *never modify
   `olcDbMaxSize`/`olcDbEnvFlags` on a live database — slapd segfaults*. If
   `olcAccessLogPurge` cannot be modified safely while its purge runs, its
-  ADR-024 R6 placement is in question and ADR-034 (startup-only, converged
-  offline at pod start) is the obvious alternative — at the cost of making a
+  ADR-024 R6 placement is in question and setting it offline at pod start
+  (ADR-056's pattern; ADR-034's class is retired) is the obvious alternative — at the cost of making a
   replica change require a restart, which ADR-016 prices as a topology event at
   every peer.
 - It is **2.6**, which means it is not the 2.7.1 crash recorded above and the
@@ -4527,7 +4533,15 @@ resolves its overlay DN from the server and converges on every reconcile, so a
 `100 10` default reaches existing overlays on existing clusters. The two fixes
 are independent and want separate commits.
 
-## A hand-applied cluster lands in `StartupConfigConverged=False/RestartRequired` and stays there
+## ~~A hand-applied cluster lands in `StartupConfigConverged=False/RestartRequired` and stays there~~ — CLOSED (2026-12-10, ADR-056)
+
+*Closed by ADR-056.* The condition and the table are gone. The init container
+derives the source from the pod's own `slapd.d`, so a database that existed at
+the pod's start gets it whatever order the CRs were applied in. What is left is
+the gap ADR-056 states and does not report: a database added to a running pod
+has no session log until that pod restarts, which costs work on fallback and
+never data. The original entry follows as the record.
+
 
 Apply a `SlapdCluster`, then a `SlapdDatabase`, and the cluster comes up with a
 False condition that only a human can clear. Observed 2026-10-31 on a freshly
@@ -4652,7 +4666,14 @@ Reported by Dominik, 2026-11-29, while designing soliton's in-place restore (its
 
 ---
 
-## The default session-log source names a journal that does not exist
+## ~~The default session-log source names a journal that does not exist~~ — CLOSED (2026-12-10, ADR-056)
+
+*Closed by ADR-056.* The init container takes the source from the data
+database's own `olcAccessLogDB`, so a database without a journal gets no
+source, and `StartupConfigConverged` is gone. A `deltaSync: false` database
+keeps any `olcSpSessionlog` an older operator wrote (live and harmless). The
+original entry follows as the record.
+
 
 Unset `spec.replication.syncprovSessionlogSource` resolves to `Accesslog`
 (`3328355`), and `desiredSessionlog` checks neither `deltaSync` nor

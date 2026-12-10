@@ -72,11 +72,9 @@ What to know before setting it:
   and must not be cut. Under a write burst we saw live consumers that were
   slower than the provider wait to be written to for up to 57 s at a stretch;
   they were not cut at 60 s.
-- **It takes effect at each pod's next start.** A change of `olcWriteTimeout`
-  on a running slapd hangs it, so the operator never writes it there; the init
-  container sets it at pod start (ADR-034). Until a pod has restarted, the
-  SlapdCluster reports `StartupConfigConverged=False`, reason
-  `RestartRequired`, and names it. The operator does not restart pods.
+- **It takes effect without a restart.** The operator writes it to every
+  running pod (ADR-056). A change made while a pod is already frozen waits
+  behind the freeze like any `cn=config` change, so set it before you need it.
 - **No log line names the timeout.** slapd logs
   `send_search_entry: conn N  ber write failed.` when it gives up on the
   write, and nothing that says `writetimeout`.
@@ -93,8 +91,7 @@ a cluster while one of its sites is unreachable. The operator itself wrote no
 stanzas while a peer is unresolved. A change of your own (a new index, an ACL,
 a schema, a password rotation) is such a write on every pod.
 
-See ADR-052, ADR-034 (amendment of 2026-12-06) and ADR-002 (amendment of
-2026-12-06).
+See ADR-052, ADR-056 and ADR-002 (amendment of 2026-12-06).
 
 ## A provider's accesslog purge stalls its writes
 
@@ -144,14 +141,16 @@ which is one reason it exists (ADR-037).
 
 **What you see.** Nothing, because slaptain does not attempt it.
 
-**Why.** A live modify of `olcDbMaxSize` or `olcDbEnvFlags` crashes slapd, a
-live write of `olcSpSessionlogSource` frees memory twice, and a live modify of
-`olcWriteTimeout` or `olcIdleTimeout` hangs it (ADR-024, ADR-034).
+**Why.** A live modify of `olcDbMaxSize` or `olcDbEnvFlags` crashes slapd
+(ADR-024), and a live write of `olcSpSessionlogSource` frees memory twice
+(ADR-056).
 
-**What slaptain does.** Configured around: those values are set when a
-database is created, or converged offline by the init container at pod start
-(ADR-034), and a divergence is reported as `RestartRequired` rather than
-written live.
+**What slaptain does.** Configured around: the map size and environment flags
+are set when a database is created, and a divergence is reported as
+`RecreateRequired` rather than written live. The session log source is set by
+the init container at every pod start and is not configurable, so it never
+changes on a running server (ADR-056). A database added to a running pod has
+no session log until that pod restarts.
 
 ## slapd 2.7.2 can crash while its replication configuration is changed
 

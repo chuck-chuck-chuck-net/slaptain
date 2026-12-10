@@ -92,6 +92,9 @@ decides from the `slapcat -n 0` dump, the list and the directory state; the
 stamp reads back or the pod fails (ADR-034). The auth and accesslog databases
 are not on the list and are never touched.
 
+> Built as `authorship_stamp.py`. Since ADR-056 the shared `slapcat`/`slapmodify`
+> helpers it uses live in `offline_config.py`; `startup_config.py` is gone.
+
 **Red first:** a `test_startup_config.py` case for the planner (an entry with
 no `data.mdb` gets the stamp; one with data, and one already `TRUE`, do not);
 then an e2e that deletes **only** pod-1's data PVC, writes on first acceptance,
