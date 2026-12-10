@@ -86,23 +86,55 @@ refuses writes, and `AuthorshipRecovered` on the `SlapdDatabase` says why.
   `externalPeers` (or the `SlapdMesh`) for sites that no longer exist before
   you upgrade.
 
-## Unreleased — `spec.tuning.writeTimeout` (ADR-034)
+## Unreleased — the journal is the session log, set at pod start (ADR-056)
 
-Nothing changes at the upgrade. The field is new and unset, and an unset field
-leaves `olcWriteTimeout` at slapd's default on every pod.
+The startup-only class goes. Every delta-syncrepl database takes its session
+log from its own journal, set by the init container at every pod start;
+`spec.tuning.writeTimeout` converges live.
 
-- **Apply the CRDs** (`make operator-crd-apply`): `SlapdCluster` gains
-  `spec.tuning.writeTimeout`, and a `StartupConfigConverged` condition in its
-  status. On a cluster that does not set the field the condition is `True`,
-  reason `NoStartupOnlyAttributes`.
-- **When you set it, it takes effect per pod at that pod's next start.** No pod
-  is rolled. Until a pod has restarted, `StartupConfigConverged` on the
-  SlapdCluster is `False`, reason `RestartRequired`, and names it. Restart the
-  pods one at a time when it suits you. Clearing the field returns each pod to
-  slapd's default the same way.
-- **Keep the init image at the operator's version.** The init container writes
-  the value. One pinned to an older tag starts the pod and leaves the timeout
-  unset, and the condition keeps naming that pod.
+### Before you upgrade any site
+
+**Clear a stored `syncprovSessionlogSource: InMemory` and any
+`syncprovSessionlog`.** The new CRD refuses both. With validation ratcheting
+(on by default since Kubernetes 1.30) an update that leaves such a field as it
+is still passes; without it, every update of that object is refused, the
+operator's own finalizer write included. Either way the value is not
+applied: the database gets its journal, and `TunablesConverged` reads `False`,
+reason `SessionlogSourceUnavailable`, naming the field until you clear it. To
+find them:
+
+```bash
+kubectl get slapddatabase -A -o json | jq -r '.items[]
+  | select(.spec.replication.syncprovSessionlogSource == "InMemory"
+           or .spec.replication.syncprovSessionlog != null)
+  | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+Then remove the fields (`kubectl edit`, or your source of truth), and **apply
+the CRDs** (`make operator-crd-apply`).
+
+### What the upgrade does
+
+- **One roll per cluster.** The pod template loses the
+  `<cluster>-startup-config` volume, so each StatefulSet rolls once (ADR-035).
+  At that start the init container sets the source on every delta-syncrepl
+  database that lacks it and removes an in-memory log beside it.
+- **`<cluster>-startup-config` is deleted** by the operator, and
+  `StartupConfigConverged` disappears from SlapdCluster and SlapdDatabase.
+- **`spec.tuning.writeTimeout`, if set, is written live** to every pod and
+  needs no restart from here on.
+
+### Keep the data-plane images at the operator's version
+
+A cluster that pins its images (`spec.images`) to a release before this one
+rolls on the operator upgrade with the old init image, which finds no table and
+changes nothing: its databases keep the in-memory log an older operator created
+and get no journal source until the images move, which is a second roll.
+
+### What is left alone
+
+A `deltaSync: false` database may carry an `olcSpSessionlog` an older operator
+wrote. It is live and harmless, and nothing touches it.
 
 ## Unreleased — the operator's role grants less, and can be confined (ADR-053)
 

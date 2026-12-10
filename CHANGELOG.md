@@ -75,7 +75,32 @@ requires a scan to find `slapd` at the version just built.
 A tool that expected a single manifest from a pulled slaptain image now gets an
 index. Images built locally keep the single manifest and carry no signature.
 
-### slapd's write timeout can be set (`spec.tuning.writeTimeout`, ADR-034)
+### The journal is the session log, set at pod start (ADR-056)
+
+**BREAKING for a `SlapdDatabase` that sets
+`spec.replication.syncprovSessionlogSource: InMemory` or any
+`spec.replication.syncprovSessionlog`:** both are now refused at admission.
+Clear them before you upgrade (`docs/UPGRADING.md`).
+
+Every delta-syncrepl database takes its syncprov session log from its own
+journal, and nothing else. The init container sets the source at every pod
+start, derived from the pod's own configuration, and removes an in-memory log
+beside it in the same offline write; the operator writes neither attribute.
+slapd cannot change the source on a running server (a live write frees memory
+twice, measured on 2.6.10, 2.6.16 and 2.7.2), and the machinery that let a user
+change it anyway, a startup-only table in `<cluster>-startup-config`, a guard,
+two handovers and the `StartupConfigConverged` condition, is removed. A mesh
+cycle had found it leaving a database with no session log at all.
+
+A database added to a running pod has no session log until that pod restarts.
+That costs a present phase on a consumer's fallback, never data; nothing
+reports it. The in-memory log and the sizes return when slapd can change the
+session log on a running server.
+
+The operator upgrade rolls each cluster once: the pod template loses the
+ConfigMap's volume.
+
+### slapd's write timeout can be set (`spec.tuning.writeTimeout`)
 
 `SlapdCluster.spec.tuning.writeTimeout` sets `olcWriteTimeout`: how long a write
 to a client may wait before slapd closes that connection. Nothing changes
@@ -93,10 +118,11 @@ longer, an ordinary slow client included. Size it longer than the longest time
 a live consumer of yours stops reading. There is no default and no recommended
 value; what is and is not measured is in `docs/SLAPD-BEHAVIOUR.md`.
 
-It takes effect per pod at that pod's next start. A live change of
-`olcWriteTimeout` hangs slapd, so the init container sets it offline and the
-operator reports the pods still waiting, as `StartupConfigConverged` on the
-SlapdCluster. The operator restarts nothing.
+It converges live on every pod, read-write and read-only, with no restart. The
+live-modify hang once recorded for this attribute did not reproduce in 688 live
+modifies and was most likely the pause freeze above (ADR-024 amendment of
+2026-12-10). A change made while a pod is already frozen waits behind the
+freeze; set it before you need it.
 
 ### A pod that has not recovered its own writes is read-only (ADR-036)
 
