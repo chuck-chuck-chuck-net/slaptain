@@ -123,6 +123,15 @@ the CRDs** (`make operator-crd-apply`).
   `StartupConfigConverged` disappears from SlapdCluster and SlapdDatabase.
 - **`spec.tuning.writeTimeout`, if set, is written live** to every pod and
   needs no restart from here on.
+- **Adding a database now restarts the read-write pods**, one at a time, so
+  each takes the new database's session log source at its next start
+  (ADR-056 decision 8). A new cluster does the same once after its databases
+  are created. The operator deletes the pods, so it gains the `delete` verb on
+  pods; a hand-kept copy of its RBAC needs it.
+- **No restart beyond the roll.** A pod restarts only for a database created
+  after its init container ran. The upgrade's roll starts every pod with the
+  new init container, which sets the source on every existing database, so
+  after the roll nothing qualifies and nothing more happens.
 
 ### Keep the data-plane images at the operator's version
 

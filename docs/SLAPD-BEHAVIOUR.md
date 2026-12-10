@@ -149,8 +149,8 @@ which is one reason it exists (ADR-037).
 are set when a database is created, and a divergence is reported as
 `RecreateRequired` rather than written live. The session log source is set by
 the init container at every pod start and is not configurable, so it never
-changes on a running server (ADR-056). A database added to a running pod has
-no session log until that pod restarts.
+changes on a running server (ADR-056). A database added to a running pod gets
+it when the operator restarts that pod, one read-write pod at a time.
 
 ## slapd 2.7.2 can crash while its replication configuration is changed
 

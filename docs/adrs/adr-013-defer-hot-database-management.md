@@ -544,7 +544,10 @@ that introduces it, rather than hiding the table inside this ADR's own
 `database-dirs` ConfigMap to avoid the restart.
 
 > ADR-056 (2026-12-10) retired that table and its ConfigMap; the upgrade that
-> removes the volume is itself one roll, decided the same way.
+> removes the volume is itself one roll, decided the same way. ADR-056
+> decision 8 restarts read-write pods, one at a time, after a database is added
+> (a pod deletion, no template change), decided on the merits against this
+> rule.
 
 ## Amendment, 2026-12-06: the convergence probe's premise is withdrawn, its deferral stands
 

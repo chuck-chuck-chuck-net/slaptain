@@ -269,14 +269,17 @@ session log on a running server. An object stored with a value now refused is
 reported on `TunablesConverged`, reason `SessionlogSourceUnavailable`, and the
 database gets its journal regardless.
 
-**A database added to a running pod has no session log until that pod restarts.** Its
-overlay is created live, where the source cannot go. That costs work, never data: a
-delta-syncrepl consumer reads the journal and reaches the session log only on a
-fallback, where the provider then runs a present phase instead of a replay. It ends at
-the pod's next restart; `kubectl rollout restart` at the next maintenance closes it. The
-operator does not restart providers for you: a provider restart is a topology event at
-every peer, 130–268 s of address rediscovery each, measured
-([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)).
+**Adding a database restarts the read-write pods, one at a time.** The operator creates
+a database on a running pod, where the source cannot go, so it then restarts each
+read-write pod that holds such a database: it deletes the pod, the StatefulSet recreates
+it on the same volumes, and the init container sets the source. One pod at a time, only
+while every read-write pod is Ready and no restore or rollout is running; read-only pods
+are never restarted, and the pod template does not change. A new cluster does this once,
+after its databases are created. While pods wait, the SlapdCluster's `Ready` condition
+names them, and each restart is logged. Each restart is a topology event at every peer,
+130–268 s of address rediscovery on `pod-routed`, measured
+([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)). Removing a database
+restarts nothing.
 
 The replay window's *unit* is the journal's retention, i.e.
 `spec.replication.accesslogPurge.retention`, seven days by default, not an operation

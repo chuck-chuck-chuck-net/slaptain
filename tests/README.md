@@ -204,9 +204,21 @@ suite, label `sessionlog`) asserts that every RW pod's *data* DB syncprov overla
 carries `olcSpSessionlogSource` naming the database's own journal and no
 `olcSpSessionlog` beside it (a database without a journal carries neither), and
 that no accesslog DB's syncprov carries a session log — the placement rule is the
-load-bearing half of ADR-022. Red against the previous operator's fresh fixture,
-where the in-memory stand-in sits on every data DB until a restart, and against
-one pod given an `olcSpSessionlog` by hand beside a correct source.
+load-bearing half of ADR-022. On a fresh cluster the operator creates the
+databases on running pods and then restarts each read-write pod once (ADR-056
+decision 8), so the assertion waits up to 12 minutes for that convergence. Red
+against the operator before ADR-056, where the in-memory stand-in sits on every
+data DB until a restart; against an operator that does not restart, where no
+pod of a fresh cluster ever gets the source; and against one pod given an
+`olcSpSessionlog` by hand beside a correct source.
+
+**Adding a database (ADR-013, ADR-056 decision 8).**
+`tests/e2e/database_hotadd_test.go` (label `database-hotadd`, slow tier) adds a
+replicated database to the running fixture and samples the read-write pods every
+2 s from the moment it is created: each must be replaced exactly once and come
+back Ready, never two down together, with the StatefulSet revision unchanged and
+every read-only pod untouched, and afterwards every read-write pod sources the new
+database's session log from its journal. Removing it must replace no pod at all.
 
 **The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
 (standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on

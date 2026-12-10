@@ -78,7 +78,8 @@ needs none of the apparatus above as long as the value never changes.
 | In-memory session log only, no startup path | Loses the log at every restart, the case the session log exists for. Every cluster carries the journal source today (the default since 2026-10-23), so all of them would migrate back. And it gives up the configuration slaptain considers right, for operator code that is only slightly smaller. |
 | Remove `syncprovSessionlogSource` and `syncprovSessionlog` from the API | A stored explicit value is pruned without a word, which drops a user's declaration (ADR-024 R4). And when slapd is fixed, both come back: two API changes instead of a widened rule. |
 | Carry the fix as a slaptain patch and converge the source live on that flavour | A patched binary is experimental (ADR-052), the default image is pure, and the operator would branch on what the running binary can do (ADR-040 decision 6). It closes nothing a restart does not close, and the upstream fix closes it for everyone. |
-| Give a database added to a running pod an in-memory log until the next start | Brings back the stand-in and the swap, the state this decision removes. The gap it closes costs performance on rare fallbacks, never data (Consequences). |
+| Give a database added to a running pod an in-memory log until the next start | Brings back the stand-in and the swap, the state this decision removes. Worse, it delays a restart that is required anyway for an unknown time, and in the meantime the pod behaves differently in a way nobody can see: "the database ran on the in-memory log for months" would be the first line of a future root-cause analysis. The difference is hidden behaviour, not a performance trade. |
+| Leave the restart to a runbook (`kubectl rollout restart` after adding a database) | Nobody does it. A step that only a careful reader of the upgrade notes performs leaves most clusters, every new one included, without a session log, and nothing reports it. |
 
 ## Decision
 
@@ -147,29 +148,63 @@ needs none of the apparatus above as long as the value never changes.
 7. **The way back is named.** When an OpenLDAP release that slaptain's default
    image is built from sets `olcSpSessionlogSource` live without fault, the
    source becomes an ordinary converged attribute, created with the overlay;
-   decision 2 goes; the CEL rules widen to `InMemory` and to sizes again; and
-   both values are live-converged with no handover. That is a new decision
+   decisions 2 and 8 go; the CEL rules widen to `InMemory` and to sizes again;
+   and both values are live-converged with no handover. That is a new decision
    against new evidence, not a reversal of this one.
+
+8. **The operator restarts a read-write pod whose database postdates its init
+   container.** The operator creates every data database on a running pod,
+   which is every database of a new cluster, so the init container has not
+   seen it, and slapd cannot take the source live. The SlapdCluster controller,
+   which owns the pods, reads each read-write pod's journal-backed databases
+   on the connection its tunables pass already holds. A pod qualifies when a
+   database's syncprov overlay does not carry `olcSpSessionlogSource` naming
+   its journal **and** that overlay was created (`createTimestamp`) after the
+   pod's init container finished. The second half keeps a restart from
+   repeating when it cannot help: an overlay the init container saw and left
+   without a source was refused on doubt, or the init image predates this ADR.
+   Databases the init container would refuse are not read as qualifying at
+   all. Read-only pods never qualify; they carry no journal.
+
+   The operator **deletes** the pod; the StatefulSet recreates it on the same
+   volumes and the init container sets the source. No pod-template change and
+   no rollout trigger: ADR-013's zero-trigger rule stays true for the
+   template. **One pod at a time**, and only while every declared read-write
+   pod exists, is Ready and is not terminating, no restore is in progress and
+   the StatefulSet is not rolling out a revision (whose own controller deletes
+   pods); otherwise a later pass decides again. The gate is readiness, not
+   `ReplicationConverged`: the pod keeps its volumes. Each restart is logged
+   with the pod and the reason, and the pods still waiting are named on the
+   SlapdCluster's `Ready` condition. Nothing is stored; every pass derives it.
+
+   **It collides with two rules, decided here on the merits (ADR-035).**
+   ADR-034 R3, which this ADR had kept, says the operator never restarts a
+   provider; and ADR-013, as ADR-035 clarified it, forbids rolling a fleet
+   because a database was added. Both exist to keep a provider restart, a
+   topology event at every peer (ADR-016), from happening behind a user's
+   back as a side effect. Here the restart is the only way the configuration
+   the user declared reaches the pod, the alternatives are a hidden
+   behaviour difference or a step nobody performs, and adding a database is
+   rare. So: the restart, one pod at a time, gated on a Ready fleet, and gone
+   again with the way back (decision 7). ADR-013 and ADR-035 carry a pointer
+   to this decision.
 
 ## Consequences
 
-- **A database added to a running pod has no session log until that pod
-  restarts.** Its overlay is created live, and the live path is the defect. What
-  that costs: a delta-syncrepl consumer reads the journal and reaches the data
-  database's session log only on fallback (a cookie older than the journal's
-  retention, a stale-cookie refusal, a plain-syncrepl consumer). On such a
-  fallback the provider runs a present phase, a walk of the database per
-  reconnecting consumer, and takes the minCSN path that a session-log replay
-  would have bypassed (ADR-022). It costs work, never data, and it ends at the
-  pod's next restart: `kubectl rollout restart` per site at the next maintenance.
-  An operator-driven rolling restart remains ADR-023's subject.
-  Measured 2026-12-10 on a three-pod cluster: a database added live got its
-  syncprov overlay with neither attribute on every pod; after one pod
-  restarted, that pod carried the source and the others still had none.
-- **A pod restart is how the source reaches a pod that lacks it**, and the
-  operator still never restarts a provider (ADR-034 R3, which survives the ADR).
-  Nothing reports the gap: the condition that did is removed, and the gap is
-  bounded and harmless enough not to earn one.
+- **Every new cluster restarts its read-write pods once**, one at a time,
+  after its databases are created; **adding a database restarts them again**,
+  the same way. Measured before decision 8 on a three-pod cluster: a database
+  the operator created had its syncprov overlay with neither attribute on
+  every pod, and a pod carried the source after its next start. On a mesh,
+  each site does it independently, through its own operator. Peers see each
+  restart as a topology event: on `pod-routed`, a pod's address changes and
+  peers rediscover it in 130–268 s (ADR-016). Removing a database restarts
+  nothing.
+- **A pod that cannot take the source is not restarted again.** An init
+  container that refuses (ADR-056 decision 2) or predates this ADR leaves the
+  overlay without a source; its creation time is then before the init
+  container's, so the pod no longer qualifies, and the database runs with no
+  session log until somebody looks. The init container's log says why.
 - **Upgrade.** Clusters already carry the source on disk; nothing moves. The
   `<cluster>-startup-config` ConfigMap is left behind by the old operator and
   removed by the new one. `StartupConfigConverged` disappears from both kinds.
@@ -181,7 +216,9 @@ needs none of the apparatus above as long as the value never changes.
   template drops the ConfigMap's volume, so the operator upgrade rolls each
   cluster once (ADR-035); measured on a 3+1 cluster, one revision per
   StatefulSet, after which every read-write pod carried the source and no
-  in-memory log.
+  in-memory log. That roll is the restart decision 8 would otherwise make: the
+  overlays then predate the new init container, so no pod qualifies and
+  nothing more happens.
 - **Two states the upgrade leaves alone.** A cluster that pins
   pre-ADR-056 data-plane images (`spec.images`) rolls on the operator upgrade
   with the old init image, which finds no table and changes nothing: it keeps
@@ -191,9 +228,11 @@ needs none of the apparatus above as long as the value never changes.
   harmless, and nothing touches it.
 - **The e2e changes.** The startup-config specs, which flip between the two
   values and restart the fleet twice, are deleted. In their place: every RW pod
-  carries the source after start and no in-memory log beside it; a refused
-  value is rejected at admission; `writeTimeout` changes live and reads back on
-  every pod without a restart.
+  carries the source and no in-memory log beside it once the restarts of
+  decision 8 have run; adding a database restarts each read-write pod exactly
+  once, one at a time, and no read-only pod; a refused value is rejected at
+  admission; `writeTimeout` changes live and reads back on every pod without a
+  restart.
 - **ADR-024's amendment of 2026-09-13 is corrected:** `olcWriteTimeout` and
   `olcIdleTimeout` do not hang slapd when written live. `olcIdleTimeout` stays
   without a field until somebody needs it.
@@ -205,11 +244,15 @@ needs none of the apparatus above as long as the value never changes.
 
 - ADR-022: the session log and where it belongs; its in-memory default is
   replaced by the journal for delta-syncrepl databases.
-- ADR-023: where an operator-driven rolling restart belongs.
+- ADR-013, ADR-035: the template-roll rule and its clarification, which
+  decision 8 meets on the merits.
+- ADR-016: what a pod restart costs a peer.
+- ADR-023: where an operator-driven rolling restart of the whole fleet
+  belongs; decision 8 restarts only pods that need it.
 - ADR-024: placement classes; R1 now holds `olcWriteTimeout`, and the fourth
   class goes.
 - ADR-034: superseded; its R3 (the operator does not restart providers)
-  survives here.
+  survived here until decision 8 took the restart on the merits.
 - ADR-035: why an API restriction before 1.0 is taken on the merits.
 - ADR-038: delta-syncrepl, and the unmeasured present-phase cost.
 - ADR-039: the restricted values are not a tier, they are unavailable.

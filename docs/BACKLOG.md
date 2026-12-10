@@ -4537,10 +4537,10 @@ are independent and want separate commits.
 
 *Closed by ADR-056.* The condition and the table are gone. The init container
 derives the source from the pod's own `slapd.d`, so a database that existed at
-the pod's start gets it whatever order the CRs were applied in. What is left is
-the gap ADR-056 states and does not report: a database added to a running pod
-has no session log until that pod restarts, which costs work on fallback and
-never data. The original entry follows as the record.
+the pod's start gets it whatever order the CRs were applied in, and a database
+added to a running pod gets it when the operator restarts that pod, one
+read-write pod at a time (ADR-056 decision 8). The original entry follows as
+the record.
 
 
 Apply a `SlapdCluster`, then a `SlapdDatabase`, and the cluster comes up with a
