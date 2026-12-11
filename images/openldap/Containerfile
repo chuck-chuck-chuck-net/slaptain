@@ -775,6 +775,7 @@ COPY init/bootstrap.sh /usr/local/bin/bootstrap.sh
 COPY init/offline_config.py /usr/local/bin/offline_config.py
 COPY init/sessionlog_source.py /usr/local/bin/sessionlog_source.py
 COPY init/authorship_stamp.py /usr/local/bin/authorship_stamp.py
+COPY init/refill_marker.py /usr/local/bin/refill_marker.py
 
 USER 1024:1024
 ENTRYPOINT ["/usr/local/bin/bootstrap.sh"]

@@ -845,10 +845,15 @@ database does not exist yet and the operator ADDs it later. At every start:
 | marker | the database's `olcReadOnly` in `slapd.d` | action |
 |---|---|---|
 | present | `TRUE`, or no entry | wipe data and journal, keep the marker |
-| present | `FALSE` | delete the marker |
-| absent | anything | nothing |
+| present | `FALSE`, data present | delete the marker |
+| present | `FALSE`, no data | keep it: a new refill begins |
+| absent | anything, no data | write the marker |
+| absent | anything, data present | nothing |
 
-The release (`olcReadOnly: FALSE`, by the gate or by hand) is the commit: one
+The marker is on only when the operator has said the cluster is not
+consumer-only (`consumer-only: false` in the same ConfigMap): a consumer-only
+database is held for good, and an operator that predates the key gets the old
+behaviour. The release (`olcReadOnly: FALSE`, by the gate or by hand) is the commit: one
 `cn=config` write, and only a verified copy reaches it. A wiped database is
 empty again, slapd generates nothing, and the refill starts with an empty
 cookie. The journal goes with the data: it holds no authorship while the pod

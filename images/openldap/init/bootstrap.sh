@@ -267,6 +267,21 @@ fi
 # made does not read back.
 python3 /usr/local/bin/sessionlog_source.py "$CONFIG_DIR/slapd.d"
 
+# ── Restart an interrupted refill from empty (ADR-036) ────────────────────────
+# slapd generates a contextCSN at startup for a database that has entries and
+# stores none, ahead of all its content, so a refill stopped half-way would
+# restart claiming history it lacks. Every listed data directory with no
+# data.mdb is marked here; at the next start a marked database still held
+# (olcReadOnly: TRUE, or no entry yet) has its data and journal wiped, and a
+# released one loses the marker. Off unless the database-dirs ConfigMap says
+# consumer-only is false: a consumer-only cluster is held for good. Runs
+# BEFORE the stamp, because a wipe recreates the empty database the stamp
+# looks for. A wipe that does not take fails the pod.
+if [[ "$READONLY_REPLICA" != "true" ]]; then
+    python3 /usr/local/bin/refill_marker.py \
+        "$CONFIG_DIR/slapd.d" "$DATA_DIR" "$ACCESSLOG_DIR" "$DATABASE_DIRS_PATH"
+fi
+
 # ── Stamp a lost data volume read-only (ADR-036) ──────────────────────────────
 # A read-write pod whose data volume was lost and whose configuration survived
 # would start with empty, writable databases. Every listed database with no
