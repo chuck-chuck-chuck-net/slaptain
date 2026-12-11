@@ -359,3 +359,38 @@ func TestPlanSessionlogRestartWaitsForAuthorshipRelease(t *testing.T) {
 		}
 	})
 }
+
+func TestReadJournalSourcesReadsTheHold(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"TRUE", true}, {"FALSE", false}, {"", false}} {
+		t.Run("olcReadOnly="+tc.value, func(t *testing.T) {
+			entries := journalBacked(tsJrnl)
+			for _, e := range entries {
+				if e.DN == tsDB && tc.value != "" {
+					e.Attributes = append(e.Attributes, ldap.NewEntryAttribute("olcReadOnly", []string{tc.value}))
+				}
+			}
+			got := readJournalSources(entries)
+			if len(got) != 1 || got[0].ReadOnly != tc.want {
+				t.Errorf("readJournalSources = %+v, want one reading with ReadOnly=%v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanSessionlogRestartWaitsForAHoldStatusHasNotShown(t *testing.T) {
+	initDone := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	held := []journalSourceReading{{Database: tsDB, Journal: tsJrnl, ReadOnly: true, Created: initDone.Add(time.Minute)}}
+	pods := []sessionlogPodState{
+		{Name: testPod0, Ready: true, Read: true, InitFinished: initDone, Journals: held},
+	}
+	restart, waiting := planSessionlogRestart(pods, sessionlogRestartGate{Replicas: 1, Journals: []string{tsJrnl}})
+	if restart != "" {
+		t.Errorf("a pod whose database reads olcReadOnly TRUE is held, status or not; restarted %q", restart)
+	}
+	if len(waiting) != 1 || !strings.Contains(waiting[0].Reason, "waiting for its authorship hold") {
+		t.Errorf("the held pod must be named as waiting for the release; got %+v", waiting)
+	}
+}

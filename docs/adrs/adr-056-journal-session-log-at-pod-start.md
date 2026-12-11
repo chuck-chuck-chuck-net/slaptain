@@ -181,8 +181,13 @@ needs none of the apparatus above as long as the value never changes.
    pod exists, is Ready and is not terminating, no restore is in progress and
    the StatefulSet is not rolling out a revision (whose own controller deletes
    pods); otherwise a later pass decides again. **A pod that carries an
-   ADR-036 authorship hold on any database** (`status.authorshipHolds`) is
-   skipped and named as waiting for the release; it restarts after it. That
+   ADR-036 authorship hold on any database** is skipped and named as waiting
+   for the release; it restarts after it. The hold is read two ways: a
+   SlapdDatabase's `status.authorshipHolds`, and `olcReadOnly: TRUE` on the
+   database in the pod's own `cn=config`, read by the search that already
+   reads the overlays. ADR-036 makes `olcReadOnly` the hold itself, and the
+   status lags it: measured, a rebuilt pod was restarted while one of its
+   databases was still held and its status did not list it yet. That
    term is a courtesy, not a safety guard: a held pod is still refilling from
    its peers, and a restart then costs it that refill. Readiness alone is not
    enough for that, as first written here ("the pod keeps its volumes"): a

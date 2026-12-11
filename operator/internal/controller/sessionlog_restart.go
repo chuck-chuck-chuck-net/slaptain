@@ -46,6 +46,7 @@ type journalSourceReading struct {
 	Journal  string    // its accesslog overlay's olcAccessLogDB
 	Sourced  bool      // its syncprov overlay sources the session log from Journal
 	Created  time.Time // the syncprov overlay's createTimestamp; zero when unread
+	ReadOnly bool      // the data database reads olcReadOnly TRUE: an ADR-036 hold
 }
 
 // sessionlogPodState is what one pass knows about one read-write pod.
@@ -118,6 +119,18 @@ func declaredJournals(dbs []ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCl
 	return out
 }
 
+// anyReadOnly reports whether one of a pod's journal-backed databases reads
+// olcReadOnly TRUE. ADR-036 makes olcReadOnly the hold itself, and the pod's
+// own cn=config shows it before any SlapdDatabase status does. Pure.
+func anyReadOnly(journals []journalSourceReading) bool {
+	for _, j := range journals {
+		if j.ReadOnly {
+			return true
+		}
+	}
+	return false
+}
+
 // missingJournals lists the declared journals a pod's cn=config does not show
 // yet. Pure.
 func missingJournals(p sessionlogPodState, declared []string) []string {
@@ -157,7 +170,8 @@ func parentDN(dn string) string {
 
 // readJournalSources reads the journal-backed data databases out of one pod's
 // cn=config entries: every database, syncprov overlay and accesslog overlay,
-// with olcSuffix, olcAccessLogDB, olcSpSessionlogSource and createTimestamp.
+// with olcSuffix, olcReadOnly, olcAccessLogDB, olcSpSessionlogSource and
+// createTimestamp.
 //
 // A database is reported only where the init container would act on it: one
 // accesslog overlay naming a journal that is a configured database, and one
@@ -168,6 +182,7 @@ func readJournalSources(entries []*ldap.Entry) []journalSourceReading {
 	syncprov := map[string][]*ldap.Entry{}
 	accesslog := map[string][]*ldap.Entry{}
 	var databases []string
+	readOnly := map[string]bool{}
 	for _, e := range entries {
 		rdn, _, _ := strings.Cut(e.DN, ",")
 		rdn = strings.ToLower(rdn)
@@ -180,6 +195,8 @@ func readJournalSources(entries []*ldap.Entry) []journalSourceReading {
 			accesslog[key] = append(accesslog[key], e)
 		case strings.HasPrefix(rdn, "olcdatabase="):
 			databases = append(databases, e.DN)
+			readOnly[strings.ToLower(e.DN)] = strings.EqualFold(
+				strings.TrimSpace(e.GetEqualFoldAttributeValue("olcReadOnly")), "TRUE")
 			suffixes = append(suffixes, e.GetEqualFoldAttributeValues("olcSuffix")...)
 		}
 	}
@@ -208,6 +225,7 @@ func readJournalSources(entries []*ldap.Entry) []journalSourceReading {
 			Database: db,
 			Journal:  journal,
 			Sourced:  len(sources) == 1 && sameDN(sources[0], journal),
+			ReadOnly: readOnly[key],
 		}
 		if ts := provs[0].GetEqualFoldAttributeValue("createTimestamp"); ts != "" {
 			if t, err := time.Parse("20060102150405Z", ts); err == nil {
@@ -283,7 +301,7 @@ func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate
 			settled = false
 		}
 		if reason := sessionlogRestartReason(p); reason != "" {
-			if gate.AuthorshipHeld[p.Name] {
+			if gate.AuthorshipHeld[p.Name] || anyReadOnly(p.Journals) {
 				waiting = append(waiting, sessionlogRestart{Pod: p.Name, Held: true, Reason: "waiting for its " +
 					"authorship hold to be released before its session-log restart (ADR-036, ADR-056)"})
 			} else if missing := missingJournals(p, gate.Journals); len(missing) > 0 {

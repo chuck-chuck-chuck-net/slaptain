@@ -176,7 +176,7 @@ func readPodJournalSources(conn *ldap.Conn) ([]journalSourceReading, error) {
 	res, err := conn.Search(ldap.NewSearchRequest(
 		"cn=config", ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
 		"(|(objectClass=olcDatabaseConfig)(objectClass=olcSyncProvConfig)(objectClass=olcAccessLogConfig))",
-		[]string{"olcSuffix", "olcAccessLogDB", "olcSpSessionlogSource", "createTimestamp"}, nil))
+		[]string{"olcSuffix", "olcReadOnly", "olcAccessLogDB", "olcSpSessionlogSource", "createTimestamp"}, nil))
 	if err != nil {
 		return nil, fmt.Errorf("search cn=config for the session log sources: %w", err)
 	}
