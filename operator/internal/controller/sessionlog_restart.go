@@ -68,6 +68,25 @@ type sessionlogRestartGate struct {
 	// once all of them are in its cn=config, so it restarts once, not once
 	// per database.
 	Journals []string
+	// AuthorshipHeld names the pods some SlapdDatabase of the cluster holds
+	// read-only (ADR-036). Such a pod restarts after the hold is released: a
+	// restart now would cost it its refill.
+	AuthorshipHeld map[string]bool
+}
+
+// authorshipHeldPods names every pod any SlapdDatabase of the cluster lists
+// in status.authorshipHolds. Pure.
+func authorshipHeldPods(dbs []ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCluster) map[string]bool {
+	held := map[string]bool{}
+	for i := range dbs {
+		if dbs[i].Spec.ClusterRef != sc.Name {
+			continue
+		}
+		for _, h := range dbs[i].Status.AuthorshipHolds {
+			held[h.Pod] = true
+		}
+	}
+	return held
 }
 
 // sessionlogRestart names a pod that needs a restart and why.
@@ -252,8 +271,9 @@ func sessionlogStuckReason(p sessionlogPodState) string {
 // (Stuck: named, never restarted). It restarts only when every declared
 // read-write pod exists, is Ready and is not terminating, no restore is in
 // progress and the StatefulSet is not rolling; a pod is restarted only once
-// every declared journal is in its cn=config (Held until then), so a pod born
-// without its databases restarts once; otherwise every qualifying pod
+// every declared journal is in its cn=config and no ADR-036 authorship hold is
+// on it (Held until then), so a pod born without its databases restarts once,
+// after its refill; otherwise every qualifying pod
 // waits for a later pass. The first qualifying pod by name goes first. Pure.
 func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate) (string, []sessionlogRestart) {
 	var waiting []sessionlogRestart
@@ -263,7 +283,10 @@ func planSessionlogRestart(pods []sessionlogPodState, gate sessionlogRestartGate
 			settled = false
 		}
 		if reason := sessionlogRestartReason(p); reason != "" {
-			if missing := missingJournals(p, gate.Journals); len(missing) > 0 {
+			if gate.AuthorshipHeld[p.Name] {
+				waiting = append(waiting, sessionlogRestart{Pod: p.Name, Held: true, Reason: "waiting for its " +
+					"authorship hold to be released before its session-log restart (ADR-036, ADR-056)"})
+			} else if missing := missingJournals(p, gate.Journals); len(missing) > 0 {
 				waiting = append(waiting, sessionlogRestart{Pod: p.Name, Held: true, Reason: fmt.Sprintf(
 					"waiting for %s to be created before its session-log restart (ADR-056)",
 					strings.Join(missing, ", "))})
@@ -340,6 +363,8 @@ func (r *SlapdClusterReconciler) restartForSessionlog(
 		Rolling:   sts.Status.CurrentRevision != sts.Status.UpdateRevision,
 		Replicas:  replicas,
 		Journals:  declaredJournals(databases, sc),
+		// A courtesy, not a guard: a held pod restarted now would refill.
+		AuthorshipHeld: authorshipHeldPods(databases, sc),
 	}
 	restart, waiting := planSessionlogRestart(pods, gate)
 	if restart == "" {

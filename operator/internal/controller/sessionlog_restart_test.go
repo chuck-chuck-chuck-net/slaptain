@@ -310,3 +310,52 @@ func TestDeclaredJournals(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthorshipHeldPods(t *testing.T) {
+	db := func(name, cluster string, held ...string) ldapv1alpha1.SlapdDatabase {
+		d := ldapv1alpha1.SlapdDatabase{Name: name}
+		d.Spec.ClusterRef = cluster
+		for _, p := range held {
+			d.Status.AuthorshipHolds = append(d.Status.AuthorshipHolds, ldapv1alpha1.AuthorshipHold{Pod: p})
+		}
+		return d
+	}
+	sc := &ldapv1alpha1.SlapdCluster{}
+	sc.Name = tsCluster
+	dbs := []ldapv1alpha1.SlapdDatabase{
+		db("a", tsCluster, testPod0),
+		db("b", tsCluster, testPod0, testPod2),
+		db("c", "elsewhere", testPod1),
+		db("d", tsCluster),
+	}
+	want := map[string]bool{testPod0: true, testPod2: true}
+	if got := authorshipHeldPods(dbs, sc); !reflect.DeepEqual(got, want) {
+		t.Errorf("authorshipHeldPods = %v, want %v", got, want)
+	}
+}
+
+func TestPlanSessionlogRestartWaitsForAuthorshipRelease(t *testing.T) {
+	initDone := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	fresh := []journalSourceReading{{Database: tsDB, Journal: tsJrnl, Created: initDone.Add(time.Minute)}}
+	pods := []sessionlogPodState{
+		{Name: testPod0, Ready: true, Read: true, InitFinished: initDone, Journals: fresh},
+	}
+	t.Run("a held pod is named, not restarted", func(t *testing.T) {
+		restart, waiting := planSessionlogRestart(pods, sessionlogRestartGate{
+			Replicas: 1, Journals: []string{tsJrnl}, AuthorshipHeld: map[string]bool{testPod0: true}})
+		if restart != "" {
+			t.Errorf("a pod under an authorship hold must wait for its release; restarted %q", restart)
+		}
+		if len(waiting) != 1 || waiting[0].Pod != testPod0 ||
+			!strings.Contains(waiting[0].Reason, "waiting for its authorship hold to be released") {
+			t.Errorf("the held pod must be named as waiting for the release; got %+v", waiting)
+		}
+	})
+	t.Run("another pod's hold does not stop this one (positive control)", func(t *testing.T) {
+		restart, _ := planSessionlogRestart(pods, sessionlogRestartGate{
+			Replicas: 1, Journals: []string{tsJrnl}, AuthorshipHeld: map[string]bool{testPod1: true}})
+		if restart != testPod0 {
+			t.Errorf("only the held pod waits; want %s restarted, got %q", testPod0, restart)
+		}
+	})
+}
