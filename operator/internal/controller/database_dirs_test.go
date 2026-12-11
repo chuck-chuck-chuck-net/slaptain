@@ -79,3 +79,30 @@ func TestDatabaseDirsFor(t *testing.T) {
 		})
 	}
 }
+
+// The init container restarts an interrupted refill from empty (ADR-036
+// amendment of 2026-12-11), keyed on a marker and olcReadOnly. Consumer-only
+// mode (ADR-010) holds olcReadOnly TRUE for good, so the rule would wipe it at
+// every start: the init container needs the mode, and reads it from this
+// ConfigMap, at pod start, without a pod-template change (ADR-013). The value
+// is exactly "true" or "false"; a missing file means an operator that predates
+// the key, and the init container then leaves markers alone.
+func TestDatabaseDirsConfigMapDataCarriesTheMode(t *testing.T) {
+	d := databaseDirs{Data: []string{"a"}, Accesslog: []string{"a"}}
+	for _, tc := range []struct {
+		consumerOnly bool
+		want         string
+	}{{true, envTrue}, {false, "false"}} {
+		got := d.configMapData(tc.consumerOnly)
+		if v, ok := got[databaseDirsConsumerOnlyKey]; !ok || v != tc.want {
+			t.Errorf("consumerOnly=%v: %q = %q (present %v), want %q",
+				tc.consumerOnly, databaseDirsConsumerOnlyKey, v, ok, tc.want)
+		}
+		if got[databaseDirsDataKey] != "a\n" || got[databaseDirsAccesslogKey] != "a\n" {
+			t.Errorf("the directory lists changed: %q", got)
+		}
+	}
+	if databaseDirsConsumerOnlyKey != "consumer-only" {
+		t.Errorf("key = %q: the init container reads the file consumer-only", databaseDirsConsumerOnlyKey)
+	}
+}

@@ -153,3 +153,33 @@ func TestBuildRestoreJobDoesNotStampReadOnlyPods(t *testing.T) {
 		t.Errorf("a wipe-only pod must not be stamped:\n%s", script)
 	}
 }
+
+// ADR-036 amendment of 2026-12-11: the init container restarts a refill that
+// was interrupted, keyed on .slaptain-refill in the data directory and
+// olcReadOnly TRUE. A restore is not a refill: its copy is complete and its
+// contextCSN comes from the artifact, and the restore stamps the database TRUE.
+// A marker left from an interrupted refill before the restore would make the
+// next start wipe the restored data. So the Job removes it, after the load
+// succeeded (set -e: a failed load leaves it, and the next start refills from
+// the peers rather than serving a partial load), and writes none.
+func TestBuildRestoreJobRemovesTheRefillMarkerAfterTheLoad(t *testing.T) {
+	script, _ := newRestoreJobFixture(restorePodTarget{
+		jobName: "j", dataPVC: testDataPVC0, configPVC: testConfigPVC0,
+		accesslogPVC: testAccesslogPVC0, loadData: true,
+	})
+	const rm = `rm -f "/data/$DATADIR/.slaptain-refill"`
+	rmAt := strings.Index(script, rm)
+	loadAt := strings.Index(script, "slapadd")
+	if rmAt < 0 {
+		t.Fatalf("the restore must remove the refill marker (%s):\n%s", rm, script)
+	}
+	if rmAt < loadAt {
+		t.Errorf("the marker must go after the load (rm at %d, load at %d):\n%s", rmAt, loadAt, script)
+	}
+	if !strings.HasPrefix(script, "set -eo pipefail\n") {
+		t.Errorf("without set -e the marker would go after a failed load:\n%s", script)
+	}
+	if strings.Count(script, ".slaptain-refill") != 1 {
+		t.Errorf("the restore writes no marker; it only removes one:\n%s", script)
+	}
+}

@@ -520,7 +520,8 @@ func (r *SlapdDatabaseReconciler) checkMaxSize(
 //
 // checkpointDefault lets the caller pass the accesslog database's longer
 // interval; pass "" to use whatever desiredCheckpoint resolves for the data
-// database.
+// database. held is the data database's authorship hold (ADR-036), which
+// keeps noSync off; a journal is never held.
 func (r *SlapdDatabaseReconciler) ensureBackendTunables(
 	ctx context.Context,
 	conn *ldap.Conn,
@@ -528,11 +529,12 @@ func (r *SlapdDatabaseReconciler) ensureBackendTunables(
 	sd *ldapv1alpha1.SlapdDatabase,
 	sc *ldapv1alpha1.SlapdCluster,
 	checkpointOverride string,
+	held bool,
 ) error {
 	log := logf.FromContext(ctx)
 
 	noSync := olcFalse
-	if desiredNoSync(sd, sc) {
+	if desiredDataNoSync(desiredNoSync(sd, sc), held) {
 		noSync = olcTrue
 	}
 

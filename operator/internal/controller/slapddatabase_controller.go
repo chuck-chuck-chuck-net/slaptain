@@ -814,22 +814,32 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 		}
 	}
 
-	// Apply ACLs. When spec.acls is empty/omitted, we skip applyACLs entirely
-	// so slapd's built-in default ("to * by * read", rootdn bypasses) takes
-	// effect — see SlapdDatabase.spec.acls godoc and docs/ONBOARDING.md §ACLs.
+	// Whether the gate holds this database (ADR-036), read once on this
+	// connection: the ACL list and olcDbNoSync below follow it, and the
+	// release further down undoes both in its own modify. A read-only fleet
+	// pod is never held.
+	held := false
+	if !readOnly {
+		if held, err = readAuthorshipHeld(conn, dataDN, sc.IsConsumerOnly()); err != nil {
+			return fmt.Errorf("read olcReadOnly at %s: %w", host, err)
+		}
+	}
+
+	// Apply ACLs. When spec.acls is empty/omitted, the list is not the
+	// operator's, so slapd's built-in default ("to * by * read", rootdn
+	// bypasses) takes effect — see SlapdDatabase.spec.acls godoc and
+	// docs/ONBOARDING.md §ACLs — except for the hold clause, which a held
+	// database carries either way (desiredDataACLs).
 	//
-	// TODO: latent issue. applyACLs also prepends the replication identity's
-	// read-all rule (replicationACL) when replication is enabled. Skipping it
-	// here means that rule is not written when acls is empty. Currently
+	// TODO: latent issue. The replication identity's read-all rule
+	// (replicationACL) is only written when spec.acls is set. Currently
 	// harmless because slapd's default already permits that identity to read
 	// everything (along with everyone else), so replication works. If a future
 	// change tightens the empty-acls default — or if someone adds a webhook
 	// that injects a baseline rule — the replication ACL must move out of
-	// applyACLs into a path that always runs when replication is enabled.
-	if len(sd.Spec.ACLs) > 0 {
-		if err := r.applyACLs(ctx, conn, host, dataDN, sd, sc); err != nil {
-			return fmt.Errorf("apply ACLs at %s: %w", host, err)
-		}
+	// declaredDataACLs into a path that always runs when replication is enabled.
+	if err := r.applyACLs(ctx, conn, host, dataDN, sd, sc, held); err != nil {
+		return fmt.Errorf("apply ACLs at %s: %w", host, err)
 	}
 
 	// Apply indices.
@@ -847,7 +857,7 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 	// between a cluster that works at fixture size and one that works at
 	// production size — and every one of them is invisible below ~500 entries.
 
-	if err := r.convergeScaleTunables(ctx, conn, host, dataDN, sd, sc); err != nil {
+	if err := r.convergeScaleTunables(ctx, conn, host, dataDN, sd, sc, held); err != nil {
 		return err
 	}
 
@@ -905,6 +915,10 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 	// step for in-place demotion) and the authorship gate, which releases a
 	// database born read-only once its pod's own history is back. Release is
 	// one-way, so a released database is never touched again.
+	//
+	// Last in the pass, on purpose: every step above follows `held` as read at
+	// the top, and a release here rewrites the same attributes (releaseModify).
+	// A step after it reading `held` would undo the release until next pass.
 	if !readOnly {
 		if authObs == nil {
 			authObs = &authorshipObservation{pod: podName}
@@ -926,6 +940,7 @@ func (r *SlapdDatabaseReconciler) convergeScaleTunables(
 	host, dataDN string,
 	sd *ldapv1alpha1.SlapdDatabase,
 	sc *ldapv1alpha1.SlapdCluster,
+	held bool,
 ) error {
 	// Baseline indices (ADR-024 R7): entryCSN + entryUUID are searched by
 	// syncrepl itself; unindexed they are a full scan on a replication hot path.
@@ -962,8 +977,9 @@ func (r *SlapdDatabaseReconciler) convergeScaleTunables(
 	// Durability and read-transaction tunables (ADR-024 R1): fsync mode,
 	// checkpoint interval, read-txn bound. noSync
 	// used to be create-only — flipping it on a live database was a silent
-	// no-op, the R4 violation this converges away.
-	if err := r.ensureBackendTunables(ctx, conn, host, dataDN, sd, sc, ""); err != nil {
+	// no-op, the R4 violation this converges away. Off while the authorship
+	// gate holds the database (desiredDataNoSync).
+	if err := r.ensureBackendTunables(ctx, conn, host, dataDN, sd, sc, "", held); err != nil {
 		return fmt.Errorf("ensure backend tunables at %s: %w", host, err)
 	}
 
@@ -1117,7 +1133,10 @@ func (r *SlapdDatabaseReconciler) createDatabase(
 	}
 	addReq.Attribute("olcDbMaxSize", []string{strconv.FormatInt(maxSize, 10)})
 
-	if desiredNoSync(sd, sc) {
+	// A database born held is born synced and refusing the replication
+	// identities (ADR-036 amendment of 2026-12-11); birthStateFor decides.
+	birth := birthStateFor(declaredDataACLs(sd, sc), desiredNoSync(sd, sc), sc.IsConsumerOnly(), bornReadOnly)
+	if birth.NoSync {
 		addReq.Attribute("olcDbNoSync", []string{olcTrue})
 	}
 	if v, write := desiredCheckpoint(sd); write {
@@ -1150,8 +1169,15 @@ func (r *SlapdDatabaseReconciler) createDatabase(
 	// ADD itself, so there is no instant at which the database exists and
 	// accepts a write. Syncrepl writes through the backend, not the frontend,
 	// so the database keeps filling either way.
-	if bornReadOnly {
+	//
+	// Born held, it carries the hold clause in the same ADD: a peer's full
+	// refresh from it would otherwise read the first entries of the refill as
+	// the whole directory. applyACLs keeps the clause while it is held.
+	if birth.ReadOnly {
 		addReq.Attribute("olcReadOnly", []string{olcTrue})
+	}
+	if len(birth.ACLs) > 0 {
+		addReq.Attribute(attrOlcAccess, birth.ACLs)
 	}
 
 	if err := conn.Add(addReq); err != nil {
@@ -1164,24 +1190,20 @@ func (r *SlapdDatabaseReconciler) createDatabase(
 
 // ── ACL Management ───────────────────────────────────────────────────────────
 
+// applyACLs converges the data database's olcAccess (desiredDataACLs): the
+// declared list (declaredDataACLs — the replication identity's grant, then
+// spec.acls), with the hold clause in front while held. The attribute is
+// REPLACED as a whole, which is why the clause has to be part of the desired
+// list rather than added beside it: otherwise every pass strips it.
 func (r *SlapdDatabaseReconciler) applyACLs(
 	ctx context.Context,
 	conn *ldap.Conn,
 	host, dataDN string,
 	sd *ldapv1alpha1.SlapdDatabase,
 	sc *ldapv1alpha1.SlapdCluster,
+	held bool,
 ) error {
 	log := logf.FromContext(ctx)
-
-	// Build effective ACL list. When replication is active, prepend a rule
-	// granting the replication bind identities read access to all attributes.
-	// Since ADR-027's cutover that is two DNs in one rule — the node-local
-	// identity the stanzas now bind as, and the legacy one kept granted so a
-	// not-yet-upgraded consumer keeps replicating (replidentity.go).
-	acls := sd.Spec.ACLs
-	if sc.NeedsAccesslog() {
-		acls = append([]string{replicationACL(sd.Name)}, acls...)
-	}
 
 	// Read current olcAccess.
 	sr, err := conn.Search(ldap.NewSearchRequest(
@@ -1196,14 +1218,19 @@ func (r *SlapdDatabaseReconciler) applyACLs(
 	}
 
 	current := sr.Entries[0].GetEqualFoldAttributeValues("olcAccess")
-	if aclsMatch(current, acls) {
+	acls, write := desiredDataACLs(declaredDataACLs(sd, sc), current, held)
+	if !write {
 		log.V(1).Info("ACLs already up-to-date", "host", host)
 		return nil
 	}
 
-	log.Info("replacing ACL rules", "host", host, "rules", len(acls))
+	log.Info("replacing ACL rules", "host", host, "rules", len(acls), "held", held)
 	modReq := ldap.NewModifyRequest(dataDN, nil)
-	modReq.Replace("olcAccess", acls)
+	if len(acls) == 0 {
+		modReq.Delete(attrOlcAccess, nil)
+	} else {
+		modReq.Replace(attrOlcAccess, acls)
+	}
 	return conn.Modify(modReq)
 }
 
@@ -1872,9 +1899,10 @@ func (r *SlapdDatabaseReconciler) ensureAccesslogDB(
 
 	// Durability on the journal, on its own longer checkpoint interval. Same
 	// convergence as the data database; the journal has no envFlags surface
-	// because it has no CRD field to diverge from.
+	// because it has no CRD field to diverge from. A journal is never held: it
+	// holds no authorship, and an interrupted refill wipes it with the data.
 	if err := r.ensureBackendTunables(ctx, conn, host, dbDN, sd, sc,
-		defaultAccesslogCheckpoint); err != nil {
+		defaultAccesslogCheckpoint, false); err != nil {
 		return fmt.Errorf("ensure accesslog tunables at %s: %w", host, err)
 	}
 

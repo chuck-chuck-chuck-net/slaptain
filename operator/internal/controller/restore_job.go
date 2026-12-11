@@ -79,6 +79,16 @@ else
   echo "WARNING: this init image cannot stamp the restored database read-only; it starts writable (ADR-036)"
 fi`
 
+// restoreClearRefill removes the init container's refill marker (ADR-036
+// amendment of 2026-12-11) once the load has succeeded. The marker means "this
+// copy is a refill that has not been released": at the next start, with
+// olcReadOnly TRUE, the init container wipes the database and refills it from
+// the peers. A restored copy is complete, so it must not be wiped, and the
+// restore writes no marker. Removed only after the load, under set -e: a
+// failed load keeps a marker left from before, and that copy is then refilled
+// rather than served.
+const restoreClearRefill = `rm -f "/data/$DATADIR/.slaptain-refill"`
+
 // buildRestoreJob constructs the per-pod restore Job (ADR-014 amendment,
 // "slapadd into every pod"). It runs while the cluster is scaled to 0, so pod-0
 // is gone and there is no PodAffinity — mounting the bound RWO PVCs drives the
@@ -194,7 +204,8 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 			// olcToolThreads in the cn=config this reads with -F; the operator
 			// converges it from SlapdCluster.spec.tuning.toolThreads.
 			Command: []string{jobShell, "-c", "set -eo pipefail\n" + wipe + "\n" + restoreStamp +
-				"\ngunzip -c " + restoreLDIFFile + ` | slapadd -q -F /config/slapd.d -b "$SUFFIX"`},
+				"\ngunzip -c " + restoreLDIFFile + ` | slapadd -q -F /config/slapd.d -b "$SUFFIX"` +
+				"\n" + restoreClearRefill},
 			Env: []corev1.EnvVar{
 				{Name: "SUFFIX", Value: sd.Spec.Suffix},
 				{Name: "DATADIR", Value: dataDir},

@@ -869,7 +869,14 @@ journal keeps its grant. A peer's delta consumer still reads the journal; its
 fallback to the data database gets an error (`noSuchObject`), deletes nothing,
 does not move its cookie, and retries, served meanwhile by its other providers.
 An error and never an empty answer: a successful empty refresh is what a
-consumer reads as "the provider holds nothing". The clause goes in wherever
+consumer reads as "the provider holds nothing". The clause is constant,
+`to * by dn.children="cn=slaptain-auth" none by * break`: it denies every
+node-local replication identity (each database's is a child of that suffix,
+ADR-027) and passes every other identity on, and being constant, the offline
+stamp can write it from the database's `cn=config` entry alone. A database with
+no declared ACLs carries it followed by `to * by * read`, slapd's default
+restated, because any `olcAccess` value replaces that default (`acl.c`); the
+release deletes the attribute again. The clause goes in wherever
 `olcReadOnly: TRUE` does (the ADD, the init stamp, the restore stamp) and comes
 out in the modify that releases.
 
@@ -896,6 +903,20 @@ reopens: decision 1 above.
   its journal's partial maximum can keep refusing them until the pod writes
   (ADR-045 case 1).
 - **Read-only pods** run no syncprov and generate nothing. Reasoned, not measured.
+- **A held remote witness answers as empty.** The remote read binds as the
+  replication identity, so a held pod refuses it with `noSuchObject`, which the
+  gate reads as "holds nothing", the same as a database not yet filled. A
+  complete-but-held remote copy no longer shows the `contextCSN` it holds. This
+  is the cross-site question decision 5 leaves to a human; it is not answered
+  here.
+- **A backup taken from a held pod** reports `SourceSuffixHealthy=False`
+  (`SuffixMissing`): the probe reads the refusal as a missing suffix. The copy
+  is partial, so the warning is right in substance and wrong in its reason.
+- **Upgrade window.** A database already held when the operator is upgraded
+  gets the clause on the operator's next pass, not before; the init stamp skips
+  databases already `TRUE`.
+- **`envFlags`** with `nosync`, `mapasync` or `nometasync` weaken decision 3.
+  They are create-only (ADR-024) and outside it.
 
 ### Test discipline
 

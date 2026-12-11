@@ -60,7 +60,8 @@ func authorshipOutcome(obs []authorshipObservation) (holds []ldapv1alpha1.Author
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 
 // convergeReadOnly reads the data database's olcReadOnly on one read-write pod
-// and writes what readOnlyWrite decides. A held database in peer mode is
+// and writes what readOnlyWrite decides; a release also lifts the hold clause
+// and restores the declared noSync, in the same modify (releaseModify). A held database in peer mode is
 // evaluated first; the verdict is bound to the incarnation it describes by
 // reading the local contextCSN and writing the release on the same connection,
 // which a rebuilt pod's new slapd process would have broken.
@@ -79,7 +80,7 @@ func (r *SlapdDatabaseReconciler) convergeReadOnly(
 
 	sr, err := conn.Search(ldap.NewSearchRequest(
 		dataDN, ldap.ScopeBaseObject, ldap.NeverDerefAliases,
-		1, 0, false, "(objectClass=*)", []string{"olcReadOnly"}, nil,
+		1, 0, false, "(objectClass=*)", []string{"olcReadOnly", attrOlcAccess, "olcDbNoSync"}, nil,
 	))
 	if err != nil {
 		return fmt.Errorf("read olcReadOnly: %w", err)
@@ -87,12 +88,13 @@ func (r *SlapdDatabaseReconciler) convergeReadOnly(
 	if len(sr.Entries) == 0 {
 		return fmt.Errorf("no entry at %s", dataDN)
 	}
-	current := sr.Entries[0].GetEqualFoldAttributeValue("olcReadOnly")
+	entry := sr.Entries[0]
+	current := entry.GetEqualFoldAttributeValue("olcReadOnly")
 	obs.assessed = true
 
 	consumerOnly := sc.IsConsumerOnly()
 	var verdict *authorshipVerdict
-	if strings.EqualFold(current, olcTrue) && !consumerOnly {
+	if authorshipHeld(consumerOnly, current) {
 		v, err := r.evaluateAuthorship(ctx, conn, host, configPW, rootPW, sd, sc, ordinal)
 		if err != nil {
 			return err
@@ -112,14 +114,34 @@ func (r *SlapdDatabaseReconciler) convergeReadOnly(
 		return nil
 	}
 	if want == olcFalse {
+		// The release lifts the hold clause and restores the declared noSync
+		// in the same modify (releaseModify).
 		log.Info("authorship recovered: releasing the data database for writes (ADR-036)",
 			"host", host, "suffix", sd.Spec.Suffix)
-	} else {
-		log.Info("aligning olcReadOnly", "host", host, "from", current, "to", want)
+		return conn.Modify(releaseModify(dataDN, declaredDataACLs(sd, sc),
+			entry.GetEqualFoldAttributeValues(attrOlcAccess), desiredNoSync(sd, sc),
+			entry.GetEqualFoldAttributeValue("olcDbNoSync")))
 	}
+	log.Info("aligning olcReadOnly", "host", host, "from", current, "to", want)
 	mod := ldap.NewModifyRequest(dataDN, nil)
 	mod.Replace("olcReadOnly", []string{want})
 	return conn.Modify(mod)
+}
+
+// readAuthorshipHeld reads whether a data database is held by the gate
+// (authorshipHeld). The ACL list and olcDbNoSync of the same pass follow it.
+func readAuthorshipHeld(conn *ldap.Conn, dataDN string, consumerOnly bool) (bool, error) {
+	sr, err := conn.Search(ldap.NewSearchRequest(
+		dataDN, ldap.ScopeBaseObject, ldap.NeverDerefAliases,
+		1, 0, false, "(objectClass=*)", []string{"olcReadOnly"}, nil,
+	))
+	if err != nil {
+		return false, err
+	}
+	if len(sr.Entries) == 0 {
+		return false, fmt.Errorf("no entry at %s", dataDN)
+	}
+	return authorshipHeld(consumerOnly, sr.Entries[0].GetEqualFoldAttributeValue("olcReadOnly")), nil
 }
 
 // evaluateAuthorship gathers the evidence for one held database on one pod and

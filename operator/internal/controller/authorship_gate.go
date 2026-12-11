@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-ldap/ldap/v3"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
@@ -206,6 +208,10 @@ const (
 //
 // verdict is nil when the gate was not evaluated this pass, which changes
 // nothing.
+//
+// What a held database serves follows the same state (authorshipHeld, below):
+// the hold clause and olcDbNoSync off are written wherever TRUE is born, and
+// a FALSE written here goes out as releaseModify, which lifts both.
 func readOnlyWrite(consumerOnly bool, current string, verdict *authorshipVerdict) string {
 	held := strings.EqualFold(current, olcTrue)
 	switch {
@@ -218,6 +224,155 @@ func readOnlyWrite(consumerOnly bool, current string, verdict *authorshipVerdict
 	default:
 		return ""
 	}
+}
+
+// ── What a held database serves (ADR-036 amendment of 2026-12-11) ───────────
+//
+// A pod refilling its data database holds a partial copy. slapd generates a
+// contextCSN ahead of that content when the copy is reopened, and a peer whose
+// delta consumer falls back to a full refresh against it deletes every entry
+// the copy does not list. So while the database is held it does not serve a
+// refresh (decision 2), and it commits durably (decision 3). Both follow
+// authorshipHeld, and both are undone by the modify that releases it.
+
+// authorshipHoldACL is the first olcAccess clause of a held data database. It
+// denies every node-local replication identity, whose DNs are the children of
+// the auth suffix (ADR-027), and passes every other identity on unchanged.
+//
+// `none` without `disclose`: a base search of the suffix then answers
+// noSuchObject (back-mdb/search.c, the ACL check on the search base), an error
+// a consumer neither deletes by nor moves its cookie on. An empty successful
+// refresh would read as "the provider holds nothing". The journal keeps its
+// own grant (ADR-020), so delta replication from the pod continues.
+//
+// Constant rather than per-database, so the offline stamp can write it from
+// the database's cn=config entry alone, which does not name the SlapdDatabase.
+// authorship_stamp.py carries the same literal (TestAuthorshipStampSpellsTheSameClause).
+const authorshipHoldACL = `to * by dn.children="` + ldapv1alpha1.AuthSuffix + `" none by * break`
+
+// slapdDefaultReadACL restates slapd's access default. A database whose
+// olcAccess is empty is governed by be_dfltaccess, read for everyone; one with
+// any clause is not (acl.c), so the hold clause alone would deny every
+// identity but the rootDN. A held database with nothing declared carries the
+// clause and this.
+const slapdDefaultReadACL = "to * by * read"
+
+// authorshipHeld reports whether the data database is held by the gate:
+// olcReadOnly TRUE in peer mode. Consumer-only mode (ADR-010) is TRUE by
+// configuration and runs no syncprov, so it serves no refresh to hold back.
+func authorshipHeld(consumerOnly bool, current string) bool {
+	return !consumerOnly && strings.EqualFold(current, olcTrue)
+}
+
+// heldACLs is base with the hold clause first: base unchanged after it, or
+// slapd's default restated when base is empty.
+func heldACLs(base []string) []string {
+	if len(base) == 0 {
+		return []string{authorshipHoldACL, slapdDefaultReadACL}
+	}
+	return append([]string{authorshipHoldACL}, base...)
+}
+
+// unheldACLs is heldACLs undone: the list without the clause, and without
+// the restated default when that is all that follows it. current carries no
+// {N} prefixes. A list without the clause comes back as it is.
+func unheldACLs(current []string) []string {
+	if len(current) == 0 || current[0] != authorshipHoldACL {
+		return current
+	}
+	rest := current[1:]
+	if len(rest) == 1 && rest[0] == slapdDefaultReadACL {
+		return nil
+	}
+	return rest
+}
+
+// declaredDataACLs is the operator-owned olcAccess list of a data database:
+// the replication identity's grant, then spec.acls. Nil when spec.acls is
+// empty, which leaves the list to slapd's default (and to a hand edit,
+// ADR-002), as it always has.
+func declaredDataACLs(sd *ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCluster) []string {
+	if len(sd.Spec.ACLs) == 0 {
+		return nil
+	}
+	acls := make([]string, 0, len(sd.Spec.ACLs)+1)
+	if sc.NeedsAccesslog() {
+		acls = append(acls, replicationACL(sd.Name))
+	}
+	return append(acls, sd.Spec.ACLs...)
+}
+
+// desiredDataACLs decides a data database's olcAccess list: the declared
+// list, or with nothing declared whatever is there, with the hold clause in
+// front while held and without it otherwise. write is false when current
+// (as read, {N} prefixes included) already is that list. An empty list with
+// write set means: delete the attribute.
+func desiredDataACLs(declared, current []string, held bool) ([]string, bool) {
+	bare := make([]string, len(current))
+	for i, c := range current {
+		bare[i] = stripOrderingPrefix(c)
+	}
+	base := declared
+	if len(base) == 0 {
+		base = unheldACLs(bare)
+	}
+	want := base
+	if held {
+		want = heldACLs(base)
+	}
+	return want, !aclsMatch(current, want)
+}
+
+// desiredDataNoSync is the olcDbNoSync a data database runs with: the declared
+// value, and never while held, so a refill is on disk when it is released.
+// Turning it off on an open environment takes effect at once (back-mdb
+// config.c), and the next commit's sync covers the pages earlier unsynced
+// commits left (liblmdb mdb_env_sync0: fdatasync of the file, or msync from
+// page 0 under writemap).
+func desiredDataNoSync(declared, held bool) bool {
+	return declared && !held
+}
+
+// birthState is what a data database's ADD carries for the gate.
+type birthState struct {
+	ReadOnly bool
+	ACLs     []string // nil: no olcAccess in the ADD; applyACLs writes it
+	NoSync   bool
+}
+
+// birthStateFor decides it. A peer-mode database born read-only is born held,
+// with the clause and synced; consumer-only is born read-only and not held.
+func birthStateFor(declaredACLs []string, declaredNoSync, consumerOnly, bornReadOnly bool) birthState {
+	held := bornReadOnly && !consumerOnly
+	b := birthState{ReadOnly: bornReadOnly, NoSync: desiredDataNoSync(declaredNoSync, held)}
+	if held {
+		b.ACLs = heldACLs(declaredACLs)
+	}
+	return b
+}
+
+// releaseModify is the release (ADR-036 decision 4): olcReadOnly FALSE, and
+// in the same modify the hold clause out and the declared noSync back, so no
+// state exists in which the database takes writes and still refuses its
+// peers, or the reverse. Written on the connection that read the verdict.
+func releaseModify(dataDN string, declaredACLs, currentACLs []string, declaredNoSync bool, currentNoSync string) *ldap.ModifyRequest {
+	mod := ldap.NewModifyRequest(dataDN, nil)
+	mod.Replace("olcReadOnly", []string{olcFalse})
+	if acls, write := desiredDataACLs(declaredACLs, currentACLs, false); write {
+		if len(acls) == 0 {
+			mod.Delete(attrOlcAccess, nil)
+		} else {
+			mod.Replace(attrOlcAccess, acls)
+		}
+	}
+	noSync := olcFalse
+	if desiredDataNoSync(declaredNoSync, false) {
+		noSync = olcTrue
+	}
+	if !strings.EqualFold(strings.TrimSpace(currentNoSync), noSync) {
+		mod.Replace("olcDbNoSync", []string{noSync})
+	}
+	return mod
 }
 
 // authorshipCondition renders this pass's holds as the AuthorshipRecovered

@@ -13,6 +13,7 @@ package controller
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -46,6 +47,13 @@ const (
 	// and therefore the file names under the mount path.
 	databaseDirsDataKey      = "data-dirs"
 	databaseDirsAccesslogKey = "accesslog-dirs"
+	// databaseDirsConsumerOnlyKey carries the cluster's replication mode to
+	// the init container, "true" or "false": consumer-only mode (ADR-010)
+	// holds olcReadOnly TRUE for good, so the interrupted-refill rule (ADR-036
+	// amendment of 2026-12-11) must not apply there. Absent means an operator
+	// that predates the key, and the init container leaves its markers alone.
+	// Read at pod start like the lists, so a mode change rolls nothing.
+	databaseDirsConsumerOnlyKey = "consumer-only"
 )
 
 // databaseDirsConfigMapName is the ConfigMap holding a cluster's directory
@@ -103,10 +111,11 @@ func sortedKeys(m map[string]struct{}) []string {
 	return out
 }
 
-// configMapData renders the lists as the two files the init container reads.
+// configMapData renders the lists as the two files the init container reads,
+// and the replication mode as a third.
 // Newline-separated: a directory name is an RFC 1123 label, so it cannot
 // contain one, and a line-oriented file is what a shell reads without parsing.
-func (d databaseDirs) configMapData() map[string]string {
+func (d databaseDirs) configMapData(consumerOnly bool) map[string]string {
 	render := func(v []string) string {
 		if len(v) == 0 {
 			return ""
@@ -114,8 +123,9 @@ func (d databaseDirs) configMapData() map[string]string {
 		return strings.Join(v, "\n") + "\n"
 	}
 	return map[string]string{
-		databaseDirsDataKey:      render(d.Data),
-		databaseDirsAccesslogKey: render(d.Accesslog),
+		databaseDirsDataKey:         render(d.Data),
+		databaseDirsAccesslogKey:    render(d.Accesslog),
+		databaseDirsConsumerOnlyKey: strconv.FormatBool(consumerOnly),
 	}
 }
 
@@ -138,7 +148,7 @@ func (r *SlapdClusterReconciler) reconcileDatabaseDirsConfigMap(
 		Name:      databaseDirsConfigMapName(sc.Name),
 		Namespace: sc.Namespace,
 		Labels:    withOperatorLabels(sc.Name, nil),
-		Data:      databaseDirsFor(dbList.Items, sc.Name).configMapData(),
+		Data:      databaseDirsFor(dbList.Items, sc.Name).configMapData(sc.IsConsumerOnly()),
 	}
 	if err := controllerutil.SetControllerReference(sc, cm, r.Scheme); err != nil {
 		return err

@@ -18,7 +18,7 @@ import authorship_stamp as st
 import offline_config as sc
 
 
-def mdb(index, suffix, directory, readonly=None):
+def mdb(index, suffix, directory, readonly=None, access=(), nosync=None):
     lines = [
         "dn: olcDatabase={%d}mdb,cn=config" % index,
         "objectClass: olcDatabaseConfig",
@@ -29,6 +29,10 @@ def mdb(index, suffix, directory, readonly=None):
     ]
     if readonly is not None:
         lines.append("olcReadOnly: %s" % readonly)
+    for i, clause in enumerate(access):
+        lines.append("olcAccess: {%d}%s" % (i, clause))
+    if nosync is not None:
+        lines.append("olcDbNoSync: %s" % nosync)
     lines.append("structuralObjectClass: olcMdbConfig")
     return "\n".join(lines) + "\n"
 
@@ -53,8 +57,6 @@ def stamped(config_text, data_dirs, with_data):
     mods = st.plan_stamps(
         sc.parse_ldif(config_text), "/data", data_dirs,
         lambda directory: directory in with_data)
-    for mod in mods:
-        assert mod.attribute == "olcReadOnly" and mod.value == "TRUE", mod
     return sorted(mod.dn for mod in mods)
 
 
@@ -108,18 +110,112 @@ class PlanStampsTest(unittest.TestCase):
         self.assertEqual(stamped(config(elsewhere), ["example-db"], set()), [])
 
 
+# The literals the operator converges (operator/internal/controller,
+# authorship_gate.go). The Go test TestAuthorshipStampSpellsTheSameClause reads
+# this module's HOLD_ACL and DEFAULT_ACL lines; these pin what is rendered.
+WANT_HOLD = 'to * by dn.children="cn=slaptain-auth" none by * break'
+WANT_DEFAULT = 'to * by * read'
+USER = ['to attrs=userPassword by self write by * auth', 'to * by users read']
+
+
+def plan_one(entry_text, data_dirs=("example-db",)):
+    mods = st.plan_stamps(sc.parse_ldif(config(entry_text)), "/data",
+                          list(data_dirs), lambda d: False)
+    assert len(mods) == 1, mods
+    return mods[0]
+
+
+class HoldTest(unittest.TestCase):
+    """ADR-036 amendment of 2026-12-11: where the stamp writes TRUE, it writes
+    the hold clause first in olcAccess and turns olcDbNoSync off, in the same
+    record, exactly as the operator's ADD does."""
+
+    def test_the_literals_are_the_operators(self):
+        self.assertEqual(st.HOLD_ACL, WANT_HOLD)
+        self.assertEqual(st.DEFAULT_ACL, WANT_DEFAULT)
+
+    def test_a_declared_list_gets_the_clause_in_front(self):
+        stamp = plan_one(mdb(2, "dc=example,dc=org", "/data/example-db",
+                             readonly="FALSE", access=USER))
+        self.assertEqual(stamp.access, [WANT_HOLD] + USER)
+
+    def test_an_empty_list_gets_the_clause_and_slapds_default(self):
+        stamp = plan_one(mdb(2, "dc=example,dc=org", "/data/example-db"))
+        self.assertEqual(stamp.access, [WANT_HOLD, WANT_DEFAULT])
+
+    def test_a_list_that_already_leads_with_the_clause_is_not_rewritten(self):
+        # Hand-released, emptied before the operator's next pass took the
+        # clause out: the list is already the held list.
+        stamp = plan_one(mdb(2, "dc=example,dc=org", "/data/example-db",
+                             readonly="FALSE", access=[WANT_HOLD] + USER))
+        self.assertIsNone(stamp.access)
+
+    def test_nosync_is_turned_off(self):
+        stamp = plan_one(mdb(2, "dc=example,dc=org", "/data/example-db",
+                             nosync="TRUE"))
+        self.assertTrue(stamp.nosync_off)
+
+    def test_nosync_absent_or_off_is_left_alone(self):
+        for nosync in (None, "FALSE"):
+            stamp = plan_one(mdb(2, "dc=example,dc=org", "/data/example-db",
+                                 nosync=nosync))
+            self.assertFalse(stamp.nosync_off, nosync)
+
+
 class RenderTest(unittest.TestCase):
 
-    def test_the_stamp_is_one_replace_record_per_database(self):
+    def test_one_record_per_database_carrying_every_attribute(self):
         mods = st.plan_stamps(
-            sc.parse_ldif(config(DATA, DATA2)), "/data",
-            ["example-db", "second-dir"], lambda d: False)
+            sc.parse_ldif(config(
+                mdb(2, "dc=example,dc=org", "/data/example-db",
+                    access=USER, nosync="TRUE"),
+                DATA2)),
+            "/data", ["example-db", "second-dir"], lambda d: False)
         self.assertEqual(
-            sc.render_modify_ldif(mods),
+            st.render_stamps(mods),
             "dn: olcDatabase={2}mdb,cn=config\nchangetype: modify\n"
-            "replace: olcReadOnly\nolcReadOnly: TRUE\n-\n\n"
+            "replace: olcReadOnly\nolcReadOnly: TRUE\n-\n"
+            "replace: olcAccess\n"
+            "olcAccess: {0}" + WANT_HOLD + "\n"
+            "olcAccess: {1}" + USER[0] + "\n"
+            "olcAccess: {2}" + USER[1] + "\n-\n"
+            "replace: olcDbNoSync\nolcDbNoSync: FALSE\n-\n\n"
             "dn: olcDatabase={4}mdb,cn=config\nchangetype: modify\n"
+            "replace: olcReadOnly\nolcReadOnly: TRUE\n-\n"
+            "replace: olcAccess\n"
+            "olcAccess: {0}" + WANT_HOLD + "\n"
+            "olcAccess: {1}" + WANT_DEFAULT + "\n-\n\n")
+
+    def test_a_record_that_needs_no_access_change_only_stamps(self):
+        stamp = plan_one(mdb(2, "dc=example,dc=org", "/data/example-db",
+                             access=[WANT_HOLD, WANT_DEFAULT]))
+        self.assertEqual(
+            st.render_stamps([stamp]),
+            "dn: olcDatabase={2}mdb,cn=config\nchangetype: modify\n"
             "replace: olcReadOnly\nolcReadOnly: TRUE\n-\n\n")
+
+
+class VerifyTest(unittest.TestCase):
+    """The read-back: a stamp that did not take fails the pod."""
+
+    def test_a_stamped_database_reads_back(self):
+        held = mdb(2, "dc=example,dc=org", "/data/example-db", readonly="TRUE",
+                   access=[WANT_HOLD, WANT_DEFAULT])
+        self.assertEqual(
+            st.unverified(sc.parse_ldif(config(held)), ["olcDatabase={2}mdb,cn=config"]), [])
+
+    def test_a_missing_clause_is_reported(self):
+        held = mdb(2, "dc=example,dc=org", "/data/example-db", readonly="TRUE")
+        self.assertEqual(
+            st.unverified(sc.parse_ldif(config(held)), ["olcDatabase={2}mdb,cn=config"]),
+            ["olcDatabase={2}mdb,cn=config"])
+
+    def test_nosync_left_on_is_reported(self):
+        held = mdb(2, "dc=example,dc=org", "/data/example-db", readonly="TRUE",
+                   access=[WANT_HOLD, WANT_DEFAULT], nosync="TRUE")
+        self.assertEqual(
+            st.unverified(sc.parse_ldif(config(held)), ["olcDatabase={2}mdb,cn=config"]),
+            ["olcDatabase={2}mdb,cn=config"])
 
 
 class HasDataTest(unittest.TestCase):
