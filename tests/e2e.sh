@@ -1244,8 +1244,16 @@ run_tests() {
             warn "[$ctx1] could not read slapd-config-password; cross-site cn=config diagnostics will be skipped"
         fi
 
+        # Every peer site's node access address, for specs that read each
+        # peer pod through its per-pod NodePort (same ports on every site).
+        local peer_ips="" peer_ctx
+        for peer_ctx in "${CONTEXTS[@]:1}"; do
+            peer_ips+="${NODE_ACCESS_IPS[$peer_ctx]} "
+        done
+
         test_env+=(
             "E2E_EXTERNAL_REPL=1"
+            "E2E_PEER_NODE_IPS=${peer_ips% }"
             "E2E_REMOTE_LDAP_ADDR=${remote_ip}:${NODEPORT_LDAP}"
             "E2E_REMOTE_ADMIN_PW=$admin_pw"
             "E2E_REMOTE_ROOT_PW=$remote_root_pw"

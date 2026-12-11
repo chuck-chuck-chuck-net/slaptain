@@ -223,6 +223,23 @@ A database without a journal carries neither attribute. A second spec asserts
 that no accesslog DB's syncprov carries a session log — the placement rule is
 the load-bearing half of ADR-022.
 
+**An interrupted refill (ADR-036, amendment of 2026-12-11).**
+`tests/e2e/refill_interrupted_test.go` (label `refill-interrupted`, in the
+`resilience` tier) writes `E2E_REFILL_ENTRIES` entries (default 5000) and a
+witness entry on `slapd-1`, waits until every read-write pod of every site
+holds them, destroys `slapd-1`'s three volumes and the pod, and deletes the
+rebuilt pod again with a grace period of 0 as soon as a port-forward reads
+some of the entries on it and not all. The count at the kill is printed
+(`REFILL: … killed holding N of M`); a first reading that finds every entry
+fails the spec, since that kill would test nothing. It then samples the rebuilt
+pod's `olcReadOnly` and its count every 2 s and requires: every entry and the
+witness back on it, every other read-write pod on every site still holding
+them, no reading of a released database that was short, `AuthorshipRecovered`
+True, the hold clause stored verbatim as the first `olcAccess` while held, and
+gone after the release, with `olcDbNoSync` back to what an unheld pod runs.
+The peers are read through each site's per-pod NodePorts; `e2e.sh` passes
+their node addresses as `E2E_PEER_NODE_IPS`.
+
 **The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
 (standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on
 the fixture cluster and reads `olcWriteTimeout: 60` back from `cn=config` on
@@ -266,6 +283,8 @@ three-site run went 104/0 with one pod storming the whole time.
 | `E2E_NODE_ACCESS_IP` | *(node `InternalIP`)* | Single-site override for the address the runner uses to reach NodePorts (+ cert SAN). Set when the `InternalIP` isn't reachable from the runner. |
 | `E2E_NODE_ACCESS_IPS` | *(node `InternalIP`)* | Multi-site map, e.g. `"<ctx1>=<ip1> <ctx2>=<ip2>"`. Per-context form of `E2E_NODE_ACCESS_IP`. |
 | `LDAP_ADDR` | *(set by script)* | `<node-access-ip>:<nodeport>` — required when invoking `go test` directly |
+| `E2E_REFILL_ENTRIES` | `5000` | Entries the `refill-interrupted` spec writes on the pod it rebuilds; large enough that the refill can be stopped in the middle. |
+| `E2E_PEER_NODE_IPS` | *(set by script, multi-site only)* | Every peer site's node access address, space-separated, for specs that read each peer pod through its per-pod NodePort. |
 | `E2E_RESILIENCE` | *(unset)* | Set to `1` to enable the warm-restart resilience test |
 | `E2E_BACKUP` | *(unset)* | Set to `1` to enable the S3 backup/restore tests. `e2e.sh test` then deploys `tests/resources/versitygw.yaml` (a lean Apache-2.0 S3 server — not minio) and runs `backup_test.go` + `restore_test.go`. The restore spec spins up a second single-replica `slapd-restore` cluster and exercises the scale-to-0 restore machine. See `docs/BACKUP.md`. |
 | `E2E_REMOTE_ROOT_PW` | *(set by script from the remote cluster)* | Multi-site only: the **remote** site's `cn=config` admin password. Each SlapdCluster auto-generates its own `<name>-config-password`, so unlike the database credentials (which `e2e.sh` pre-creates identically everywhere) it is not shared — the suite's `rootPW` is the local site's and cannot bind `cn=admin,cn=config` remotely. Without this the cross-site diagnostics fail with `Invalid Credentials` and never dump the remote syncrepl stanzas. |
