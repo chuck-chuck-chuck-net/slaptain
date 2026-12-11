@@ -273,7 +273,9 @@ database gets its journal regardless.
 a database on a running pod, where the source cannot go, so it then restarts each
 read-write pod that holds such a database: it deletes the pod, the StatefulSet recreates
 it on the same volumes, and the init container sets the source. One pod at a time, only
-while every read-write pod is Ready and no restore or rollout is running; read-only pods
+while every read-write pod is Ready and no restore or rollout is running, and never a pod
+under an authorship hold (ADR-036): it is still refilling from its peers, and restarts after
+the release; read-only pods
 are never restarted, and the pod template does not change. A pod born without its
 databases (a new cluster, a pod rebuilt after losing its volumes, a restore) restarts once,
 after all of them exist, and is named as waiting for the rest until then; adding a database

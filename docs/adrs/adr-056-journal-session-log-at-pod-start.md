@@ -180,8 +180,22 @@ needs none of the apparatus above as long as the value never changes.
    template. **One pod at a time**, and only while every declared read-write
    pod exists, is Ready and is not terminating, no restore is in progress and
    the StatefulSet is not rolling out a revision (whose own controller deletes
-   pods); otherwise a later pass decides again. The gate is readiness, not
-   `ReplicationConverged`: the pod keeps its volumes. Each restart is logged
+   pods); otherwise a later pass decides again. **A pod that carries an
+   ADR-036 authorship hold on any database** (`status.authorshipHolds`) is
+   skipped and named as waiting for the release; it restarts after it. That
+   term is a courtesy, not a safety guard: a held pod is still refilling from
+   its peers, and a restart then costs it that refill. Readiness alone is not
+   enough for that, as first written here ("the pod keeps its volumes"): a
+   rebuilt pod's volumes are still being filled. Restarting one mid-refill
+   exposed a defect that belongs to ADR-036, not to this decision: slapd's
+   syncprov generates an own-serverID `contextCSN` at startup when the suffix
+   exists and none is stored (`syncprov_db_open`, `syncprov.c:4115-4146` in
+   2.7.2), so the pod's own value comes back ahead of its peers and of its own
+   content, and the hold is released on it. Measured on a three-pod cluster: a rebuilt pod
+   restarted at 23:44:14Z read `contextCSN` 23:44:17Z for its own serverID
+   (its peers 23:43:39Z), was released three seconds later, and stayed
+   without one entry its peers held. The defect reproduces on plain slapd
+   with no operator; ADR-036 fixes it. Each restart is logged
    with the pod and the reason, and the pods still waiting are named on the
    SlapdCluster's `Ready` condition. A pod the time half excludes, a database
    without the source whose overlay predates the pod's init container, is
@@ -218,6 +232,11 @@ needs none of the apparatus above as long as the value never changes.
   restart as a topology event: on `pod-routed`, a pod's address changes and
   peers rediscover it in 130–268 s (ADR-016). Removing a database restarts
   nothing.
+- **A pod under an authorship hold restarts after the release.** Skipping it
+  saves a refill; it is not what makes the restart safe. ADR-036 owns the
+  interrupted-refill defect (a held pod restarted mid-refill is released on a
+  generated `contextCSN`), which this decision's restarts made frequent but
+  did not cause.
 - **A pod that cannot take the source is not restarted again.** An init
   container that refuses (decision 2) or predates this ADR leaves the overlay
   without a source; its creation time is then before the init container's, so

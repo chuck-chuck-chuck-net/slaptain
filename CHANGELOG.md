@@ -95,7 +95,9 @@ cycle had found it leaving a database with no session log at all.
 A database the operator creates on a running pod, which is every database of a
 new cluster, is not in the configuration the init container read, so **the
 operator restarts the read-write pods that hold one**, one at a time, only
-while every read-write pod is Ready and no restore or rollout is running. It
+while every read-write pod is Ready and no restore or rollout is running, and
+never a pod under an authorship hold (ADR-036), which restarts after its
+release. It
 deletes the pod; the pod template does not change, and read-only pods are never
 restarted. A read-write pod born without its databases (a new cluster, a pod
 rebuilt after losing its volumes, a restore) restarts once, after all of them

@@ -227,7 +227,9 @@ and the restored-DIT check in `restore_test.go`. Their assertions and windows
 are unchanged. The PVC-loss and authorship-gate specs then wait
 (`waitSessionlogSettled`) until the rebuilt pod sources every journal and is
 Ready, so that restart cannot land in the next spec; it did once, inside the
-authorship-gate spec's network cut.
+authorship-gate spec's network cut. The restart waits for the pod's authorship
+hold to be released (ADR-036), so it no longer lands mid-refill, but the release
+can come after a spec's last check, which is why the wait stays.
 
 **The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
 (standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on
