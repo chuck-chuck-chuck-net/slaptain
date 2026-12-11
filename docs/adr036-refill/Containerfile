@@ -1,0 +1,34 @@
+# Plain upstream OpenLDAP, built from the release tarball with no patches, for
+# repro.sh. Put openldap-${OPENLDAP_VERSION}.tgz next to this file first
+# (README.md, "The image").
+FROM debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential libltdl-dev groff-base ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+ARG OPENLDAP_VERSION=2.7.2
+ARG OPENLDAP_SHA256=aad731aa22118ff327b9b4ddfc4b6f18ef9476586205da88a532e90940b523d2
+COPY openldap-${OPENLDAP_VERSION}.tgz /src/
+WORKDIR /src
+RUN echo "${OPENLDAP_SHA256}  openldap-${OPENLDAP_VERSION}.tgz" | sha256sum -c - \
+ && tar xzf openldap-${OPENLDAP_VERSION}.tgz
+WORKDIR /src/openldap-${OPENLDAP_VERSION}
+RUN CFLAGS="-g -O2 -fno-omit-frame-pointer" \
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+      --libexecdir=/usr/lib --with-tls=no --without-cyrus-sasl \
+      --enable-modules --enable-mdb=mod --enable-syncprov=mod \
+      --enable-accesslog=mod --disable-ldap --disable-meta --disable-asyncmeta \
+      --disable-null --disable-passwd --disable-sock --disable-dnssrv \
+ && make -j"$(nproc)" depend && make -j"$(nproc)" \
+ && make DESTDIR=/out STRIP= install \
+ && cp servers/slapd/.libs/slapd /out/usr/lib/slapd
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libltdl7 procps \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/ /
+# repro.sh expects Debian's paths for schema and modules.
+RUN mkdir -p /etc/ldap && ln -s /etc/openldap/schema /etc/ldap/schema \
+ && ln -s /usr/lib/openldap /usr/lib/ldap && ln -s /usr/lib/slapd /usr/sbin/slapd \
+ && ldconfig \
+ && for t in slapd slapadd ldapsearch ldapadd; do command -v "$t" || exit 1; done \
+ && ldd /usr/lib/slapd | grep -qE 'libldap\.so\.2 => (/usr)?/lib/libldap'

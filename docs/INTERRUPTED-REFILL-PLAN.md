@@ -16,8 +16,8 @@ this builds on.
 
 | phase | what it is | state |
 |---|---|---|
-| 0 | the reproduction, committed | not started |
-| 1 | the refill marker in the init container | not started |
+| 0 | the reproduction, committed | landed 2026-12-11: `docs/adr036-refill/`, four arms rerun on plain 2.7.2 with the committed script |
+| 1 | the refill marker in the init container | init half landed 2026-12-11 (`refill_marker.py`); the operator half (ConfigMap key, restore Job) with phase 2 |
 | 2 | the hold ACL | not started |
 | 3 | `noSync` off while held | not started |
 | 4 | e2e: a rebuilt pod stopped mid-refill | not started |

@@ -1,0 +1,55 @@
+
+[1m=== ARM=base SIG=KILL LOGCKP=[] N=10000 KILL_AT=2000  @(#) $OpenLDAP: slapd 2.7.2 (Dec  9 2026 23:58:22) $[0m
+
+[1m=== load: 10000 entries written at B, 500 at A, 500 at C, then cn=witness at B[0m
+totals A/B/C after 48s: 11002/11002/11002   (complete: 11002)
+A  total=11002  sid1=500   sid2=10001  sid3=500   witness=1  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180601.801569Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+B  total=11002  sid1=500   sid2=10001  sid3=500   witness=1  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180601.801569Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+C  total=11002  sid1=500   sid2=10001  sid3=500   witness=1  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180601.801569Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+
+[1m=== B loses its data and journal (stopped with SIGTERM, directories emptied, data database readonly on)[0m
+
+[1m=== 18:06:53.527 B refills from A and C; stop it with SIGKILL once it holds >= 2000 entries[0m
+18:07:12.065 B holds 2001 of 11002 entries (target 2000 reached); stopping with SIGKILL
+18:07:12.171 B stopped
+
+[1m=== 18:07:12.193 B restarts[0m
+syncprov_db_open: generated a new ctxcsn=20261211180712.213531Z#000000#002#000000 for suffix cn=accesslog
+syncprov_db_open: generated a new ctxcsn=20261211180712.213622Z#000000#002#000000 for suffix dc=example,dc=org
+totals A/B/C after 51s: 3002/3002/3002   (complete: 11002)
+A  total=3002   sid1=500   sid2=2001   sid3=500   witness=0  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180712.213622Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+B  total=3002   sid1=501   sid2=2001   sid3=500   witness=0  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180712.213622Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+C  total=3002   sid1=500   sid2=2001   sid3=500   witness=0  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180712.213622Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+
+[1m=== B made writable (readonly off, the replication identity can read its data again)[0m
+totals A/B/C after 4s: 3002/3002/3002   (complete: 11002)
+A  total=3002   sid1=500   sid2=2001   sid3=500   witness=0  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180712.213622Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+B  total=3002   sid1=501   sid2=2001   sid3=500   witness=0  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180712.213622Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+C  total=3002   sid1=500   sid2=2001   sid3=500   witness=0  contextCSN=20261211180233.637943Z#000000#000#000000 20261211180553.477120Z#000000#001#000000 20261211180712.213622Z#000000#002#000000 20261211180601.783184Z#000000#003#000000 
+
+[1m=== the peers' replication from B since B's restart[0m
+-- A (rid=012, consumer of B)
+   delta-sync lost sync, switched to full refresh: 1
+   refresh results:
+           1 err=0
+           1 err=4096
+           4 err=53
+   entries deleted as not present on B (syncrepl_del_nonpresent): 8000
+   deletes replayed from a peer's journal:                        0
+-- C (rid=032, consumer of B)
+   delta-sync lost sync, switched to full refresh: 1
+   refresh results:
+           1 err=0
+           1 err=4096
+           4 err=53
+   entries deleted as not present on B (syncrepl_del_nonpresent): 8000
+   deletes replayed from a peer's journal:                        0
+
+[1m=== B refusing the peers since its restart[0m
+     10 syncprov_op_search: consumer 2 state 20261211180712.213622Z#000000#002#000000 is newer than provider 2 state 20261211180712.213531Z#000000#002#000000
+
+[1m=== result[0m
+A  3002/11002  SHORT by 8000, witness=0
+B  3002/11002  SHORT by 8000, witness=0
+C  3002/11002  SHORT by 8000, witness=0
+
