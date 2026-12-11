@@ -69,10 +69,12 @@ inputs.
   that database's `olcDbDirectory`), never from a naming convention alone.
 - **Consumer-only mode (ADR-010)** holds `olcReadOnly: TRUE` permanently, so
   the rule would wipe it at every start. The init container must not write or
-  honour a marker there. How it learns the mode is open: today nothing in the
-  pod tells it. Candidates, ADR-013-compatible (no pod-template change): a key
-  in the `database-dirs` ConfigMap; reading `olcMultiProvider` and whether any
-  stanza exists from `slapd.d`. Decide with the maintainer before building.
+  honour a marker there. **Decided:** the operator states the mode in the
+  `<cluster>-database-dirs` ConfigMap, a new key the init container reads at
+  start (no pod-template change, ADR-013). File absent means an operator that
+  predates the key: the init container then does nothing with markers, the
+  pre-amendment behaviour. Test both: consumer-only never wiped; absent key
+  never wiped.
 - **Restore Job:** removes a marker it finds and writes none
   (`restore_job.go` `restoreStamp`). A restore after an interrupted refill must
   not be wiped by the next start. Unit test red first: a marker left behind by
