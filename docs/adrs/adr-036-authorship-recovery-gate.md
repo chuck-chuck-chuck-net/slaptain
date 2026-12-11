@@ -783,3 +783,121 @@ container and the restore Job both run, so the stamps need an init image that
 carries it. And the operator gained `get` on `persistentvolumeclaims`, read
 directly from the API server, because a local witness is an ordinal whose
 data PVC exists.
+
+## Amendment (2026-12-11): an interrupted refill, and what a refilling pod serves
+
+Decision 2 says the release condition "cannot be satisfied by cheating,
+because decision 1 forbids the cheat": `contextCSN[s]` moves only by a local
+write, which read-only blocks, or by receiving entries authored under `s`.
+There is a third way, and read-only does not block it, because it is not an
+operation. **slapd writes the value itself at startup.**
+
+### What slapd does when a refill is interrupted
+
+`syncprov_db_open` (2.7.2 `syncprov.c:4115-4146`): when the suffix entry
+exists and no `contextCSN` is stored, it generates one, under the pod's own
+serverID, at the current time. A genuinely empty database (no suffix entry)
+gets none. A pod refilling into an empty database passes from the second state
+to the first within seconds of the first entry arriving, and nothing writes a
+`contextCSN` until its refresh completes. Stopped in that window, by SIGTERM
+or SIGKILL alike, it restarts with a value ahead of all its content:
+
+- **The pod loses its own history.** Its cookie now claims serverID `s` up to
+  the restart, so every provider suppresses the entries under `s` it has not
+  received yet (`syncprov.c:3043`). The gate compares the generated value
+  against the witnesses, finds none ahead, and releases. Found by the e2e
+  suite (`dataloss_recovery_test.go` and `authorship_gate_test.go` red in one
+  run, after the operator restarted a held pod mid-refill under ADR-056
+  decision 8; earlier green runs were timing).
+- **The peers can lose it too.** If the pod's journal is in the same state,
+  slapd generates its `contextCSN` the same way. A peer's delta consumer then
+  gets "refresh required" from that journal, falls back to a full refresh of
+  the half-filled data database, and `syncrepl_del_nonpresent` deletes every
+  entry under `s` at or below the generated cookie that the pod did not list
+  (`nonpresent_callback`, bounded per serverID by the provider's cookie). The
+  deletes replicate.
+
+Reproduced without Kubernetes or the operator: plain upstream 2.7.2, three
+multi-provider nodes, 10,000 entries authored by the node that is rebuilt, the
+rebuilt node stopped once it held about 2,000:
+
+| arm | runs | rebuilt node | peers |
+|---|---|---|---|
+| as built (journal checkpoint `1 1`), SIGTERM or SIGKILL | 4 | 3,002-3,004 of 11,002, witness entry missing, after release too | intact |
+| journal without a checkpoint, SIGKILL | 2 | 3,002-3,003 | about 8,000 deletes each; every node at 3,002-3,003 |
+| journal without a checkpoint, SIGKILL, hold ACL (below) | 2 | 3,001-3,003 | intact; the fallback got `noSuchObject` |
+| refill marker and hold ACL (below), SIGTERM or SIGKILL | 5 | complete, witness present | intact |
+
+ADR-024's journal checkpoint `1 1` kept the peers intact in the first arm, by
+accident: the journal stored the **maximum of the refilled entries** under `s`
+(a partial maximum, not a watermark), every peer's cookie was newer, and the
+journal refused them (`consumer state is newer than provider`). It depends on a
+checkpoint having been written before the stop. Upstream's default has none.
+
+### Decision
+
+**1. An interrupted refill is restarted from empty.** On a read-write pod the
+init container writes a marker into every data directory on the `data-dirs`
+list that holds no `data.mdb`, before slapd starts. The list comes from the
+ConfigMap, not from `cn=config`, so the marker is in place even when the
+database does not exist yet and the operator ADDs it later. At every start:
+
+| marker | the database's `olcReadOnly` in `slapd.d` | action |
+|---|---|---|
+| present | `TRUE`, or no entry | wipe data and journal, keep the marker |
+| present | `FALSE` | delete the marker |
+| absent | anything | nothing |
+
+The release (`olcReadOnly: FALSE`, by the gate or by hand) is the commit: one
+`cn=config` write, and only a verified copy reaches it. A wiped database is
+empty again, slapd generates nothing, and the refill starts with an empty
+cookie. The journal goes with the data: it holds no authorship while the pod
+is held, and a journal describing a discarded copy is exactly the generated
+state above. Wiping both is the state a lost pod starts from.
+
+A restore writes no marker and removes one it finds: its copy is complete and
+its `contextCSN` comes from the artifact.
+
+**2. A held pod does not serve a full refresh.** While held, the data
+database's first `olcAccess` clause denies the replication identity; the
+journal keeps its grant. A peer's delta consumer still reads the journal; its
+fallback to the data database gets an error (`noSuchObject`), deletes nothing,
+does not move its cookie, and retries, served meanwhile by its other providers.
+An error and never an empty answer: a successful empty refresh is what a
+consumer reads as "the provider holds nothing". The clause goes in wherever
+`olcReadOnly: TRUE` does (the ADD, the init stamp, the restore stamp) and comes
+out in the modify that releases.
+
+**3. A held database is synced.** `olcDbNoSync` converges to the declared value
+and not held, so a refill commits durably and "released" implies "on disk".
+Live, `olcDbNoSync` applies to the open environment at once.
+
+**4. Not restarting a held pod is a courtesy, not a guard.** It saves a refill;
+correctness no longer depends on it, because pods are killed at inconvenient
+times by things the operator does not control.
+
+**Decision 2's sentence is corrected, not its predicate.** The predicate still
+measures the right quantity. What makes it honest is that a refill never
+reopens: decision 1 above.
+
+### Residuals
+
+- **Livelock.** A pod killed during every refill never finishes. It fails
+  visibly and safely: held, refilling, `AuthorshipRecovered=False`.
+- **`noSync` at the release.** Relies on an LMDB sync flushing commits made
+  under `noSync` before it was turned off, and on that live modify being safe.
+  Both to be verified; until then a stated residual for `noSync` deployments.
+- **Peers refused by a held pod** keep retrying it until release. After release,
+  its journal's partial maximum can keep refusing them until the pod writes
+  (ADR-045 case 1).
+- **Read-only pods** run no syncprov and generate nothing. Reasoned, not measured.
+
+### Test discipline
+
+The repro is the podman harness above, committed as the upstream-facing
+reproduction. The e2e spec stops a rebuilt pod mid-refill (`--grace-period=0`)
+and asserts that it comes back complete and that no peer lost an entry, red on
+the code before this amendment. The marker's rule table and the held-state
+predicates are pure functions, tested red-first. The journal-without-checkpoint
+arm cannot be built in the suite (ADR-024 converges the checkpoint); the harness
+carries it.
