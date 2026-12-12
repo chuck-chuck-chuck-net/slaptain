@@ -154,26 +154,27 @@ needs none of the apparatus above as long as the value never changes.
    handover. That is a new decision
    against new evidence, not a reversal of this one.
 
-8. **Whoever creates a database restarts the cluster's read-write pods once,
-   after the database's first entry has been written; until then the
-   database has no session log.** The operator creates every data database
+8. **Whoever creates a database restarts the cluster's read-write pods, one
+   at a time, once every read-write pod's journal shows `minCSN`; until then the database
+   has no session log.** The operator creates every data database
    on a running pod, which covers every database of a new cluster, so no init
    container has seen it, and slapd cannot take the source live. The source
    reaches a pod at its next start. This is a runbook step, not operator
    behaviour: restart the read-write pods **one at a time, per site**
-   (`kubectl rollout restart statefulset/<name>` does this), **after** the
-   database's first entry has been written and has replicated to every
-   read-write pod. The same applies when replication is enabled on a running
-   cluster, whose journals are then added to databases that already hold
-   entries: write one entry, then restart.
+   (`kubectl rollout restart statefulset/<name>` does this), **once every
+   read-write pod's journal shows `minCSN`**, which ordinarily follows from one
+   write made after all sites have synced. The same applies when replication is
+   enabled on a running cluster, whose journals are then added to databases
+   that already hold entries.
 
-   **Why after the first write.** The first write a pod's journal logs gives
-   the journal's root entry its `minCSN`. A journal without one, restarted,
-   hits the syncprov defect described under rejected option (i): slapd
-   generates the journal's `contextCSN` at startup, and the first consumer
-   that reconnects with a cookie crashes the pod, at every start, until a
-   write is logged. A replicated write counts: it is logged in every pod's
-   journal. Check before restarting:
+   **Why `minCSN` first.** A journal whose database holds data it never logged
+   has no `minCSN` on its root entry. Restarted, it hits the syncprov defect
+   described under rejected option (i): slapd generates the journal's
+   `contextCSN` at startup, and the first consumer that reconnects with a
+   cookie crashes the pod, at every start, until a write is logged. A
+   replicated write counts: it is logged in the journal of every pod it
+   reaches (measured within one cluster). The routes into the state, and which
+   are measured, are in `docs/SLAPD-BEHAVIOUR.md`. Check before restarting:
    `slctl ldapsearch --as config -b cn=accesslog-<database> -s base minCSN`
    on each read-write pod. A read-only pod carries no journal and needs no
    restart.
@@ -202,6 +203,11 @@ needs none of the apparatus above as long as the value never changes.
 - **The restart is a topology event at every peer.** On `pod-routed`, a pod's
   address changes and peers rediscover it in 130–268 s (ADR-016). That is why
   the runbook restarts one pod at a time, per site.
+- **The same rule applies to any deliberate restart of a read-write pod**
+  whose journal may lack `minCSN`: after a rebuild (the pod refills by
+  refresh, which the journal does not log), after a restore (offline
+  `slapadd`), and on a mesh site whose data arrived by its initial sync.
+  Restart a pod once its journal shows `minCSN`.
 - **Nothing reports the gap.** The condition that did (ADR-034's
   `StartupConfigConverged`) is removed, and the operator's own restart, which
   would have closed the gap, was rejected (option (i)). A pod's state is visible

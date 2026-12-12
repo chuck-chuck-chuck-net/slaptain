@@ -279,12 +279,14 @@ each, measured ([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md))
 
 **So whoever creates a database restarts the read-write pods.** After adding a database,
 or enabling replication on a running cluster, restart the cluster's read-write pods one
-at a time, per site (`kubectl rollout restart statefulset/<cluster>` does this), **after
-the database's first entry has been written** and has replicated to every read-write pod.
-Until the first write, the journal's root entry carries no `minCSN`, and a slapd
-restarted in that state crashes when the first consumer reconnects with a cookie, at
-every start, until a write is logged (ADR-056 decision 8). Check each read-write pod
-before restarting:
+at a time, per site (`kubectl rollout restart statefulset/<cluster>` does this), **once
+every read-write pod's journal shows `minCSN`**, which ordinarily follows from one write
+made after all sites have synced. A journal whose database holds data it never logged
+carries no `minCSN`, and a slapd restarted in that state crashes when the first consumer
+reconnects with a cookie, at every start, until a write is logged (ADR-056 decision 8;
+the routes into that state are in [SLAPD-BEHAVIOUR.md](SLAPD-BEHAVIOUR.md)). The same
+check applies to any deliberate restart, after a rebuild or a restore included. Check
+each read-write pod before restarting:
 
 ```bash
 slctl ldapsearch --as config --pod <ordinal> -b cn=accesslog-<database> -s base minCSN

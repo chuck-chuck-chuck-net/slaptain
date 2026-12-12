@@ -96,9 +96,9 @@ A database added to a running pod has no session log until that pod restarts.
 That costs a present phase on a consumer's fallback, never data; nothing
 reports it, and the operator does not restart the pod. After adding a database,
 or enabling replication on a running cluster, restart the read-write pods one at
-a time, per site, once the database's first entry has been written: a restart
-before that can crash slapd at every start until a write is logged (ADR-056
-decision 8). The in-memory log and the sizes return when slapd can change the
+a time, per site, once every read-write pod's journal shows `minCSN` (one write
+after all sites have synced ordinarily does it): a restart before that can crash
+slapd at every start until a write is logged (ADR-056 decision 8). The in-memory log and the sizes return when slapd can change the
 session log on a running server.
 
 The operator upgrade rolls each cluster once: the pod template loses the

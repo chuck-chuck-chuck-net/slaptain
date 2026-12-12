@@ -4897,6 +4897,11 @@ flavour, pod, what the operator wrote to that pod in the preceding seconds.
 | 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-0 | unanalysed (09:02, later specs) |
 | 2026-12-07 | 47897105369 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
 
+Check for each occurrence above whether the crashed container's log ends in a
+persistent search with a sync cookie on a journal (`cn=accesslog-<database>`):
+that is the signature of the uninitialised-pointer crash on a journal without
+`minCSN` (entry below).
+
 **Research, when there is time and CI capacity** (each item costs CI runs, so it waits):
 
 1. *A rate.* Add a label-filter input to the e2e workflow's manual trigger, then run the
@@ -4958,12 +4963,27 @@ declared without a value (`syncprov.c:3459` in 2.7.2) and released when not NULL
 root entry has no `minCSN` the release frees whatever the stack slot holds. The
 same code is in 2.6.10 and 2.6.16. Initialising `e` to NULL is the fix.
 
-The state: a journal with a `contextCSN` and no `minCSN`. slapd generates the
-`contextCSN` at startup; `minCSN` arrives with the first logged write. So a
-journal attached to a database that already held entries (standalone → HA), or
-any journal restarted before its first write, crashes the pod at the first
-consumer that reconnects with a cookie, at every start, until one write is
-logged. Measured on the pure 2.7.2 build (9 of 9 cores at that line) and on the
+The state: a journal with a `contextCSN` and no `minCSN`, i.e. a journal whose
+database holds data the journal never logged. slapd generates the `contextCSN`
+at startup; `minCSN` arrives with the first logged write. Restarted in that
+state, the pod crashes at the first consumer that reconnects with a cookie, at
+every start, until one write is logged. Routes into it:
+
+- a standalone cluster switched to HA (journal attached to a populated
+  database) — measured;
+- a database added, or replication enabled, and the pod restarted before the
+  first write — measured;
+- a non-founder mesh site after its initial sync (data arrived by full
+  refresh, not logged) — measured on a three-site mesh: two non-founder sites
+  crashed when restarted after setup, exit 139 and exit 135, logs ending in a
+  persistent search with a cookie on a journal; the 135 is consistent, no core;
+- a pod rebuilt after losing its volumes (refills by refresh) — inferred;
+- a restore (offline `slapadd`, nothing logged) — inferred.
+
+The cure is any logged write, **a replicated one included**: within one
+cluster, a write on pod-1 gave pod-0's journal `minCSN …#002#`, and pod-0's next
+restart did not crash (measured). Across sites the path is the same and not
+measured. Measured on the pure 2.7.2 build (9 of 9 cores at that line) and on the
 Debian 2.6.10 build `-ol26` ships (5 of 5 starts); plain upstream builds of both
 held NULL in the slot and survived. Reproduced with two plain slapd processes,
 no operator: a provider with a populated data database, the accesslog overlay

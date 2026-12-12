@@ -130,11 +130,14 @@ A database created after a pod started has no session log on that pod until
 the pod restarts, and the operator does not restart it. Whoever adds a
 database, or enables replication on a running cluster, restarts the cluster's
 read-write pods afterwards, one at a time, per site
-(`kubectl rollout restart statefulset/<cluster>`), **after the database's first
-entry has been written** and has reached every read-write pod. A restart before
-that can crash slapd at every start until a write is logged (ADR-056 decision
-8 says why and how to check). The upgrade's own roll needs no such step: every
-existing database is set at that start.
+(`kubectl rollout restart statefulset/<cluster>`), **once every read-write
+pod's journal shows `minCSN`**, which ordinarily follows from one write made
+after all sites have synced. A restart before that can crash slapd at every
+start until a write is logged (ADR-056 decision 8 says why and how to check).
+The upgrade's own roll sets the source on every existing database, so it needs
+no further restart. It is itself a restart, so the same check applies before
+it: a site that has taken no write since its initial sync has journals without
+`minCSN`.
 
 ### Keep the data-plane images at the operator's version
 

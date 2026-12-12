@@ -151,7 +151,7 @@ are set when a database is created, and a divergence is reported as
 the init container at every pod start and is not configurable, so it never
 changes on a running server (ADR-056). A database added to a running pod has
 no session log until that pod restarts; restarting it is the administrator's
-step, after the database's first write (next section but one).
+step, once each pod's journal shows `minCSN` (next section but one).
 
 ## slapd 2.7.2 can crash while its replication configuration is changed
 
@@ -176,32 +176,59 @@ next step (`docs/BACKLOG.md`).
 
 ## slapd crashes at every start while a journal has no `minCSN`
 
-**What you see.** A read-write pod's slapd restarts on its own (exit code 139,
-SIGSEGV; on the Debian 2.6.10 build that `-ol26` ships, an abort with
+**What you see.** A read-write pod's slapd exits on its own (exit code 139,
+SIGSEGV; on the Debian 2.6.10 build that `-ol26` ships, after glibc's
 `double free or corruption (out)`) about a second after a peer reconnects, and
-does it again at every start. It begins with a restart: of a pod whose journal
-was attached to a database that already held entries (a standalone cluster
-switched to HA), or of a pod restarted before the database's first write.
+does it again at every start. The last lines of its log are a persistent search
+with a sync cookie on a change journal (`cn=accesslog-<database>`).
+
+**When.** Three things together:
+
+1. **A journal whose database holds data the journal never logged**, so the
+   journal's root entry has no `minCSN`;
+2. a restart of that pod, at which slapd generates the journal's `contextCSN`;
+3. a peer reconnecting to that journal with a cookie.
+
+The routes into the first state:
+
+| route | why the journal never logged the data | evidence |
+|---|---|---|
+| a standalone cluster switched to HA | the journal is attached to a database that already holds entries | measured |
+| a database added, or replication enabled, and the pod restarted before the database's first write | nothing written yet | measured |
+| a non-founder site of a mesh, after its initial sync | its data arrived by a full refresh, which the journal does not log | measured: on a three-site mesh, two non-founder sites crashed when restarted after setup, one with exit 139 and one with exit 135, each log ending in a persistent search with a cookie on a journal. The exit 135 is consistent with this defect; there is no core for it |
+| a pod rebuilt after losing its volumes | it refills by refresh | inferred |
+| a restore | the data is loaded offline with `slapadd`, and nothing is logged | inferred |
 
 **Why.** In the minCSN branch of `syncprov_op_search` (`syncprov.c:3459` and
 `:3503` in 2.7.2; the same code in 2.6.10 and 2.6.16), `Entry *e` is declared
 without a value and released if it is not NULL. When the journal's root entry
 has no `minCSN`, the lookup fails and leaves `e` unset, so slapd frees whatever
 that stack slot holds. The branch is reached only once the journal has a
-`contextCSN`, which slapd generates at startup, and only by a consumer that
-sends a cookie. The first write the journal logs gives it a `minCSN`, and the
-crash stops. Whether a build crashes depends on how it was compiled: we measured
-it crashing on our 2.7.2 build and on Debian's 2.6.10, and plain upstream builds
-of both reaching the line with NULL in the slot and surviving.
+`contextCSN`, and only by a consumer that sends a cookie. Whether a build
+crashes depends on how it was compiled, not on its version. Measured: our pure
+2.7.2 build crashed in 4 of 4 starts in the state and Debian's 2.6.10 build
+(`-ol26`) in 5 of 5. Plain upstream builds of 2.6.10, 2.6.16 and 2.7.2 reached
+the line with NULL in the slot and crashed in 0 of 9.
 
-**What slaptain does.** Documented, and the operator does not restart pods
-(ADR-056, rejected option (i)). The rule for whoever adds a database or enables
-replication on a running cluster: write one entry, check that each read-write
-pod's journal carries `minCSN`
-(`slctl ldapsearch --as config --pod <ordinal> -b cn=accesslog-<database> -s base minCSN`),
-then restart the read-write pods one at a time. A pod already crashing recovers
-once any peer takes a write that replicates to it. Reporting it upstream is
-tracked in `docs/BACKLOG.md`.
+**What clears it.** Any write that the journal logs gives its root a `minCSN`,
+**including a write that arrives by replication**. Measured within one cluster:
+a write on pod-1 gave pod-0's journal `minCSN …#002#`, and pod-0's next restart
+did not crash. Across sites the path is the same; that is not measured. So with
+a dedicated writer, one ordinary write made after every site has synced clears
+every pod of every site.
+
+**What slaptain does.** Documented; the operator does not restart pods for this
+(ADR-056, rejected option (i)). The rule for anyone who restarts a read-write
+pod deliberately, whatever led to the state (a database added, replication
+enabled, a rebuild, a restore): **restart a pod once its journal shows
+`minCSN`**, one pod at a time, per site.
+
+```bash
+slctl ldapsearch --as config --pod <ordinal> -b cn=accesslog-<database> -s base minCSN
+```
+
+A pod already crashing recovers once any peer takes a write that replicates to
+it. Reporting the defect upstream is tracked in `docs/BACKLOG.md`.
 
 ## `contextCSN` can be wrong when slapd did not shut down cleanly
 
