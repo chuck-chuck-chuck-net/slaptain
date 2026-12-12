@@ -123,25 +123,25 @@ the CRDs** (`make operator-crd-apply`).
   `StartupConfigConverged` disappears from SlapdCluster and SlapdDatabase.
 - **`spec.tuning.writeTimeout`, if set, is written live** to every pod and
   needs no restart from here on.
-- **Adding a database now restarts the read-write pods**, one at a time, so
-  each takes the new database's session log source at its next start
-  (ADR-056 decision 8). A pod born without its databases (a new cluster, a
-  pod rebuilt after losing its volumes, a restore) restarts once, after all
-  of them exist. The operator deletes the pods, so it gains the `delete` verb on
-  pods; a hand-kept copy of its RBAC needs it.
-- **No restart beyond the roll.** A pod restarts only for a database created
-  after its init container ran. The upgrade's roll starts every pod with the
-  new init container, which sets the source on every existing database, so
-  after the roll nothing qualifies and nothing more happens.
+
+### After the upgrade: adding a database needs a restart
+
+A database created after a pod started has no session log on that pod until
+the pod restarts, and the operator does not restart it. Whoever adds a
+database, or enables replication on a running cluster, restarts the cluster's
+read-write pods afterwards, one at a time, per site
+(`kubectl rollout restart statefulset/<cluster>`), **after the database's first
+entry has been written** and has reached every read-write pod. A restart before
+that can crash slapd at every start until a write is logged (ADR-056 decision
+8 says why and how to check). The upgrade's own roll needs no such step: every
+existing database is set at that start.
 
 ### Keep the data-plane images at the operator's version
 
 A cluster that pins its images (`spec.images`) to a release before this one
 rolls on the operator upgrade with the old init image, which finds no table and
 changes nothing: its databases keep the in-memory log an older operator created
-and get no journal source until the images move, which is a second roll. The
-operator does not restart such a pod for a database added meanwhile; the
-SlapdCluster's `Ready` condition names it as not restarted.
+and get no journal source until the images move, which is a second roll.
 
 ### What is left alone
 

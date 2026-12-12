@@ -7,7 +7,7 @@ shell.
 
 |  | `slapd:<tag>-debug` | `slapd:<tag>-asan` |
 |---|---|---|
-| binaries | **bit-identical to the release image** | AddressSanitizer, unoptimised |
+| binaries | **bit-identical to the release image of the same flavour** (see Known limitations) | AddressSanitizer, unoptimised |
 | adds | detached debug info (`-dbgsym`) | debug info + `libasan` + ASan runtime options |
 | glibc heap checking | on (`MALLOC_CHECK_`, `MALLOC_PERTURB_`, no tcache) | replaced by ASan's own |
 | speed / memory | release speed, release memory | ~2x slower, 2-3x RSS |
@@ -130,6 +130,44 @@ addr2line -f -C -e usr/lib/debug/.build-id/${id:0:2}/${id:2}.debug 0x2d26a
 Check that `$id` matches the build ID of the same object in the image that
 actually crashed. If it does not, the offset belongs to a different build and
 the answer will be confidently wrong.
+
+## Known limitations
+
+Two gaps, each with a workaround. Both were found resolving a crash in the pure
+2.7.2 build.
+
+**`-debug` is built from the patched flavour.** The `slapd-debug` bake target
+sets no `SLAPTAIN_PATCHES`, so the Containerfile's default applies and the
+image carries our patches (`slapd -VV` ends in `+slaptain<N>`). The unsuffixed
+release tag is the pure build (ADR-040), so its build IDs differ from the
+`-debug` image's and the offset check above fails. For a pure build, override
+the argument:
+
+```bash
+buildx bake --set slapd-debug.args.SLAPTAIN_PATCHES=0 slapd-debug
+```
+
+Built that way, slapd, `syncprov` and `back_mdb` carried the same build IDs as
+the pure release image of the same commit.
+
+**The dwz supplementary file is not in the image.** The runtime stage copies
+`/usr/lib/debug/.build-id` only, but the `.debug` files point through
+`.gnu_debugaltlink` at a dwz file under `/usr/lib/debug/.dwz/`, and gdb then
+stops with `could not find supplementary DWARF file`. Take the debug info from
+the packages instead: export the build's `debs` stage and unpack the `-dbgsym`
+packages, which carry both.
+
+```bash
+buildx bake --set slapd-debug.args.SLAPTAIN_PATCHES=0 \
+  --set slapd-debug.target=debs \
+  --set slapd-debug.output=type=local,dest=./debs \
+  --allow=fs.write=./debs slapd-debug
+for d in ./debs/*-dbgsym_*.deb; do dpkg-deb -x "$d" ./dbg; done
+gdb -iex 'set debug-file-directory ./dbg/usr/lib/debug' ...
+```
+
+Fixing both in the build (a pure default for `slapd-debug`, a copy of `.dwz`)
+is tracked in `docs/BACKLOG.md`.
 
 ## How the images are built
 

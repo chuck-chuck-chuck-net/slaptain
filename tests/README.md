@@ -200,36 +200,17 @@ writes in both directions, plus a remote bind as each database's replication
 identity).
 
 **Session log (ADR-022, ADR-056).** `tests/e2e/sessionlog_test.go` (standard
-suite, label `sessionlog`) asserts that every RW pod's *data* DB syncprov overlay
-carries `olcSpSessionlogSource` naming the database's own journal and no
-`olcSpSessionlog` beside it (a database without a journal carries neither), and
-that no accesslog DB's syncprov carries a session log — the placement rule is the
-load-bearing half of ADR-022. On a fresh cluster the operator creates the
-databases on running pods and then restarts each read-write pod once (ADR-056
-decision 8), so the assertion waits up to 12 minutes for that convergence. Red
-against the operator before ADR-056, where the in-memory stand-in sits on every
-data DB until a restart; against an operator that does not restart, where no
-pod of a fresh cluster ever gets the source; and against one pod given an
-`olcSpSessionlog` by hand beside a correct source.
-
-**Adding a database (ADR-013, ADR-056 decision 8).**
-`tests/e2e/database_hotadd_test.go` (label `database-hotadd`, slow tier) adds a
-replicated database to the running fixture and samples the read-write pods every
-2 s from the moment it is created: each must be replaced exactly once and come
-back Ready, never two down together, with the StatefulSet revision unchanged and
-every read-only pod untouched, and afterwards every read-write pod sources the new
-database's session log from its journal. Removing it must replace no pod at all.
-
-A pod born without its databases is restarted once after they exist, so the
-specs that rebuild one dial it afresh for every check rather than holding a
-connection: the PVC-loss recovery in `dataloss_recovery_test.go` (`existsOnPod`)
-and the restored-DIT check in `restore_test.go`. Their assertions and windows
-are unchanged. The PVC-loss and authorship-gate specs then wait
-(`waitSessionlogSettled`) until the rebuilt pod sources every journal and is
-Ready, so that restart cannot land in the next spec; it did once, inside the
-authorship-gate spec's network cut. The restart waits for the pod's authorship
-hold to be released (ADR-036), so it no longer lands mid-refill, but the release
-can come after a spec's last check, which is why the wait stays.
+suite, label `sessionlog`) asserts that no RW pod's *data* DB syncprov overlay
+carries an in-memory `olcSpSessionlog`, and that every RW pod whose init
+container started after that overlay was created (its `createTimestamp`)
+carries `olcSpSessionlogSource` naming the database's own journal. A pod that
+predates its database is named in the output and not failed: its source arrives
+at its next restart, the administrator's step (ADR-056 decision 8). On a fresh
+fixture every pod predates its database, so the spec then asserts the opposite
+on all of them, no source at all, which fails if anything sets the source live.
+A database without a journal carries neither attribute. A second spec asserts
+that no accesslog DB's syncprov carries a session log — the placement rule is
+the load-bearing half of ADR-022.
 
 **The write timeout (ADR-056 decision 5).** `tests/e2e/write_timeout_test.go`
 (standard suite, label `write-timeout`) sets `spec.tuning.writeTimeout: 60s` on
@@ -279,7 +260,7 @@ three-site run went 104/0 with one pod storming the whole time.
 | `E2E_REMOTE_ROOT_PW` | *(set by script from the remote cluster)* | Multi-site only: the **remote** site's `cn=config` admin password. Each SlapdCluster auto-generates its own `<name>-config-password`, so unlike the database credentials (which `e2e.sh` pre-creates identically everywhere) it is not shared — the suite's `rootPW` is the local site's and cannot bind `cn=admin,cn=config` remotely. Without this the cross-site diagnostics fail with `Invalid Credentials` and never dump the remote syncrepl stanzas. |
 | `DB2_CR_NAME` / `DB2_SUFFIX` / `DB2_CREDENTIALS_SECRET` | *(set by script from `database2.yaml`)* | Second replicated `SlapdDatabase`. Unset for resource sets with only one database, which makes `accesslog_test.go` skip. |
 | `E2E_ARTIFACT_DIR` | `<repo-root>/e2e-debug` | Where a restarted slapd container's logs are saved (see "A slapd container that restarted fails the suite"), and where a failing `replication-converged` spec saves every pod's full slapd log, and the previous container's log for a pod whose slapd restarted. The default is the directory the CI workflow uploads. The same failure prints, per pod and replicated database, `contextCSN`, the suffix `entryCSN`, the journal's `contextCSN`/`minCSN`, the `cn=Monitor` syncrepl instances and the slapd restart count. |
-| `E2E_SCALEUP` | *(unset)* | Set to `1` to enable the standalone → HA transition test (`scaleup_test.go`). Spins up a second `slapd-scaleup` cluster (replicas=1, replication off, custom schema, seeded entry), then flips it to replicas=2 + `replication.enabled=true` and asserts runtime convergence: schema on the new pod, pod-0 becomes a provider (modules/overlays added live), replication both directions, `olcServerID` `[1]` → `[1 2]`; each read-write pod is replaced exactly once by the ADR-056 session-log restart (one at a time, pod-0 only after pod-1 is up), the StatefulSet revision is unchanged, and both pods source their journal. No extra infrastructure needed. See `docs/reconcile-loop-fixes.md` (2026-07-15) and the ADR-003 amendment. |
+| `E2E_SCALEUP` | *(unset)* | Set to `1` to enable the standalone → HA transition test (`scaleup_test.go`). Spins up a second `slapd-scaleup` cluster (replicas=1, replication off, custom schema, seeded entry), then flips it to replicas=2 + `replication.enabled=true` and asserts runtime convergence: schema on the new pod, pod-0 becomes a provider (modules/overlays added live), replication both directions, `olcServerID` `[1]` → `[1 2]`. No extra infrastructure needed. See `docs/reconcile-loop-fixes.md` (2026-07-15) and the ADR-003 amendment. |
 
 **Readpw ACL tests** require plaintext passwords for the readpw service accounts. The suite
 reads them from the `slapd-test-passwords` Secret (`readpw-*` keys), which is provided by

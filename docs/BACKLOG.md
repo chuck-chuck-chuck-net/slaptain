@@ -4537,10 +4537,10 @@ are independent and want separate commits.
 
 *Closed by ADR-056.* The condition and the table are gone. The init container
 derives the source from the pod's own `slapd.d`, so a database that existed at
-the pod's start gets it whatever order the CRs were applied in, and a database
-added to a running pod gets it when the operator restarts that pod, one
-read-write pod at a time (ADR-056 decision 8). The original entry follows as
-the record.
+the pod's start gets it whatever order the CRs were applied in. What is left is
+the gap ADR-056 states and does not report: a database added to a running pod
+has no session log until that pod restarts, which costs work on fallback and
+never data. The original entry follows as the record.
 
 
 Apply a `SlapdCluster`, then a `SlapdDatabase`, and the cluster comes up with a
@@ -4948,3 +4948,41 @@ Open before anyone builds it: what a site does while it cannot reach the store
 term relates to ADR-030's readiness delay and to client connection lifetimes;
 whether the store's own placement (sites, quorum) is ours to document or the
 user's. Not before 1.0.
+
+## slapd's syncprov frees an uninitialised pointer when a journal has no `minCSN`
+
+To report upstream, with the reproduction below. In the minCSN branch of
+`syncprov_op_search` (`ad_minCSN && si_nopres && si_usehint`), `Entry *e` is
+declared without a value (`syncprov.c:3459` in 2.7.2) and released when not NULL
+(`:3503`). `overlay_entry_get_ov` sets it only on success, so when the journal's
+root entry has no `minCSN` the release frees whatever the stack slot holds. The
+same code is in 2.6.10 and 2.6.16. Initialising `e` to NULL is the fix.
+
+The state: a journal with a `contextCSN` and no `minCSN`. slapd generates the
+`contextCSN` at startup; `minCSN` arrives with the first logged write. So a
+journal attached to a database that already held entries (standalone → HA), or
+any journal restarted before its first write, crashes the pod at the first
+consumer that reconnects with a cookie, at every start, until one write is
+logged. Measured on the pure 2.7.2 build (9 of 9 cores at that line) and on the
+Debian 2.6.10 build `-ol26` ships (5 of 5 starts); plain upstream builds of both
+held NULL in the slot and survived. Reproduced with two plain slapd processes,
+no operator: a provider with a populated data database, the accesslog overlay
+and its journal added, restarted; a delta-syncrepl consumer with a cookie
+connects.
+
+User-facing: `docs/SLAPD-BEHAVIOUR.md` and ADR-056 decision 8, whose runbook
+restarts only after the first write. Whether the CI bring-up crashes above are
+this defect is not established.
+
+## The `-debug` image cannot resolve a pure build's crash as built
+
+Two fixes in the image build, both with a working manual route in
+`docs/DEBUG-IMAGES.md` ("Known limitations"):
+
+- `slapd-debug` in `docker-bake.hcl` sets no `SLAPTAIN_PATCHES`, so it builds
+  the patched flavour while the unsuffixed release is pure (ADR-040). Default it
+  to pure, or offer both flavours.
+- The runtime stage of `images/openldap/Containerfile` copies
+  `/usr/lib/debug/.build-id` but not `/usr/lib/debug/.dwz/`, which the `.debug`
+  files reference through `.gnu_debugaltlink`; gdb stops with
+  `could not find supplementary DWARF file`. Copy `.dwz` too.

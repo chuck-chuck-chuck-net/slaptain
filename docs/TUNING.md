@@ -269,24 +269,29 @@ session log on a running server. An object stored with a value now refused is
 reported on `TunablesConverged`, reason `SessionlogSourceUnavailable`, and the
 database gets its journal regardless.
 
-**Adding a database restarts the read-write pods, one at a time.** The operator creates
-a database on a running pod, where the source cannot go, so it then restarts each
-read-write pod that holds such a database: it deletes the pod, the StatefulSet recreates
-it on the same volumes, and the init container sets the source. One pod at a time, only
-while every read-write pod is Ready and no restore or rollout is running, and never a pod
-under an authorship hold (ADR-036): it is still refilling from its peers, and restarts after
-the release; read-only pods
-are never restarted, and the pod template does not change. A pod born without its
-databases (a new cluster, a pod rebuilt after losing its volumes, a restore) restarts once,
-after all of them exist, and is named as waiting for the rest until then; adding a database
-to a running cluster restarts each read-write pod once. While pods wait, the SlapdCluster's `Ready` condition
-names them, and each restart is logged. A pod whose init container ran and still did
-not set the source (a data-plane image pinned to a release before this one, or a
-refusal its log explains) is named there as not restarted: a restart would not help.
-Each restart is a topology event at every peer,
-130–268 s of address rediscovery on `pod-routed`, measured
-([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)). Removing a database
-restarts nothing.
+**A database added to a running pod has no session log until that pod restarts.** Its
+overlay is created live, where the source cannot go. That costs work, never data: a
+delta-syncrepl consumer reads the journal and reaches the session log only on a
+fallback, where the provider then runs a present phase instead of a replay. It lasts
+until the pod's next restart, and the operator does not restart providers for you: a
+provider restart is a topology event at every peer, 130–268 s of address rediscovery
+each, measured ([ADR-016](adrs/adr-016-pod-routed-cross-cluster-replication.md)).
+
+**So whoever creates a database restarts the read-write pods.** After adding a database,
+or enabling replication on a running cluster, restart the cluster's read-write pods one
+at a time, per site (`kubectl rollout restart statefulset/<cluster>` does this), **after
+the database's first entry has been written** and has replicated to every read-write pod.
+Until the first write, the journal's root entry carries no `minCSN`, and a slapd
+restarted in that state crashes when the first consumer reconnects with a cookie, at
+every start, until a write is logged (ADR-056 decision 8). Check each read-write pod
+before restarting:
+
+```bash
+slctl ldapsearch --as config --pod <ordinal> -b cn=accesslog-<database> -s base minCSN
+```
+
+A `minCSN` value means the pod is safe to restart. Read-only pods carry no journal and
+need no restart.
 
 The replay window's *unit* is the journal's retention, i.e.
 `spec.replication.accesslogPurge.retention`, seven days by default, not an operation
@@ -639,7 +644,7 @@ project.
 - [ADR-022](adrs/adr-022-syncprov-sessionlog.md) — the sessionlog's placement and its
   cost model, amended: a delta-syncrepl database takes its journal.
 - [ADR-056](adrs/adr-056-journal-session-log-at-pod-start.md) — the journal is the
-  session log, set at pod start; why the operator restarts a pod for it.
+  session log, set at pod start; why the restart is yours to take, and when.
 - [ADR-020](adrs/adr-020-accesslog-access-control.md) — accesslog access control and
   the limits amendment.
 - [ADR-019](adrs/adr-019-per-database-accesslog.md) — one journal per database.

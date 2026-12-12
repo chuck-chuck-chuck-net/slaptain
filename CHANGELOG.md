@@ -92,19 +92,14 @@ change it anyway, a startup-only table in `<cluster>-startup-config`, a guard,
 two handovers and the `StartupConfigConverged` condition, is removed. A mesh
 cycle had found it leaving a database with no session log at all.
 
-A database the operator creates on a running pod, which is every database of a
-new cluster, is not in the configuration the init container read, so **the
-operator restarts the read-write pods that hold one**, one at a time, only
-while every read-write pod is Ready and no restore or rollout is running, and
-never a pod under an authorship hold (ADR-036), which restarts after its
-release. It
-deletes the pod; the pod template does not change, and read-only pods are never
-restarted. A read-write pod born without its databases (a new cluster, a pod
-rebuilt after losing its volumes, a restore) restarts once, after all of them
-exist; adding a database to a running cluster restarts each read-write pod
-once. Each restart is a topology
-event at every peer. The in-memory log, the sizes and the restart go when slapd
-can change the session log on a running server.
+A database added to a running pod has no session log until that pod restarts.
+That costs a present phase on a consumer's fallback, never data; nothing
+reports it, and the operator does not restart the pod. After adding a database,
+or enabling replication on a running cluster, restart the read-write pods one at
+a time, per site, once the database's first entry has been written: a restart
+before that can crash slapd at every start until a write is logged (ADR-056
+decision 8). The in-memory log and the sizes return when slapd can change the
+session log on a running server.
 
 The operator upgrade rolls each cluster once: the pod template loses the
 ConfigMap's volume.

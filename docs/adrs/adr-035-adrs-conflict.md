@@ -60,9 +60,7 @@ that introduces it. ADR-033's pod-template goldens are regenerated deliberately
 when the two features meet, citing this ADR.
 
 > ADR-056 (2026-12-10) retired ADR-034's table and its ConfigMap; R4 stands as
-> the record of the case. ADR-056 decision 8 is a second case: adding a
-> database restarts the read-write pods one at a time, against ADR-013 as
-> clarified here, recorded in both.
+> the record of the case.
 
 ## Consequences
 
