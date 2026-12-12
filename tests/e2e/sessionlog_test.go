@@ -9,6 +9,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
@@ -16,7 +18,8 @@ import (
 //
 // Two assertions, one per half of the decision:
 //
-//	data DB      — on a delta-syncrepl database, the syncprov overlay carries
+//	data DB      — on a delta-syncrepl database, the syncprov overlay of every
+//	               RW pod started after the database existed carries
 //	               olcSpSessionlogSource naming the database's own journal and
 //	               no olcSpSessionlog beside it (ADR-056: the init container
 //	               sets it at every pod start). A database without a journal
@@ -27,9 +30,9 @@ import (
 //	               trades a loud REFRESH_REQUIRED for silent under-replication.
 //
 // Ungated: it needs nothing beyond the standard fixture, and the state it checks
-// is what every replicated cluster must carry. It reads the fixture database,
-// which exists from the first pod start; a database added to a running pod
-// gets the source only at that pod's next start (ADR-056 Consequences).
+// is what every replicated cluster must carry. The operator creates the
+// fixture database on running pods, so on a fresh fixture every pod predates
+// it and gets the source only at its next restart (ADR-056 decision 8).
 var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 
 	var (
@@ -63,22 +66,56 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 		rwPods = rwPodNames(ctx, "slapd")
 	}, NodeTimeout(7*time.Minute))
 
-	// A database the operator created on a running pod gets its source when
-	// the operator restarts that pod (ADR-056 decision 8), one pod at a time,
-	// so on a fresh cluster this converges some minutes after the databases
-	// reach Running. The budget is that convergence, not a retry for flakes.
-	It("sources every RW pod's data database session log from its own journal", func(ctx SpecContext) {
-		Eventually(ctx, func() error {
-			for _, pod := range rwPods {
-				if err := sessionlogSourceProblem(pod, dataSuffix, logSuffix, deltaSync); err != nil {
-					return err
-				}
+	// slapd cannot take a session log source live, so the init container sets
+	// it at pod start, from the pod's own slapd.d. A pod whose init container
+	// ran after the database's syncprov overlay existed must carry the source;
+	// a pod that predates its database has none until its next restart, which
+	// is the runbook's step, not the operator's (ADR-056 decision 8). Those are
+	// named, not failed. When no pod is of the first kind (a fresh fixture,
+	// where the operator creates the database on running pods), the named
+	// pods are asserted instead to carry neither a source nor an in-memory
+	// log, so the spec is never vacuous.
+	It("sources the session log from the journal on every RW pod started after its database existed", func(ctx SpecContext) {
+		var predating []sessionlogState
+		after := 0
+		for _, pod := range rwPods {
+			By("inspecting cn=config on " + pod)
+			st := readSessionlogState(ctx, pod, dataSuffix)
+			Expect(st.inMemory).To(BeEmpty(),
+				"pod %s: %s carries the in-memory olcSpSessionlog %v; a delta-syncrepl "+
+					"database takes its session log from its journal, and nothing writes an "+
+					"in-memory log (ADR-056)", pod, st.overlayDN, st.inMemory)
+			if !deltaSync {
+				Expect(st.source).To(BeEmpty(),
+					"pod %s: %s has no journal, so it must carry no olcSpSessionlogSource", pod, st.overlayDN)
+				continue
 			}
-			return nil
-		}).WithTimeout(12*time.Minute).WithPolling(10*time.Second).Should(Succeed(),
-			"every RW pod's data database must take its session log from its own journal, "+
-				"with no in-memory log beside it (ADR-056)")
-	}, NodeTimeout(15*time.Minute))
+			if !st.created.Before(st.initStarted) {
+				fmt.Fprintf(GinkgoWriter, "pod %s predates %s: overlay created %s, init container started %s; "+
+					"its session log source is set at its next restart (source now: %v)\n",
+					pod, dataSuffix, st.created.Format(time.RFC3339), st.initStarted.Format(time.RFC3339), st.source)
+				predating = append(predating, st)
+				continue
+			}
+			after++
+			Expect(st.source).To(HaveLen(1),
+				"pod %s: its init container started %s, after %s's overlay was created %s, so it "+
+					"must carry exactly one olcSpSessionlogSource; got %v",
+				pod, st.initStarted.Format(time.RFC3339), dataSuffix, st.created.Format(time.RFC3339), st.source)
+			Expect(strings.EqualFold(st.source[0], logSuffix)).To(BeTrue(),
+				"pod %s: %s olcSpSessionlogSource is %q, not the database's own journal %q",
+				pod, st.overlayDN, st.source[0], logSuffix)
+		}
+		if after > 0 || !deltaSync {
+			return
+		}
+		By("no RW pod started after the database existed: asserting the not-yet-set state on all of them")
+		for _, st := range predating {
+			Expect(st.source).To(BeEmpty(),
+				"pod %s predates %s, so nothing can have set its olcSpSessionlogSource live; got %v",
+				st.pod, dataSuffix, st.source)
+		}
+	}, NodeTimeout(5*time.Minute))
 
 	It("leaves the accesslog database's syncprov without a sessionlog", func(ctx SpecContext) {
 		for _, pod := range rwPods {
@@ -173,45 +210,52 @@ func syncprovAttr(conn *ldap.Conn, dbDN, attr string) (string, []string) {
 	return res.Entries[0].DN, out
 }
 
-// sessionlogSourceProblem reads one pod's data database syncprov overlay and
-// says what is wrong with its session log, or nil: a delta-syncrepl database
-// carries exactly one olcSpSessionlogSource naming its own journal and no
-// olcSpSessionlog; a database without a journal carries neither.
-func sessionlogSourceProblem(pod, dataSuffix, logSuffix string, deltaSync bool) error {
-	conn, err := tryDialPodConfig(pod)
-	if err != nil {
-		return err
+// sessionlogState is one RW pod's view of a data database's session log: the
+// syncprov overlay's createTimestamp and session log attributes in that pod's
+// cn=config, and when that pod's init container started.
+type sessionlogState struct {
+	pod, overlayDN   string
+	created          time.Time
+	initStarted      time.Time
+	source, inMemory []string
+}
+
+// readSessionlogState reads it. It fails the spec on anything it cannot read:
+// an unreadable timestamp must not decide which assertion a pod gets.
+func readSessionlogState(ctx SpecContext, pod, dataSuffix string) sessionlogState {
+	p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred(), "get pod %s", pod)
+	st := sessionlogState{pod: pod}
+	for _, cs := range p.Status.InitContainerStatuses {
+		if cs.State.Terminated != nil {
+			st.initStarted = cs.State.Terminated.StartedAt.Time
+		}
 	}
+	Expect(st.initStarted.IsZero()).To(BeFalse(), "pod %s: no finished init container", pod)
+
+	conn := dialPodConfigEventually(ctx, pod)
 	defer conn.Close()
+	dataDB, ok := findMdb(observedMdbDatabases(conn), dataSuffix)
+	Expect(ok).To(BeTrue(), "pod %s has no data database %q", pod, dataSuffix)
 	res, err := conn.Search(ldap.NewSearchRequest(
-		"cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
-		"(&(objectClass=olcMdbConfig)(olcSuffix="+ldap.EscapeFilter(dataSuffix)+"))",
-		[]string{"dn"}, nil))
-	if err != nil {
-		return fmt.Errorf("pod %s: search for %s: %w", pod, dataSuffix, err)
-	}
-	if len(res.Entries) != 1 {
-		return fmt.Errorf("pod %s: %d databases serve %s", pod, len(res.Entries), dataSuffix)
-	}
-	res, err = conn.Search(ldap.NewSearchRequest(
-		res.Entries[0].DN, ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
-		"(objectClass=olcSyncProvConfig)", []string{"olcSpSessionlogSource", "olcSpSessionlog"}, nil))
-	if err != nil {
-		return fmt.Errorf("pod %s: search the syncprov overlay: %w", pod, err)
-	}
-	if len(res.Entries) != 1 {
-		return fmt.Errorf("pod %s: %d syncprov overlays on %s", pod, len(res.Entries), dataSuffix)
-	}
+		dataDB.dn, ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
+		"(objectClass=olcSyncProvConfig)",
+		[]string{"olcSpSessionlogSource", "olcSpSessionlog", "createTimestamp"}, nil))
+	Expect(err).NotTo(HaveOccurred(), "pod %s: search the syncprov overlay under %s", pod, dataDB.dn)
+	Expect(res.Entries).To(HaveLen(1), "pod %s: syncprov overlays under %s", pod, dataDB.dn)
 	e := res.Entries[0]
-	source := e.GetEqualFoldAttributeValues("olcSpSessionlogSource")
-	inMemory := e.GetEqualFoldAttributeValues("olcSpSessionlog")
-	switch {
-	case len(inMemory) > 0:
-		return fmt.Errorf("pod %s: %s carries the in-memory olcSpSessionlog %v", pod, e.DN, inMemory)
-	case !deltaSync && len(source) > 0:
-		return fmt.Errorf("pod %s: %s has no journal but carries olcSpSessionlogSource %v", pod, e.DN, source)
-	case deltaSync && (len(source) != 1 || !strings.EqualFold(strings.TrimSpace(source[0]), logSuffix)):
-		return fmt.Errorf("pod %s: %s olcSpSessionlogSource is %v, not its own journal %q", pod, e.DN, source, logSuffix)
+	st.overlayDN = e.DN
+	st.created, err = time.Parse("20060102150405Z", e.GetAttributeValue("createTimestamp"))
+	Expect(err).NotTo(HaveOccurred(), "pod %s: createTimestamp of %s", pod, e.DN)
+	for _, v := range e.GetEqualFoldAttributeValues("olcSpSessionlogSource") {
+		if v = strings.TrimSpace(v); v != "" {
+			st.source = append(st.source, v)
+		}
 	}
-	return nil
+	for _, v := range e.GetEqualFoldAttributeValues("olcSpSessionlog") {
+		if v = strings.TrimSpace(v); v != "" {
+			st.inMemory = append(st.inMemory, v)
+		}
+	}
+	return st
 }

@@ -2,29 +2,20 @@ package e2e_test
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	ldap "github.com/go-ldap/ldap/v3"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
 // Adding or removing a SlapdDatabase must reconfigure every pod WITHOUT
-// changing the pod template — the same claim scale_topology_test.go makes for
-// spec.replicas, for the last remaining pod-template roll trigger.
-//
-// Since ADR-056 decision 8, adding a replicated database restarts each
-// read-write pod exactly once, one at a time, by deleting it: slapd cannot take
-// the database's session log source live, and the init container sets it at the
-// next start. That is a pod deletion, not a roll: the template, and so the
-// StatefulSet revision, stays as it was, and read-only pods are not touched.
-// Removing a database restarts nothing.
+// replacing one — the same claim scale_topology_test.go makes for spec.replicas,
+// for the last remaining pod-template roll trigger.
 //
 // slapd needs no restart to gain or lose a database: the operation is a live
 // ldap-add against cn=config. The roll is purely our orchestration — the
@@ -134,68 +125,17 @@ var _ = Describe("database hot add", Label("database-hotadd"), Ordered, func() {
 		})
 	})
 
-	It("adds a database to every pod, restarting each read-write pod once so it takes the session log source", func(ctx SpecContext) {
+	It("adds a database to every pod without replacing one", func(ctx SpecContext) {
 		snapshot(ctx)
-		var rwPods, roPods []string
-		for _, p := range survivors {
-			if strings.HasPrefix(p, "slapd-readonly-") {
-				roPods = append(roPods, p)
-			} else {
-				rwPods = append(rwPods, p)
-			}
-		}
 
 		By("creating the SlapdDatabase")
 		createCleanupDB(ctx, hotDB, hotSuffix, ldapv1alpha1.CleanupPolicyDelete, true, hotRIDSegment)
 
-		// Sampling starts at once: the restarts begin as soon as the database's
-		// overlays exist on a pod, possibly before the CR reads Running.
-		By("sampling the read-write pods until the database is Running and each pod has been replaced and is Ready again")
-		seen := map[string]map[string]bool{}
-		for _, name := range rwPods {
-			seen[name] = map[string]bool{uidBefore[name]: true}
-		}
-		maxDown := 0
-		Eventually(ctx, func(g Gomega) {
-			down := 0
-			replaced := 0
-			for _, name := range rwPods {
-				pod, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-				if err != nil {
-					down++
-					continue
-				}
-				seen[name][string(pod.UID)] = true
-				ready := pod.DeletionTimestamp == nil && podConditionReady(pod)
-				if !ready {
-					down++
-				}
-				if string(pod.UID) != uidBefore[name] && ready {
-					replaced++
-				}
-			}
-			maxDown = max(maxDown, down)
-			g.Expect(slapdDatabaseRunning(crdClient, namespace, hotDB)).To(BeTrue(), "%s is not Running", hotDB)
-			g.Expect(replaced).To(Equal(len(rwPods)),
-				"every read-write pod must be restarted once and come back Ready")
-		}).WithTimeout(2 * settle).WithPolling(2 * time.Second).Should(Succeed())
-		Expect(maxDown).To(BeNumerically("<=", 1),
-			"read-write pods must restart one at a time; %d were down together", maxDown)
-		for _, name := range rwPods {
-			Expect(seen[name]).To(HaveLen(2),
-				"%s must have been restarted exactly once (UIDs seen: %v)", name, seen[name])
-		}
-
-		By("no further restart, no roll, read-only pods untouched")
-		uidAfter := podUIDs(ctx, rwPods)
-		Consistently(ctx, func(g Gomega) {
-			g.Expect(podUIDs(ctx, rwPods)).To(Equal(uidAfter), "a read-write pod was restarted twice")
-			g.Expect(revision(ctx)).To(Equal(revisionBefore), "the StatefulSet revision changed")
-			for _, name := range roPods {
-				g.Expect(podUIDs(ctx, []string{name})[name]).To(Equal(uidBefore[name]),
-					"read-only pod %s was replaced; it carries no journal", name)
-			}
-		}).WithTimeout(90 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
+		By("waiting for it to reach Running")
+		Eventually(ctx, func() bool {
+			return slapdDatabaseRunning(crdClient, namespace, hotDB)
+		}).WithTimeout(settle).WithPolling(5*time.Second).Should(BeTrue(),
+			"%s did not reach Running", hotDB)
 
 		By("the database is registered in every pod's cn=config")
 		forEachPodConfigConn(ctx, func(pod string, conn *ldap.Conn) {
@@ -203,20 +143,8 @@ var _ = Describe("database hot add", Label("database-hotadd"), Ordered, func() {
 				"pod %s does not serve %s", pod, hotSuffix)
 		})
 
-		By("every read-write pod sources the new database's session log from its journal")
-		for _, pod := range rwPods {
-			conn := dialPodConfigEventually(ctx, pod)
-			db, ok := findMdb(observedMdbDatabases(conn), hotSuffix)
-			Expect(ok).To(BeTrue(), "pod %s has no database %q", pod, hotSuffix)
-			_, source := syncprovAttr(conn, db.dn, "olcSpSessionlogSource")
-			_, inMemory := syncprovAttr(conn, db.dn, "olcSpSessionlog")
-			conn.Close()
-			Expect(source).To(HaveLen(1), "pod %s: %s has no session log source", pod, hotSuffix)
-			Expect(strings.EqualFold(source[0], ldapv1alpha1.AccesslogSuffix(hotDB))).To(BeTrue(),
-				"pod %s: source %q is not the database's own journal", pod, source[0])
-			Expect(inMemory).To(BeEmpty(), "pod %s: an in-memory log beside the source", pod)
-		}
-	}, SpecTimeout(20*time.Minute))
+		assertNoRoll(ctx, "adding a SlapdDatabase")
+	}, SpecTimeout(15*time.Minute))
 
 	It("removes it from every pod without replacing one", func(ctx SpecContext) {
 		snapshot(ctx)
@@ -236,13 +164,3 @@ var _ = Describe("database hot add", Label("database-hotadd"), Ordered, func() {
 		assertNoRoll(ctx, "removing a SlapdDatabase")
 	}, SpecTimeout(15*time.Minute))
 })
-
-// podConditionReady reports the pod's Ready condition; absent is not ready.
-func podConditionReady(pod *corev1.Pod) bool {
-	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.PodReady {
-			return c.Status == corev1.ConditionTrue
-		}
-	}
-	return false
-}

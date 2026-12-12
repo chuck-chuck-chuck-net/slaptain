@@ -180,11 +180,9 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 		By("verifying the restored DIT matches the source")
 		addr := exposeRestoreNodePort(ctx, restoreCluster, restoreNPSvc, nodeIP)
 		credPW := readSecretKey(ctx, restoreDB+"-credentials", "root-password")
-		// A fresh connection per attempt: the restored cluster was born
-		// without its databases, so once the restore is done the operator
-		// restarts each read-write pod once (ADR-056 decision 8), and a held
-		// connection can land on a pod that is going away. The assertions are
-		// the same; only the dial is retried.
+		// A fresh connection per attempt, so a connection that drops while the
+		// restored cluster settles is retried instead of failing the spec. The
+		// assertions are the same; only the dial is retried.
 		Eventually(ctx, func(g Gomega) {
 			conn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
 			g.Expect(err).NotTo(HaveOccurred(), "dial %s", addr)

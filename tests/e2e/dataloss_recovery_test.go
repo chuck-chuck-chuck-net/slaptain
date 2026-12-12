@@ -166,9 +166,8 @@ var _ = Describe("data loss recovery via replication",
 
 		// Each check below dials the new pod afresh (existsOnPod, via its
 		// per-pod NodePort; E2E_NODE_IP + E2E_POD_NODEPORT_BASE are set by
-		// e2e.sh). The pod was born without its databases, so the operator
-		// restarts it once after they exist (ADR-056 decision 8); a connection
-		// held across that restart would read as a failed recovery.
+		// e2e.sh), so a connection that drops while the pod settles reads as
+		// "not yet" rather than as a failed recovery.
 		By("verifying the seeded OUs converge on " + targetPod + " via replication")
 		// Replication needs a moment to drain the change journal from peers
 		// into the empty pod. The operator never re-seeds (ADR-012); whatever
@@ -192,8 +191,6 @@ var _ = Describe("data loss recovery via replication",
 		}).WithTimeout(2*time.Minute).WithPolling(2*time.Second).Should(BeTrue(),
 			"%s should converge via syncrepl — confirms recovery is replication-driven, "+
 				"not a fake re-seed", addedUserDN)
-
-		waitSessionlogSettled(ctx, targetPod)
 
 		// The recovered pod came back with a new IP, which peer sites' syncrepl
 		// stanzas still do not know about (ADR-016). Same contract as the
