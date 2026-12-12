@@ -1283,8 +1283,12 @@ run_tests() {
     # crossSiteRecoveryBudget (8m, sized off measurements of 140-268s) while the
     # peer sites rediscover the new pod IPs. Four such waits plus the gated
     # backup/restore/scaleup scenarios can outrun 25m
-    # without anything actually being wrong.
-    local ginkgo_flags=(--ginkgo.v --ginkgo.timeout=60m "--ginkgo.seed=$seed")
+    # without anything actually being wrong. E2E_SUITE_TIMEOUT (minutes) raises
+    # the ceiling for a run that enables every gated scenario at once; `go test`
+    # gets five minutes more so ginkgo, not the test binary, reports the timeout.
+    local suite_minutes="${E2E_SUITE_TIMEOUT:-60}"
+    [[ "$suite_minutes" =~ ^[0-9]+$ ]] || die "E2E_SUITE_TIMEOUT must be a whole number of minutes, got '$suite_minutes'"
+    local ginkgo_flags=(--ginkgo.v "--ginkgo.timeout=${suite_minutes}m" "--ginkgo.seed=$seed")
     if [[ -n "${E2E_LABEL_FILTER:-}" ]]; then
         ginkgo_flags+=("--ginkgo.label-filter=$E2E_LABEL_FILTER")
         log "Label filter: $E2E_LABEL_FILTER (only matching specs run)"
@@ -1308,7 +1312,7 @@ run_tests() {
         set -e
         cd "$PROJECT_ROOT/tests/e2e"
         env "${test_env[@]}" go test -v ./... \
-            -timeout 65m \
+            -timeout "$((suite_minutes + 5))m" \
             "${ginkgo_flags[@]}"
     )
     suite_rc=$?

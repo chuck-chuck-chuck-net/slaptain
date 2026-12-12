@@ -280,6 +280,7 @@ three-site run went 104/0 with one pod storming the whole time.
 | `E2E_WATCH_NAMESPACES` | *(unset)* | Set to `1` to install the operator confined to `NAMESPACE_TESTING` (`charts/operator` `watchNamespaces`, ADR-053) and run the `watch-namespaces` specs. Applied at `setup`. See "Operator RBAC specs" below. |
 | `E2E_UNWATCHED_NAMESPACE` | `adr053-unwatched-e2e` | The namespace the `watch-namespaces` specs create, use as the one the operator does not watch, and delete. `teardown` removes a leftover. |
 | `E2E_LABEL_FILTER` | *(unset — full suite)* | Ginkgo label filter to run a subset, e.g. `accesslog`, `sessionlog`, `write-timeout`, `resilience` (the dataloss container), `external-replication`. |
+| `E2E_SUITE_TIMEOUT` | `60` | Suite ceiling in minutes (`--ginkgo.timeout`; `go test` gets five more). Raise it for a run that enables every gated scenario at once. |
 | `E2E_NODE_ACCESS_IP` | *(node `InternalIP`)* | Single-site override for the address the runner uses to reach NodePorts (+ cert SAN). Set when the `InternalIP` isn't reachable from the runner. |
 | `E2E_NODE_ACCESS_IPS` | *(node `InternalIP`)* | Multi-site map, e.g. `"<ctx1>=<ip1> <ctx2>=<ip2>"`. Per-context form of `E2E_NODE_ACCESS_IP`. |
 | `LDAP_ADDR` | *(set by script)* | `<node-access-ip>:<nodeport>` — required when invoking `go test` directly |
