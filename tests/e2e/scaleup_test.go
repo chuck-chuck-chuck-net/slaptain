@@ -282,6 +282,34 @@ var _ = Describe("scale-up", Label("scaleup"), Ordered, func() {
 				"pod-%d must carry exactly its own bare serverID %d (ADR-017), not a peer list", ordinal, wantSid)
 		}
 	})
+
+	// The standalone-to-HA switch attaches each journal to a database that
+	// already holds entries, which the journal never logged: restarted before
+	// a logged write, slapd crashes at every start (docs/SLAPD-BEHAVIOUR.md).
+	// The write on pod-1 above is replicated and logged by pod-0's journal, so
+	// the runbook's restart must now be survived. This is the crash test for
+	// that route.
+	It("bootstraps the session log after the switch: one write, minCSN, a restart of each pod", func(ctx SpecContext) {
+		configPW := readSecretKey(ctx, scaleCluster+"-config-password", "root-password")
+		bootstrapSessionlog(ctx, bootstrapTarget{
+			namespace: namespace, cluster: scaleCluster,
+			sites: []bootstrapSite{{
+				name: "local", k8s: k8sClient, configPW: configPW,
+				podAddr: func(pod string) string {
+					svc, err := k8sClient.CoreV1().Services(namespace).Get(ctx,
+						strings.Replace(pod, scaleCluster+"-", scaleCluster+"-np-", 1), metav1.GetOptions{})
+					if err != nil {
+						return ""
+					}
+					return fmt.Sprintf("%s:%d", nodeIP, svc.Spec.Ports[0].NodePort)
+				},
+			}},
+			databases: []bootstrapDB{{
+				name: scaleDB, suffix: scaleSuffix,
+				adminDN: "cn=admin," + scaleSuffix, adminPW: credPW,
+			}},
+		})
+	}, SpecTimeout(15*time.Minute))
 })
 
 // readServerIDSids binds as cn=admin,cn=config on one pod of the scale-up
