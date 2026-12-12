@@ -32,6 +32,11 @@ import (
 // cluster will not converge. That is deliberate and irrelevant here: preflight
 // runs before scale-down (from the S3 artifact alone), and slapadd-all-pods loads each pod independently, so both assertions hold without
 // any replication convergence. Gated by E2E_BACKUP=1.
+//
+// For the same reason the restore cluster is not bootstrapped (ADR-056
+// decision 8): no write can replicate between its pods, so no journal would
+// ever show minCSN. Its pods do restart, in the restore itself, but the crash
+// needs a consumer reconnecting with a cookie, and none can reach them.
 var _ = Describe("replicated restore", Label("restore"), Label("restore-replicated"), Ordered, func() {
 	const (
 		srcCluster     = "slapd"
