@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,7 +103,12 @@ func refillInterruptedScenario(ctx SpecContext) {
 
 	DeferCleanup(func(ctx SpecContext) {
 		deleteRefillEntries(prefix, total)
-	})
+		// Separate from the fix's assertions: every delete was accepted, so an
+		// entry left anywhere is a replication divergence after delete, not a
+		// refill failure — and the next spec would otherwise inherit it.
+		By("checking every pod of every site applied the cleanup deletes")
+		expectNoRefillLeftovers(ctx, prefix, pods)
+	}, NodeTimeout(10*time.Minute))
 
 	By(fmt.Sprintf("writing %d entries on %s, then the witness", total, refillPod))
 	start := time.Now()
@@ -551,4 +557,110 @@ func tryPortForwardLDAP(pod string) (string, func(), error) {
 		return "", nil, err
 	}
 	return fmt.Sprintf("127.0.0.1:%d", ports[0].Local), func() { close(stop) }, nil
+}
+
+// refillLeftoverBudget is how long the cleanup deletes get to reach every pod
+// of every site before a remaining entry counts as a divergence.
+const refillLeftoverBudget = 5 * time.Minute
+
+// refillEveryPodAddr is refillEveryRWAddr plus the read-only fleet: a delete
+// that reached the providers and not a consumer is the same divergence.
+func refillEveryPodAddr(ctx SpecContext, pods []string) map[string]string {
+	addrs := refillEveryRWAddr(pods)
+	ro := 0
+	if sts, err := k8sClient.AppsV1().StatefulSets(namespace).Get(ctx, "slapd-readonly", metav1.GetOptions{}); err == nil && sts.Spec.Replicas != nil {
+		ro = int(*sts.Spec.Replicas)
+	}
+	base, err := strconv.Atoi(os.Getenv("E2E_RO_POD_NODEPORT_BASE"))
+	if err != nil || ro == 0 {
+		return addrs
+	}
+	ips := append([]string{"local"}, strings.Fields(os.Getenv("E2E_PEER_NODE_IPS"))...)
+	for _, ip := range ips {
+		for i := range ro {
+			host := ip
+			if ip == "local" {
+				host = os.Getenv("E2E_NODE_IP")
+			}
+			addrs[fmt.Sprintf("%s/slapd-readonly-%d", ip, i)] = fmt.Sprintf("%s:%d", host, base+i)
+		}
+	}
+	return addrs
+}
+
+// expectNoRefillLeftovers polls every pod of every site until none holds an
+// entry with the spec's prefix, and fails naming each pod that still does:
+// its count, its contextCSN, and the serverIDs that wrote the leftovers.
+func expectNoRefillLeftovers(ctx SpecContext, prefix string, pods []string) {
+	addrs := refillEveryPodAddr(ctx, pods)
+	names := make([]string, 0, len(addrs))
+	for name := range addrs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	remaining := func() map[string]int {
+		left := map[string]int{}
+		for _, name := range names {
+			if n := refillCountAt(addrs[name], prefix); n != 0 {
+				left[name] = n // -1: unread, which is not evidence of absence
+			}
+		}
+		return left
+	}
+	deadline := time.Now().Add(refillLeftoverBudget)
+	left := remaining()
+	for len(left) > 0 && time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(10 * time.Second)
+		left = remaining()
+	}
+	if len(left) == 0 {
+		GinkgoLogr.Info("cleanup deletes reached every pod", "pods", len(names), "prefix", prefix)
+		return
+	}
+	var report strings.Builder
+	for _, name := range names {
+		n, ok := left[name]
+		if !ok {
+			continue
+		}
+		if n < 0 {
+			fmt.Fprintf(&report, "\n  %s: unreadable", name)
+			continue
+		}
+		csn, sids := refillLeftoverEvidence(addrs[name], prefix)
+		fmt.Fprintf(&report, "\n  %s: %d left, written by serverID %s; contextCSN %s", name, n, sids, csn)
+	}
+	Fail(fmt.Sprintf("replication divergence after delete: every delete of the %s-* entries was "+
+		"accepted, yet %d of %d pods still hold some after %s (or could not be read):%s",
+		prefix, len(left), len(names), refillLeftoverBudget, report.String()))
+}
+
+// refillLeftoverEvidence reads, at addr, the data suffix's contextCSN and the
+// serverIDs in the leftover entries' entryCSN with how many each wrote.
+func refillLeftoverEvidence(addr, prefix string) (string, string) {
+	c, err := dialAdminAt(addr)
+	if err != nil {
+		return "unread: " + err.Error(), "unread"
+	}
+	defer c.Close()
+	csn := "unread"
+	if res, err := c.Search(ldap.NewSearchRequest(baseDN, ldap.ScopeBaseObject,
+		ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"contextCSN"}, nil)); err == nil && len(res.Entries) == 1 {
+		csn = "[" + strings.Join(res.Entries[0].GetAttributeValues("contextCSN"), " ") + "]"
+	}
+	res, err := c.Search(ldap.NewSearchRequest("ou=People,"+baseDN, ldap.ScopeSingleLevel,
+		ldap.NeverDerefAliases, 0, 0, false, fmt.Sprintf("(uid=%s-*)", prefix), []string{"entryCSN"}, nil))
+	if err != nil {
+		return csn, "unread: " + err.Error()
+	}
+	bySID := map[string]int{}
+	for _, e := range res.Entries {
+		bySID[csnSIDField(e.GetAttributeValue("entryCSN"))]++
+	}
+	parts := make([]string, 0, len(bySID))
+	for sid, n := range bySID {
+		parts = append(parts, fmt.Sprintf("%s (%d)", sid, n))
+	}
+	sort.Strings(parts)
+	return csn, strings.Join(parts, ", ")
 }
