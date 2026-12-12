@@ -4982,8 +4982,9 @@ every start, until one write is logged. Routes into it:
 
 The cure is any logged write, **a replicated one included**: within one
 cluster, a write on pod-1 gave pod-0's journal `minCSN …#002#`, and pod-0's next
-restart did not crash (measured). Across sites the path is the same and not
-measured. Measured on the pure 2.7.2 build (9 of 9 cores at that line) and on the
+restart did not crash (measured). Across sites, measured on a three-site mesh:
+one write at the first site gave every journal at every site a `minCSN` within
+about 10 s, re-measured by every e2e setup. Measured on the pure 2.7.2 build (9 of 9 cores at that line) and on the
 Debian 2.6.10 build `-ol26` ships (5 of 5 starts); plain upstream builds of both
 held NULL in the slot and survived. Reproduced with two plain slapd processes,
 no operator: a provider with a populated data database, the accesslog overlay

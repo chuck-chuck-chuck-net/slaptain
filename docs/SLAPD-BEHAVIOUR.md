@@ -213,7 +213,9 @@ the line with NULL in the slot and crashed in 0 of 9.
 **What clears it.** Any write that the journal logs gives its root a `minCSN`,
 **including a write that arrives by replication**. Measured within one cluster:
 a write on pod-1 gave pod-0's journal `minCSN …#002#`, and pod-0's next restart
-did not crash. Across sites the path is the same; that is not measured. So with
+did not crash. Across sites, measured on a three-site mesh: one write at the
+first site put a `minCSN` on every journal at every site within about 10 s, and
+every e2e setup measures it again (`tests/README.md`). So with
 a dedicated writer, one ordinary write made after every site has synced clears
 every pod of every site.
 

@@ -1,6 +1,6 @@
 # ADR-056: The journal is the session log, set at pod start; the startup-only class is retired
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-12
 **Date:** 2026-12-10
 **Supersedes:** ADR-034
 **Amends:** ADR-022, ADR-024 (amendment of 2026-09-13)
@@ -173,7 +173,9 @@ needs none of the apparatus above as long as the value never changes.
    `contextCSN` at startup, and the first consumer that reconnects with a
    cookie crashes the pod, at every start, until a write is logged. A
    replicated write counts: it is logged in the journal of every pod it
-   reaches (measured within one cluster). The routes into the state, and which
+   reaches (measured within one cluster, and on a three-site mesh: one write
+   at the first site, `minCSN` on every journal at every site within about
+   10 s; every e2e setup measures it again). The routes into the state, and which
    are measured, are in `docs/SLAPD-BEHAVIOUR.md`. Check before restarting:
    `slctl ldapsearch --as config -b cn=accesslog-<database> -s base minCSN`
    on each read-write pod. A read-only pod carries no journal and needs no
@@ -182,6 +184,15 @@ needs none of the apparatus above as long as the value never changes.
    The operator does not restart a pod for this and does not report the gap.
    ADR-034 R3 (the operator does not restart providers) and ADR-013's
    zero-trigger rule both hold without exception.
+
+
+**Validation (2026-12-12).** Single site: the focused specs (session log,
+authorship gate, data loss, scale-up) and the smoke tier, 77/0. Three-site
+mesh, from a fresh setup that runs the decision 8 runbook on the fixture:
+128 passed, 0 failed, 9 skipped (gated); no slapd restart on any pod, watched
+from before setup; `minCSN` on every journal at every site about 10 s after
+one write at the first site; the nine read-write pods then restarted one at a
+time without a crash.
 
 ## Consequences
 
