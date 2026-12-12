@@ -4925,9 +4925,9 @@ flavour, pod, what the operator wrote to that pod in the preceding seconds.
 | 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
 | 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-0 | unanalysed (09:02, later specs) |
 | 2026-12-07 | 47897105369 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
-| 2026-12-11 | lab mesh cycle (scaleup spec) | 2.7.2 pure | slapd-scaleup-0 | the operator's pod restart for the session log source (ADR-056 decision 8) on the standalone-to-HA flip; the log ends right after a replication bind and persistent search; two restarts |
+| 2026-12-11 | lab mesh cycle (scaleup spec) | 2.7.2 pure | slapd-scaleup-0 | the operator's pod restart for the session log source (ADR-056 decision 8) on the standalone-to-HA flip; the log ends right after a replication bind and persistent search; two restarts. **Explained:** the uninitialised-pointer crash on a journal without `minCSN` (entry below; reproduced 4/4 on 2.7.2, 5/5 on `-ol26`). The operator no longer restarts pods for the session log (ADR-056 decision 8) |
 
-Check for each occurrence above whether the crashed container's log ends in a
+Check for each other occurrence above whether the crashed container's log ends in a
 persistent search with a sync cookie on a journal (`cn=accesslog-<database>`):
 that is the signature of the uninitialised-pointer crash on a journal without
 `minCSN` (entry below).
