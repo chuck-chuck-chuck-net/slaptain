@@ -1096,6 +1096,33 @@ wait_test_resources_ready() {
     fi
 }
 
+# bootstrap_fixture_sessionlog runs ADR-056's runbook on the fixture once, at
+# setup: one write per journal-backed database at the founder site, minCSN on
+# every read-write pod of every site, a restart of each read-write pod one at a
+# time, the journal session log source on every one of them. The work is the
+# gated Go spec in tests/e2e/sessionlog_bootstrap_test.go, run through
+# run_tests with only that spec selected; each site is handed over as
+# `name|kubeconfig|node-address`, the founder (CONTEXTS[0]) first.
+bootstrap_fixture_sessionlog() {
+    local sites="" ctx kc kubeconfigs=()
+    for ctx in "${CONTEXTS[@]}"; do
+        kc=$(mktemp /tmp/e2e-bootstrap-kubeconfig.XXXXXX)
+        kubectl config view --context="$ctx" --minify --flatten > "$kc"
+        kubeconfigs+=("$kc")
+        sites+="${SITE_NAMES[$ctx]}|$kc|${NODE_ACCESS_IPS[$ctx]} "
+    done
+    log "Bootstrapping the fixture's session logs at every site (ADR-056 decision 8)..."
+    local started=$SECONDS rc=0
+    (
+        export E2E_FIXTURE_BOOTSTRAP=1 E2E_BOOTSTRAP_SITES="${sites% }"
+        export E2E_LABEL_FILTER=fixture-bootstrap FAIL_FAST=1 E2E_BACKUP=""
+        run_tests
+    ) || rc=$?
+    rm -f "${kubeconfigs[@]}"
+    [[ $rc -eq 0 ]] || die "the fixture session log bootstrap failed (exit $rc); the fixture is left as it is"
+    log "Fixture session logs bootstrapped in $((SECONDS - started))s."
+}
+
 # ── Test ─────────────────────────────────────────────────────────────────────
 
 run_tests() {
@@ -1973,6 +2000,7 @@ do_setup() {
     wait_for_clusters_ready
     setup_nodeport_services
     wait_test_resources_ready
+    bootstrap_fixture_sessionlog
 }
 
 # `config` is a pure dump — resolved values only, no cluster access. Handled
