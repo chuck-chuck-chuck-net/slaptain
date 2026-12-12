@@ -71,10 +71,7 @@ func TestClusterControllerLabelsEverythingItWrites(t *testing.T) {
 		{"reconcileSecret", r.reconcileSecret},
 		{"reconcileHeadlessService", r.reconcileHeadlessService},
 		{"reconcileClusterIPService", r.reconcileClusterIPService},
-		{"reconcileDatabaseDirsConfigMap", func(ctx context.Context, sc *ldapv1alpha1.SlapdCluster) error {
-			_, err := r.reconcileDatabaseDirsConfigMap(ctx, sc)
-			return err
-		}},
+		{"reconcileDatabaseDirsConfigMap", r.reconcileDatabaseDirsConfigMap},
 		{"reconcileStatefulSet", r.reconcileStatefulSet},
 		{"reconcileReadOnlyHeadlessService", r.reconcileReadOnlyHeadlessService},
 		{"reconcileReadOnlyService", r.reconcileReadOnlyService},

@@ -37,13 +37,13 @@ import (
 func (r *SlapdClusterReconciler) reconcileTunables(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
-) map[string][]journalSourceReading {
+) {
 	log := logf.FromContext(ctx)
 
 	configPW, err := r.getConfigPassword(ctx, sc)
 	if err != nil {
 		log.Info("tunable convergence skipped: cannot read the cn=config password", "err", err)
-		return nil
+		return
 	}
 
 	replicas := sc.Spec.Replicas
@@ -51,16 +51,12 @@ func (r *SlapdClusterReconciler) reconcileTunables(
 		replicas = 1
 	}
 
-	type target struct {
-		name, headless string
-		readWrite      bool
-	}
+	type target struct{ name, headless string }
 	var targets []target
 	for i := int32(0); i < replicas; i++ {
 		targets = append(targets, target{
-			name:      fmt.Sprintf("%s-%d", sc.Name, i),
-			headless:  sc.Name + "-headless",
-			readWrite: true,
+			name:     fmt.Sprintf("%s-%d", sc.Name, i),
+			headless: sc.Name + "-headless",
 		})
 	}
 	for i := int32(0); i < sc.Spec.ReadReplicas; i++ {
@@ -70,22 +66,13 @@ func (r *SlapdClusterReconciler) reconcileTunables(
 		})
 	}
 
-	// The journal-source readings of the read-write pods whose cn=config
-	// could be read, for the session log restart (ADR-056 decision 8). A pod
-	// absent from the map was not read this pass.
-	journals := map[string][]journalSourceReading{}
 	for _, t := range targets {
 		host := fmt.Sprintf("%s.%s.%s.svc.%s", t.name, t.headless, sc.Namespace, r.ClusterDomain)
-		readings, read, err := r.reconcilePodTunables(ctx, host, configPW, sc, t.readWrite)
-		if err != nil {
+		if err := r.reconcilePodTunables(ctx, host, configPW, sc); err != nil {
 			log.Info("per-pod infrastructure convergence skipped for pod (will retry)",
 				"pod", t.name, "err", err)
 		}
-		if read {
-			journals[t.name] = readings
-		}
 	}
-	return journals
 }
 
 // reconcilePodInfrastructure is the per-pod work this controller owns on an
@@ -133,54 +120,25 @@ func (r *SlapdClusterReconciler) reconcilePodInfrastructure(
 
 // reconcilePodTunables dials one pod, binds as cn=admin,cn=config, and runs the
 // per-pod infrastructure convergence this controller owns.
-//
-// On a read-write pod it also reads the journal-backed databases' session log
-// sources on the same connection (readJournals), for the session log restart;
-// read reports whether that reading was made.
 func (r *SlapdClusterReconciler) reconcilePodTunables(
 	ctx context.Context,
 	host, configPW string,
 	sc *ldapv1alpha1.SlapdCluster,
-	readJournals bool,
-) (readings []journalSourceReading, read bool, err error) {
+) error {
 	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
 	conn, err := ldap.DialURL("ldap://"+addr,
 		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("dial %s: %w", addr, err)
+		return fmt.Errorf("dial %s: %w", addr, err)
 	}
 	defer closeConn(ctx, conn)
 	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
-		return nil, false, fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
+		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
 	}
-	if readJournals {
-		var rerr error
-		readings, rerr = readPodJournalSources(conn)
-		if rerr != nil {
-			logf.FromContext(ctx).Info("could not read the session log sources; no restart is decided for this pod",
-				"host", host, "err", rerr)
-		} else {
-			read = true
-		}
-	}
-	return readings, read, r.reconcilePodInfrastructure(ctx, conn, host, sc)
-}
-
-// readPodJournalSources reads every database, syncprov overlay and accesslog
-// overlay of one pod's cn=config in one search, and reduces them to the
-// journal-backed data databases (readJournalSources).
-func readPodJournalSources(conn *ldap.Conn) ([]journalSourceReading, error) {
-	res, err := conn.Search(ldap.NewSearchRequest(
-		"cn=config", ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-		"(|(objectClass=olcDatabaseConfig)(objectClass=olcSyncProvConfig)(objectClass=olcAccessLogConfig))",
-		[]string{"olcSuffix", "olcReadOnly", "olcAccessLogDB", "olcSpSessionlogSource", "createTimestamp"}, nil))
-	if err != nil {
-		return nil, fmt.Errorf("search cn=config for the session log sources: %w", err)
-	}
-	return readJournalSources(res.Entries), nil
+	return r.reconcilePodInfrastructure(ctx, conn, host, sc)
 }
 
 // ensureGlobalTunables read-compare-writes the cn=config entry's own attributes:
