@@ -203,11 +203,67 @@ var _ = Describe("scale-up", Label("scaleup"), Ordered, func() {
 			return crdClient.Update(ctx, sc)
 		}).WithTimeout(30 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 
-		By("waiting for both pods to be ready and the cluster Running")
-		Eventually(ctx, func() bool {
-			return statefulSetReady(k8sClient, namespace, scaleCluster) &&
-				podReady(k8sClient, namespace, scaleCluster+"-1")
-		}).WithTimeout(6 * time.Minute).WithPolling(5 * time.Second).Should(BeTrue())
+		// Enabling replication adds each pod's journal on the running pod, after
+		// its init container ran, so every read-write pod restarts once to take
+		// the session log source (ADR-056 decision 8): pod-0 because its journal
+		// is new, pod-1 because it was born before its databases. One at a time,
+		// and pod-0 only once pod-1 is up, since the restart waits for every
+		// declared pod to be Ready. Sampling starts at the flip so no
+		// replacement is missed.
+		pod0, pod1 := scaleCluster+"-0", scaleCluster+"-1"
+		seen := map[string]map[string]bool{pod0: {uidBefore: true}, pod1: {}}
+		pod1ReadyAt, pod0ReplacedAt := time.Time{}, time.Time{}
+		maxDown := 0
+		By("sampling both pods until each has been replaced once and is Ready again")
+		Eventually(ctx, func(g Gomega) {
+			down, replacedReady := 0, 0
+			for _, name := range []string{pod0, pod1} {
+				p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+				if err != nil {
+					down++
+					continue
+				}
+				seen[name][string(p.UID)] = true
+				ready := p.DeletionTimestamp == nil && podConditionReady(p)
+				if !ready {
+					down++
+				}
+				if name == pod1 && ready && pod1ReadyAt.IsZero() {
+					pod1ReadyAt = time.Now()
+				}
+				if name == pod0 && string(p.UID) != uidBefore && pod0ReplacedAt.IsZero() {
+					pod0ReplacedAt = time.Now()
+				}
+				if len(seen[name]) == 2 && ready {
+					replacedReady++
+				}
+			}
+			maxDown = max(maxDown, down)
+			g.Expect(replacedReady).To(Equal(2),
+				"each read-write pod must be restarted once for its session log and come back Ready")
+		}).WithTimeout(12 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+		Expect(maxDown).To(BeNumerically("<=", 1),
+			"the pods must restart one at a time; %d were down together", maxDown)
+		Expect(pod1ReadyAt.IsZero() || pod0ReplacedAt.IsZero() || pod1ReadyAt.Before(pod0ReplacedAt)).To(BeTrue(),
+			"pod-0 was replaced (%s) before pod-1 was first Ready (%s): the restart must wait for the new pod",
+			pod0ReplacedAt, pod1ReadyAt)
+		Expect(pod1ReadyAt.IsZero()).To(BeFalse(), "pod-1 was never seen Ready")
+
+		By("no further replacement")
+		uidAfter := map[string]string{}
+		for _, name := range []string{pod0, pod1} {
+			p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			uidAfter[name] = string(p.UID)
+		}
+		Consistently(ctx, func(g Gomega) {
+			for _, name := range []string{pod0, pod1} {
+				p, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(string(p.UID)).To(Equal(uidAfter[name]), "%s was replaced a second time", name)
+			}
+		}).WithTimeout(60 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
+
 		Eventually(ctx, func() ldapv1alpha1.SlapdClusterPhase {
 			sc := &ldapv1alpha1.SlapdCluster{}
 			if err := crdClient.Get(ctx, client.ObjectKey{Name: scaleCluster, Namespace: namespace}, sc); err != nil {
@@ -217,19 +273,27 @@ var _ = Describe("scale-up", Label("scaleup"), Ordered, func() {
 		}).WithTimeout(3 * time.Minute).WithPolling(5 * time.Second).Should(Equal(ldapv1alpha1.PhaseRunning))
 
 		// ADR-013: the count of sanctioned pod-template roll triggers is zero,
-		// and "I turned on replication" is not an invitation to rebuild the pod
-		// that holds the data. Observed live before the fix: pod-0 came back a
-		// minute younger than its siblings with restartCount 0, and the cluster
-		// read Running -> Degraded -> Running after the scale-up.
-		By("pod-0 was NOT rolled by the transition")
+		// and "I turned on replication" is not an invitation to roll the fleet.
+		// Observed live before the fix: the template changed and pod-0 came back
+		// a minute younger than its siblings with restartCount 0. pod-0 IS now
+		// replaced once, by the operator's session-log restart above (a pod
+		// delete, ADR-056 decision 8), but never by the StatefulSet.
+		By("the StatefulSet did not roll: its revision is unchanged")
 		stsAfter, err := k8sClient.AppsV1().StatefulSets(namespace).Get(ctx, scaleCluster, metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stsAfter.Status.UpdateRevision).To(Equal(revisionBefore),
 			"the StatefulSet revision changed: something gated on replicas or replication.enabled reached the pod template")
-		pod0After, err := k8sClient.CoreV1().Pods(namespace).Get(ctx, scaleCluster+"-0", metav1.GetOptions{})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(string(pod0After.UID)).To(Equal(uidBefore),
-			"pod-0 was replaced; going standalone -> HA must only ADD a pod")
+
+		By("every read-write pod sources its session log from its journal")
+		configPW0 := readSecretKey(ctx, scaleCluster+"-config-password", "root-password")
+		exposePodNodePort(ctx, scaleCluster, pod1, scaleCluster+"-np-1", nodeIP)
+		for _, ordinal := range []int{0, 1} {
+			Eventually(ctx, func() error {
+				return scaleupSessionlogProblem(ctx, nodeIP, scaleCluster, ordinal, configPW0, scaleSuffix,
+					ldapv1alpha1.AccesslogSuffix(scaleDB))
+			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(Succeed(),
+				"pod-%d must take its session log from its journal after its restart (ADR-056)", ordinal)
+		}
 
 		By("verifying the custom schema reached the NEW pod (SlapdCluster watch on the schema controller)")
 		Eventually(ctx, func() []string {
@@ -243,7 +307,10 @@ var _ = Describe("scale-up", Label("scaleup"), Ordered, func() {
 			"schema must be re-applied to pods created after it first reached Applied")
 
 		By("verifying the pre-scale-up entry replicated pod-0 → pod-1 (pod-0 became a real provider)")
-		addr1 := exposePodNodePort(ctx, scaleCluster, scaleCluster+"-1", scaleCluster+"-np-1", nodeIP)
+		// Pod-1's NodePort service was created for the session-log check above.
+		svc1, err := k8sClient.CoreV1().Services(namespace).Get(ctx, scaleCluster+"-np-1", metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		addr1 := fmt.Sprintf("%s:%d", nodeIP, svc1.Spec.Ports[0].NodePort)
 		conn1 := retryConnectLDAP(ctx, addr1, scaleSuffix, credPW)
 		defer conn1.Close()
 		// Initial sync waits on the consumer's syncrepl retry interval
@@ -283,6 +350,43 @@ var _ = Describe("scale-up", Label("scaleup"), Ordered, func() {
 		}
 	})
 })
+
+// scaleupSessionlogProblem reads, through one scale-up pod's NodePort, whether
+// the database serving suffix sources its session log from journal and carries
+// no in-memory log beside it; nil when it does.
+func scaleupSessionlogProblem(ctx SpecContext, nodeIP, cluster string, ordinal int, configPW, suffix, journal string) error {
+	svc, err := k8sClient.CoreV1().Services(namespace).Get(ctx,
+		fmt.Sprintf("%s-np-%d", cluster, ordinal), metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s:%d", nodeIP, svc.Spec.Ports[0].NodePort))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.Bind("cn=admin,cn=config", configPW); err != nil {
+		return err
+	}
+	sr, err := conn.Search(ldap.NewSearchRequest("cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases,
+		0, 0, false, "(&(objectClass=olcMdbConfig)(olcSuffix="+ldap.EscapeFilter(suffix)+"))", []string{"dn"}, nil))
+	if err != nil || len(sr.Entries) != 1 {
+		return fmt.Errorf("pod-%d: database for %s not found (%v)", ordinal, suffix, err)
+	}
+	sr, err = conn.Search(ldap.NewSearchRequest(sr.Entries[0].DN, ldap.ScopeSingleLevel, ldap.NeverDerefAliases,
+		0, 0, false, "(objectClass=olcSyncProvConfig)", []string{"olcSpSessionlogSource", "olcSpSessionlog"}, nil))
+	if err != nil || len(sr.Entries) != 1 {
+		return fmt.Errorf("pod-%d: syncprov overlay on %s not found (%v)", ordinal, suffix, err)
+	}
+	source := sr.Entries[0].GetEqualFoldAttributeValues("olcSpSessionlogSource")
+	if len(source) != 1 || !strings.EqualFold(strings.TrimSpace(source[0]), journal) {
+		return fmt.Errorf("pod-%d: olcSpSessionlogSource is %v, not %q", ordinal, source, journal)
+	}
+	if inMemory := sr.Entries[0].GetEqualFoldAttributeValues("olcSpSessionlog"); len(inMemory) > 0 {
+		return fmt.Errorf("pod-%d: an in-memory olcSpSessionlog %v beside the source", ordinal, inMemory)
+	}
+	return nil
+}
 
 // readServerIDSids binds as cn=admin,cn=config on one pod of the scale-up
 // cluster (via its per-pod NodePort service) and returns the numeric sids

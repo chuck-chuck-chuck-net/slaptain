@@ -226,7 +226,10 @@ needs none of the apparatus above as long as the value never changes.
   databases (every pod of a new cluster, a pod rebuilt after losing its
   volumes, a restored cluster) restarts **once**, after all of them exist.
   **Adding a database to a running cluster restarts each read-write pod
-  once**, one at a time. Nothing else restarts a pod for this. The first
+  once**, one at a time. **Enabling replication on a running cluster** does the
+  same, by the same mechanism: each journal is added on the running pod, so
+  every read-write pod restarts once, the existing ones once the new ones are
+  up. Nothing else restarts a pod for this. The first
   implementation restarted a pod once per database as each arrived: five
   restarts for three pods at a two-database bring-up, and two restarts of a
   rebuilt pod inside the recovery window, which the PVC-loss e2e caught.

@@ -501,6 +501,11 @@ convergence afterwards — which stays green through a roll, since a replaced
 pod-0 re-bootstraps with replication already on. It now snapshots pod-0's UID
 and the StatefulSet revision across the transition.
 
+> ADR-056 decision 8 (2026-12-12): enabling replication adds each pod's journal
+> on the running pod, so the operator restarts every read-write pod once by a
+> pod delete, not a roll; the e2e now asserts one replacement per pod and an
+> unchanged StatefulSet revision.
+
 ## Amendment, 2026-10-08: a field the user flips to change the pod is not a trigger
 
 The second amendment's rule reads "no spec field that can change during a cluster's
