@@ -154,6 +154,17 @@ site-local internal one.
 Per ADR-013, persistent storage is mandatory; the `persistence.enabled`
 field was removed from v1alpha1.
 
+**Setup bootstraps the session logs.** The operator creates the fixture's
+databases on running pods, so no pod has its journal session log yet, and a pod
+restarted before its journal logged a write crashes (ADR-056 decision 8).
+`e2e.sh setup` therefore ends by running the gated `fixture-bootstrap` spec
+(`E2E_FIXTURE_BOOTSTRAP=1`, `sessionlog_bootstrap_test.go`): one write per
+journal-backed database at the first site, `minCSN` on every RW pod of every
+site, then a restart of each RW pod one at a time. `test` alone never runs it.
+A new spec that creates a cluster or database with a journal and then asserts
+anything calls `bootstrapSessionlog` for it; a spec that rebuilds or restores a
+fixture pod calls `rebootstrapFixturePods` for it before it ends.
+
 The data-loss-recovery test simulates per-pod storage loss with
 `kubectl delete pod + pvc`, exercising ADR-012's case-2 contract (single pod
 loses its volumes, syncrepl restores the DIT from surviving peers).

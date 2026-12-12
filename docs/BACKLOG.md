@@ -5006,3 +5006,24 @@ Two fixes in the image build, both with a working manual route in
   `/usr/lib/debug/.build-id` but not `/usr/lib/debug/.dwz/`, which the `.debug`
   files reference through `.gnu_debugaltlink`; gdb stops with
   `could not find supplementary DWARF file`. Copy `.dwz` too.
+
+## The warm-restart spec restarts every pod named `slapd`, not the fixture's RW pods
+
+`resilience_test.go`'s warm-restart spec lists pods by
+`app.kubernetes.io/name=slapd`, which also matches the read-only fleet and every
+other SlapdCluster in the namespace. A spec cluster that exists at that moment
+(scale-up, restore, image selector) is restarted with the fixture, and one that
+has not been bootstrapped (ADR-056 decision 8) can crash at that restart; the
+failure then reads as the warm restart's. Narrow it to
+`app.kubernetes.io/instance=slapd`, and decide whether the read-only pods
+belong in it.
+
+## A failed database spec can leave its database on the fixture
+
+`cleanup_policy_test.go` and `database_hotadd_test.go` add a database to the
+shared `slapd` cluster and remove it at the end. When a spec fails before the
+removal, the database stays, journal-backed and never bootstrapped, so the
+next restart of a fixture pod can crash on it (ADR-056 decision 8), and
+`sessionlog_test.go` reports it without a source. Neither is the spec that
+failed. Either the removal moves into a `DeferCleanup` that runs whatever the
+outcome, or such a database gets the re-bootstrap before the spec ends.
