@@ -7,6 +7,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
@@ -148,6 +149,16 @@ var _ = Describe("scale topology", Label("scale-topology"), Ordered, func() {
 		DeferCleanup(func(ctx SpecContext) {
 			setReplicas(ctx, origReplicas)
 			waitReady(ctx)
+			// The added pod filled its volumes by refresh, which its journal
+			// does not log. A later scale-up would start a pod on those
+			// volumes and crash it (ADR-056 decision 8), so they go with it.
+			for _, tpl := range []string{"config", "data", "accesslog"} {
+				pvc := fmt.Sprintf("%s-%s", tpl, newPod)
+				if err := k8sClient.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, pvc,
+					metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+					Expect(err).NotTo(HaveOccurred(), "delete %s", pvc)
+				}
+			}
 		})
 	}, NodeTimeout(8*time.Minute))
 

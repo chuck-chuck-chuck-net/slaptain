@@ -142,6 +142,7 @@ var _ = Describe("in-place restore under replication (accesslog replay)", Label(
 		markerDN      string
 		rwPods        []string
 		anySpecFailed bool
+		restored      bool // the SlapdRestore was created: re-bootstrap in AfterAll
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -250,7 +251,14 @@ var _ = Describe("in-place restore under replication (accesslog replay)", Label(
 		}
 		_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdRestore{ObjectMeta: metav1.ObjectMeta{Name: restoreReq, Namespace: namespace}})
 		_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdBackup{ObjectMeta: metav1.ObjectMeta{Name: backupName, Namespace: namespace}})
-	})
+
+		// The restore loaded every read-write pod with offline slapadd, which
+		// no journal logs, so the fixture is re-bootstrapped before the next
+		// container restarts any of its pods (ADR-056 decision 8).
+		if restored {
+			rebootstrapFixturePods(ctx, rwPodNames(ctx, "slapd")...)
+		}
+	}, NodeTimeout(15*time.Minute))
 
 	It("keeps a restored entry after syncrepl settles", func(ctx SpecContext) {
 		By("adding a marker entry DIRECTLY to the backup's source pod (slapd-0)")
@@ -333,6 +341,7 @@ var _ = Describe("in-place restore under replication (accesslog replay)", Label(
 		}
 
 		By("requesting an in-place SlapdRestore back to the marker-containing backup")
+		restored = true
 		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdRestore{
 			ObjectMeta: metav1.ObjectMeta{Name: restoreReq, Namespace: namespace},
 			Spec: ldapv1alpha1.SlapdRestoreSpec{

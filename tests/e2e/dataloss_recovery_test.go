@@ -43,6 +43,7 @@ var _ = Describe("data loss recovery via replication",
 
 	var addedUserDN string
 	var preObservedGeneration int64
+	var rebuilt bool // targetPod lost its volumes and needs the re-bootstrap
 
 	// Wall-clock mark taken just before the data-loss event, used to scope the
 	// slapd log reads to the recovery window (see the ITS#9398 spec below).
@@ -78,13 +79,21 @@ var _ = Describe("data loss recovery via replication",
 		preObservedGeneration = sd.Status.ObservedGeneration
 	})
 
-	AfterAll(func() {
+	AfterAll(func(ctx SpecContext) {
 		// Best-effort cleanup. The witness entry is on every pod via replication
 		// by now; deleting from the LB-fronted connection propagates the same way.
 		if addedUserDN != "" {
 			_ = ldapConn.Del(ldap.NewDelRequest(addedUserDN, nil))
 		}
-	})
+		// The rebuilt pod refilled by refresh, which its journal does not log,
+		// so it is re-bootstrapped before the container ends (ADR-056 decision
+		// 8). Here and not in the first spec: the restart would land inside the
+		// storm spec's log window and change what it counts.
+		if rebuilt {
+			rebootstrapFixturePods(ctx, targetPod)
+			waitForCrossSiteReplication(ctx, "the re-bootstrap restart of "+targetPod)
+		}
+	}, NodeTimeout(15*time.Minute))
 
 	It("a pod that loses its PVCs recovers the full DIT from peers", func(ctx SpecContext) {
 		By("capturing the original " + targetPod + " UID")
@@ -111,6 +120,7 @@ var _ = Describe("data loss recovery via replication",
 			}
 		}
 
+		rebuilt = true
 		By("deleting " + targetPod + " (frees the pvc-protection finalizers; PVCs garbage-collect; STS provisions fresh ones)")
 		Expect(k8sClient.CoreV1().Pods(namespace).Delete(ctx, targetPod, metav1.DeleteOptions{})).
 			To(Succeed())

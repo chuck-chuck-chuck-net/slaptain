@@ -211,6 +211,12 @@ var _ = Describe("restore under a partition (ADR-036)",
 						pod, have, authored, podA, landedEarly)
 				}
 
+				// The restore loaded every local read-write pod with offline
+				// slapadd, which no journal logs: re-bootstrap them before the
+				// cross-site wait, which then also covers the restarts' new
+				// addresses (ADR-056 decision 8).
+				rebootstrapFixturePods(ctx, rwPodNames(ctx, "slapd")...)
+
 				waitForCrossSiteReplication(ctx, "the restore under a partition")
 			}, NodeTimeout(30*time.Minute))
 	})

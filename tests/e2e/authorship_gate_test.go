@@ -292,6 +292,14 @@ func authorshipScenario(ctx SpecContext, what string, lost []string) {
 		g.Expect(sd.Status.AuthorshipHolds).To(BeEmpty())
 	}).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Succeed())
 
+	// The rebuilt pod got its entries back by refresh, which its journal does
+	// not log, so it is re-bootstrapped before the spec ends (ADR-056 decision
+	// 8): a later restart of it must not crash. When only the data volume was
+	// lost, the config and the journal survive with their source and their
+	// minCSN, so the pod counts as bootstrapped already; the same call then
+	// only confirms that, at the cost of one restart.
+	rebootstrapFixturePods(ctx, podA)
+
 	waitForCrossSiteReplication(ctx, "the pod-0 rebuild ("+what+")")
 }
 
