@@ -93,7 +93,7 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 			if !st.created.Before(st.initStarted) {
 				fmt.Fprintf(GinkgoWriter, "pod %s predates %s: overlay created %s, init container started %s; "+
 					"its session log source is set at its next restart (source now: %v)\n",
-					pod, dataSuffix, st.created.Format(time.RFC3339), st.initStarted.Format(time.RFC3339), st.source)
+					pod, dataSuffix, st.created.UTC().Format(time.RFC3339), st.initStarted.UTC().Format(time.RFC3339), st.source)
 				predating = append(predating, st)
 				continue
 			}
@@ -101,7 +101,7 @@ var _ = Describe("syncprov sessionlog", Label("sessionlog"), Ordered, func() {
 			Expect(st.source).To(HaveLen(1),
 				"pod %s: its init container started %s, after %s's overlay was created %s, so it "+
 					"must carry exactly one olcSpSessionlogSource; got %v",
-				pod, st.initStarted.Format(time.RFC3339), dataSuffix, st.created.Format(time.RFC3339), st.source)
+				pod, st.initStarted.UTC().Format(time.RFC3339), dataSuffix, st.created.UTC().Format(time.RFC3339), st.source)
 			Expect(strings.EqualFold(st.source[0], logSuffix)).To(BeTrue(),
 				"pod %s: %s olcSpSessionlogSource is %q, not the database's own journal %q",
 				pod, st.overlayDN, st.source[0], logSuffix)
