@@ -21,7 +21,7 @@ this builds on.
 | 2 | the hold ACL | landed 2026-12-11 (unit + envtest; clause stored verbatim, release lifts it, peers refused with noSuchObject, all live on a three-site mesh) |
 | 3 | `noSync` off while held | landed 2026-12-11 (unit; LMDB flush checked in source; off while held and restored at release, live) |
 | 4 | e2e: a rebuilt pod stopped mid-refill | landed 2026-12-11/12 (`refill_interrupted_test.go`): red on the base (released holding 7 of 5001), green on the fix three times on a three-site mesh; full cycle on the tip carrying ADR-056 126/1, the one failure the upstream 2.7.2 syncprov crash |
-| 5 | documentation | not started |
+| 5 | documentation | landed 2026-12-12: ADR-036 "As built", MULTI-SITE.md runbook, UPGRADING.md, SLAPD-BEHAVIOUR.md, CLAUDE.md, a BACKLOG entry for the unexplained delete divergence |
 
 Phases 1 to 3 change the replication path. Each gets a mesh cycle before merge,
 or its commit says plainly that multi-site is unvalidated. Mesh cycles run only

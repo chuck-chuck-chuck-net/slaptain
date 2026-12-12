@@ -629,7 +629,11 @@ While it is held, `AuthorshipRecovered=False/Held` on the `SlapdDatabase` and
 and the write endpoint skips it.
 
 A held pod stays Ready and stays in the `<name>` Service: it answers searches
-and binds, and refuses writes with `unwillingToPerform`. Clients that write
+and binds, and refuses writes with `unwillingToPerform`. It also refuses its
+peers' replication identities on that database, so no peer copies a partial
+database from it; peers keep replicating from each other and retry it. A held
+pod that is stopped while it refills starts its refill again from empty at
+its next start ([SLAPD-BEHAVIOUR.md](SLAPD-BEHAVIOUR.md#a-pod-stopped-while-it-refills-from-its-peers-loses-entries-for-good)). Clients that write
 through `<name>` therefore see a share of their writes refused while the hold
 lasts, and must retry. For a rebuilt pod with its peers up, that is the length
 of its first refresh.
@@ -659,6 +663,13 @@ reason decides what you do:
 | `WitnessesMissing` | Every copy that answered is level with the pod or behind it. `missing` names the local pods and the sites that could not be asked. | Bring them back if you can: the operator releases by itself once they answer. Release by hand only when they will not come back, or were never installed. |
 
 A `Behind` hold may list `missing` as well. It is still `Behind`.
+
+**Check the pod has finished refilling.** A release tells slaptain the copy
+is complete: after it, a stop no longer restarts the refill, and anything not
+yet received is lost (it does not wait for the missing sites only). Compare
+the pod's entry count with a peer's
+(`slctl ldapsearch -n slaptain --pod <ordinal> -LLL -b <suffix> '(objectClass=*)' 1.1 | grep -c '^dn:'`,
+the same against another pod), and wait until it stops rising.
 
 **2. Save the status.** Once a pod is released its hold leaves the status, and
 nothing else records which copies were never asked:
@@ -692,8 +703,9 @@ EOF
 
 Once per held pod and per database. The pod accepts writes at once. On its next
 pass the operator reads `FALSE` as released: the hold leaves
-`status.authorshipHolds`, the write endpoint takes the pod back, and the
-operator does not set `TRUE` again.
+`status.authorshipHolds`, the write endpoint takes the pod back, the operator
+removes the clause that refused the replication identities and restores the
+declared `olcDbNoSync`, and it does not set `TRUE` again.
 
 **What a release means.** Entries the pod wrote before it lost its data, and
 that only the copies you could not ask still hold, are lost for good. The pod's

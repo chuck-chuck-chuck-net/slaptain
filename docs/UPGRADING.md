@@ -86,6 +86,31 @@ refuses writes, and `AuthorshipRecovered` on the `SlapdDatabase` says why.
   `externalPeers` (or the `SlapdMesh`) for sites that no longer exist before
   you upgrade.
 
+## Unreleased — an interrupted refill restarts from empty, and a held pod serves no full refresh (ADR-036)
+
+A pod stopped while it refills from its peers used to come back missing the
+entries it had written, for good, with every CSN check green
+([SLAPD-BEHAVIOUR.md](SLAPD-BEHAVIOUR.md#a-pod-stopped-while-it-refills-from-its-peers-loses-entries-for-good)).
+Now the init container marks a data directory it finds empty, and at a later
+start wipes a marked database that is still held, data and journal, so the
+refill starts again from empty. While held, the data database refuses every
+replication identity and runs with `olcDbNoSync` off; the release lifts both.
+
+Nothing rolls for it, and nothing changes for a database that is not held.
+
+- **Upgrade the operator and the init image together.** The init container
+  writes markers only when the operator states `consumer-only: false` in the
+  `<cluster>-database-dirs` ConfigMap, which an older operator does not; an
+  older init image writes no marker and no hold clause.
+- **A database already held at the upgrade** gets the clause on the
+  operator's next pass. A pod that is mid-refill at the upgrade is not marked
+  until its next start finds its directory empty; do not stop it until it is
+  released.
+- **Peers retry a held pod.** Their logs show refused searches
+  (`noSuchObject`) against it until it is released; that is expected.
+- **A backup taken from a held pod** reports `SourceSuffixHealthy=False`
+  (`SuffixMissing`). The copy is partial; take the backup from another pod.
+
 ## Unreleased — the journal is the session log, set at pod start (ADR-056)
 
 The startup-only class goes. Every delta-syncrepl database takes its session

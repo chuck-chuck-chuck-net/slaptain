@@ -3,7 +3,7 @@
 **Status:** Accepted (2026-12-03; proposed 2026-10-16)
 **Date:** 2026-10-16
 
-## As built (2026-12-06)
+## As built (2026-12-11)
 
 The mechanism as it stands after every amendment below. The sections that
 follow give the reasons and the history.
@@ -29,7 +29,17 @@ follow give the reasons and the history.
   and a reason, `Behind` (with the value awaited and who reported it) or
   `WitnessesMissing` (with who could not be asked).
 - **A held pod** answers searches and binds, replicates, and refuses writes;
-  the rotating write endpoint (ADR-037) skips it.
+  the rotating and single-writer endpoints (ADR-037, ADR-055) skip it. Its
+  data database also refuses every replication identity (first `olcAccess`
+  clause `to * by dn.children="cn=slaptain-auth" none by * break`), so no peer
+  takes a full refresh from a partial copy, and runs with `olcDbNoSync` off.
+  Both are written wherever `TRUE` is born and lifted in the modify that
+  releases (amendment of 2026-12-11).
+- **An interrupted refill restarts from empty.** The init container marks
+  every listed data directory without `data.mdb`; at a later start a marked
+  database still held has its data and journal wiped, and a released one loses
+  the marker. Off for consumer-only clusters, which the operator states in the
+  database-dirs ConfigMap (amendment of 2026-12-11).
 - **The undecidable case is released by hand**: `olcReadOnly: FALSE` written
   to the database's entry in that pod's `cn=config`. The operator reads it as
   released and does not write over it. Runbook: `docs/MULTI-SITE.md`,
