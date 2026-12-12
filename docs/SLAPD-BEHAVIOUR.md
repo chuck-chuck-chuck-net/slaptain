@@ -260,6 +260,89 @@ it has not finished within the pod's termination grace period (Kubernetes'
 default of 30 s, which slaptain does not change), for example while it is
 stuck in the pause described in the first section; then the runtime kills it.
 
+## A pod stopped while it refills from its peers loses entries for good
+
+**What you see.** A pod that lost its data and refilled from its peers ends
+up missing entries, permanently, while every `contextCSN` check reads green.
+The missing entries are the ones the pod itself wrote before it lost its
+data. If the pod's journal was in the same state, its peers lose those
+entries too, and the whole cluster ends up short.
+
+**What triggers it.** Any stop of the pod while it is still refilling: a
+restart, an eviction, a node failure, an out-of-memory kill. SIGTERM and
+SIGKILL behave the same (measured, both).
+
+**Why.** Three slapd behaviours combine.
+
+1. *slapd invents a `contextCSN` at startup.* When a database has entries but
+   no stored `contextCSN`, `syncprov_db_open` (`syncprov.c:4106-4146`, 2.7.2)
+   generates one with the pod's own serverID and the current time. A
+   refilling database is in exactly that state: entries arrive at once, and
+   nothing writes a `contextCSN` until the refresh completes. After the
+   restart the pod claims to be current for its own serverID up to the moment
+   of the restart.
+2. *Providers trust that claim.* A provider never sends a consumer entries at
+   or below the consumer's cookie for their serverID (`syncprov.c:3043`), so
+   the pod's own missing entries are never sent again. A full refresh from
+   scratch happens only with an empty cookie.
+3. *Peers delete by a short list.* If the pod's journal also got a generated
+   `contextCSN` (no journal checkpoint was written before the stop), a peer's
+   delta consumer gets "refresh required", falls back to a full refresh of the
+   half-filled database, and deletes every entry under that serverID which
+   the pod did not list (`nonpresent_callback`, `syncrepl.c:6236`). The
+   deletes replicate.
+
+Measured on plain upstream 2.7.2, three multi-provider nodes, 10,000 entries
+written by the node that is rebuilt and stopped at about 2,000:
+
+- with a journal checkpoint: the rebuilt node kept about 3,000 of 11,002
+  entries in 5 of 5 runs, and its peers stayed intact (its journal refused
+  them, `err=53`);
+- without a journal checkpoint (slapd's default): 3 of 3 runs ended with
+  every node at about 3,000 of 11,002, each peer having deleted about 8,000
+  entries.
+
+On a three-site slaptain mesh without the fix, the same stop left the pod with
+7 of 5,001 entries (measured). That a slaptain cluster can also lose the
+entries on its peers is inferred from the harness, not measured on a mesh.
+
+The reproduction, with every arm and its numbers: `docs/adr036-refill/`. The
+mechanism and the decision: ADR-036, amendment of 2026-12-11.
+
+**What slaptain does.** Configured, with unmodified slapd (ADR-036):
+
+- A data directory found empty at pod start gets a marker. At a later start, a
+  marked database that is still held read-only is wiped, data and journal,
+  and refilled from empty; the marker goes once the database is released.
+  Measured on a three-site mesh: a pod killed mid-refill came back complete,
+  four runs out of four.
+- While held, the data database refuses the replication identities, so a
+  peer's fallback full refresh gets an error (`noSuchObject`) instead of a
+  short list, and deletes nothing. Measured: in the harness 3 of 3 runs, peers
+  intact; on the mesh, peers were refused and deleted nothing.
+- While held, the database runs synced (`olcDbNoSync` off), so a released copy
+  is on disk.
+
+**What to avoid where slaptain cannot help.**
+
+- *Releasing a held pod by hand while it is still refilling* (the
+  `olcReadOnly: FALSE` runbook). The release is what tells slaptain the copy
+  is complete; after it, a stop no longer wipes. Release by hand only when the
+  hold reason says witnesses are missing, never on `Behind`, and only once the
+  pod's entry count matches its peers.
+- *Running without the fix.* An operator or init image that predates it has
+  no marker and no hold ACL. Avoid stopping a pod that carries an
+  authorship hold until it is released.
+- *A journal without a checkpoint* is what turns one pod's loss into the
+  whole cluster's. slaptain's hold ACL covers it; a hand-built deployment of
+  slapd does not.
+
+This meets the previous sections: the restart that comes after a refill is
+also a route into
+[slapd crashes at every start while a journal has no `minCSN`](#slapd-crashes-at-every-start-while-a-journal-has-no-mincsn),
+and the startup generation is the one described in
+[`contextCSN` can be wrong when slapd did not shut down cleanly](#contextcsn-can-be-wrong-when-slapd-did-not-shut-down-cleanly).
+
 ## A volume written by another OpenLDAP version is reported as corrupt
 
 **What you see.** A 2.6 slapd on a volume written by 2.7 crashloops with
