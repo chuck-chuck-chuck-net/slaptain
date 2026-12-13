@@ -79,3 +79,15 @@ operator, and a policy limits who connects, not who reads. Operator-issued
 certificates, which would make the channel always encrypted, remain ADR-029's
 deferred work.
 
+
+## Built (2026-12-13), and what is left
+
+M1 (operator over verified TLS, condition), M1b (slapd refuses plaintext
+config-admin binds; slctl and the e2e suite follow) and the e2e spec
+`tests/e2e/control_channel_test.go` are on main. Left:
+
+- **An e2e for a certificate without the client Service name.** It needs a
+  second SlapdCluster with its own Secret (about 100 lines, 2-4 minutes of
+  bring-up), and first a decision on which condition carries the operator's TLS
+  verification error: today it surfaces wherever the step that dialled reports.
+  The unit handshake test covers the verification meanwhile.
