@@ -110,21 +110,14 @@ func (r *SlapdClusterReconciler) reconcileTLSGate(ctx context.Context, sc *ldapv
 		data  map[string][]byte
 	)
 	if sc.Spec.LDAP.TLS.Enabled && sc.Spec.LDAP.TLS.SecretName != "" {
-		secret := &corev1.Secret{}
-		err := r.Get(ctx, types.NamespacedName{
-			Namespace: sc.Namespace,
-			Name:      sc.Spec.LDAP.TLS.SecretName,
-		}, secret)
-		switch {
-		case err == nil:
-			found, data = true, secret.Data
-		case apierrors.IsNotFound(err):
-			// Not an error: "not issued yet" is an ordinary state, and the
-			// whole point of the gate is to name it rather than fail.
-		default:
-			// A real API failure (RBAC, connectivity). Do NOT read that as a
-			// missing Secret — that would withhold a running cluster's
-			// StatefulSet on evidence we do not have.
+		// Not found is not an error: "not issued yet" is an ordinary state, and
+		// the whole point of the gate is to name it rather than fail. Any other
+		// failure (RBAC, connectivity) is NOT read as a missing Secret — that
+		// would withhold a running cluster's StatefulSet on evidence we do not
+		// have.
+		var err error
+		found, data, err = readTLSSecret(ctx, r, sc)
+		if err != nil {
 			return false, fmt.Errorf("reading TLS Secret %q: %w", sc.Spec.LDAP.TLS.SecretName, err)
 		}
 	}
@@ -140,6 +133,18 @@ func (r *SlapdClusterReconciler) reconcileTLSGate(ctx context.Context, sc *ldapv
 		Status:             status,
 		Reason:             v.Reason,
 		Message:            v.Message,
+		LastTransitionTime: metav1.Now(),
+		ObservedGeneration: sc.Generation,
+	})
+
+	// ADR-058: what the operator's own connections to the pods carry. Set here
+	// because it follows the same spec field, on every pass the gate runs.
+	ccStatus, ccReason, ccMessage := controlChannelVerdict(sc.Spec.LDAP.TLS.Enabled)
+	setCondition(&sc.Status.Conditions, metav1.Condition{
+		Type:               controlChannelCondition,
+		Status:             ccStatus,
+		Reason:             ccReason,
+		Message:            ccMessage,
 		LastTransitionTime: metav1.Now(),
 		ObservedGeneration: sc.Generation,
 	})

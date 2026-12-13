@@ -10,11 +10,14 @@ reasons and the history.
 
 - **With `spec.ldap.tls.enabled`, every operator connection to its own pods is
   `ldaps://` on 1025 and verified**: against the Secret's `ca.crt` when present,
-  else the system trust store, with the pod's headless FQDN as the server name.
-  That is the name the certificate already has to carry for in-cluster
-  replication (`tls_reqcert=demand`, `docs/TLS.md`), so no new certificate
-  requirement appears. `InsecureSkipVerify` goes from the three call sites that
-  have it for same-cluster pods.
+  else the system trust store. The operator dials the pod's headless FQDN and
+  verifies the **client Service name** `<name>.<ns>.svc.<domain>`, on every pod,
+  read-write and read-only (amendment 2026-12-13): every pod presents the same
+  certificate, so what is verified is that the peer holds this cluster's
+  certificate, not which pod answered. That name is already a required SAN, so
+  no new certificate requirement appears. `InsecureSkipVerify` goes from every
+  same-cluster pod read (CSN monitoring of own pods, the backup source read);
+  local authorship-witness reads (ADR-036) move from plaintext to the same path.
 - **With TLS off, the control channel stays plaintext `ldap://` on 1024**, and
   says so: a condition on the SlapdCluster names it, and `docs/TLS.md` states
   what that assumes (a pod network nobody untrusted can read). It is the same
@@ -29,7 +32,7 @@ reasons and the history.
   restricted by NetworkPolicy; StartTLS on 1024; making the control channel
   always encrypted with operator-issued certificates now (that is ADR-029's
   deferred issuing work, and it would make this decision unconditional later).
-- **Status:** Proposed. Nothing built.
+- **Status:** Proposed. M1 built (dial helper, condition, call sites); e2e pending.
 - **Open:** whether slapd can refuse a plaintext bind of the `cn=config` admin
   once the operator never sends one; the plaintext `credentials=` stored in
   `cn=config` (ADR-027 option C) is untouched.
@@ -177,3 +180,39 @@ option 3 becomes unconditional with no change of its own.
 - ADR-029 — the certificate gate, and the deferred default flip that would make
   this decision unconditional.
 - docs/issues/064 — the issue this decides.
+
+## Amendment 2026-12-13: what the operator verifies, and the scope as built
+
+Building milestone 1 showed three things the decision above did not foresee.
+
+**Read-only pods do not carry the per-pod name.** They sit behind
+`<name>-readonly-headless`, which the documented wildcard
+`*.<name>-headless.<ns>.svc.<domain>` does not match; nothing verified them
+before, because syncrepl never connects to a consumer-only pod. Verifying each
+pod by its own name would have added a second wildcard to every TLS cluster with
+read replicas, and broken those clusters on upgrade until their certificates
+were reissued.
+
+The decision instead: the operator dials the pod and verifies the client Service
+name `<name>.<ns>.svc.<domain>` (`tls.Config.ServerName`), uniformly for every
+pod. This proves exactly what per-pod names proved: all pods of a cluster present
+the same certificate from one Secret, so a per-pod name never established which
+pod answered, only that the peer holds this cluster's certificate. Both reject a
+certificate from the same CA issued for anything else, which is what the name
+check is for. Per-pod verification becomes meaningful only with per-pod
+certificates (ADR-029's issuing work); it is then a change of `ServerName` alone.
+Considered and rejected: a required `*.<name>-readonly-headless` SAN (same
+assurance, a new requirement and an upgrade break).
+
+**The connectivity check is not a same-cluster call site.** It dials only
+external peers' URIs and keeps ADR-007's posture; the list in the Context section
+above was wrong to name it.
+
+**Local authorship-witness reads (ADR-036) were plaintext binds as the data
+rootDN with its password.** They were not listed in the issue; they now use the
+same verified path. Remote witnesses keep the cross-site posture.
+
+The TLS Secret is read per connection (no cache): a missing Secret or a `ca.crt`
+without a certificate fails the dial with a named error and never falls back to
+plaintext.
+

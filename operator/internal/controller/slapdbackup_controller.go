@@ -18,13 +18,10 @@ package controller
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
-	"net"
 	"strings"
 	"time"
 
-	"github.com/go-ldap/ldap/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -333,31 +330,17 @@ func (r *SlapdBackupReconciler) probeSourceSuffix(ctx context.Context, ns string
 		return suffixProbeError, fmt.Sprintf("database %q has no suffix", sd.Name)
 	}
 	host := fmt.Sprintf("%s.%s-headless.%s.svc.%s", sourcePod, sc.Name, ns, r.clusterDomain())
-	tlsEnabled := sc.Spec.LDAP.TLS.Enabled
-	port := ldapContainerPort
-	if tlsEnabled {
-		port = ldapsContainerPort
-	}
 	bindDNs := csnBindDNs(sd.Name)
 	bindPW, err := r.replicationPassword(ctx, ns, sd)
 	if err != nil {
 		return suffixProbeError, err.Error()
 	}
 
-	scheme := schemeLDAP
-	dialOpts := []ldap.DialOpt{ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second})}
-	if tlsEnabled {
-		scheme = schemeLDAPS
-		dialOpts = append(dialOpts, ldap.DialWithTLSConfig(&tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // per-pod headless DNS, CA trust only (ADR-007 §7)
-		}))
-	}
-	conn, err := ldap.DialURL(fmt.Sprintf("%s://%s:%d", scheme, host, port), dialOpts...)
+	conn, err := dialPod(ctx, r.Client, sc, r.clusterDomain(), host)
 	if err != nil {
 		return suffixProbeError, err.Error()
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 	// Same identities as the CSN queries of this cluster's own pods
 	// (csnBindDNs): the node-local replication identity.
 	var bindErr error
@@ -383,17 +366,16 @@ func (r *SlapdBackupReconciler) readSourceContextCSN(ctx context.Context, ns str
 		return nil, fmt.Errorf("database %q has no suffix", sd.Name)
 	}
 	host := fmt.Sprintf("%s.%s-headless.%s.svc.%s", sourcePod, sc.Name, ns, r.clusterDomain())
-	tlsEnabled := sc.Spec.LDAP.TLS.Enabled
-	port := ldapContainerPort
-	if tlsEnabled {
-		port = ldapsContainerPort
-	}
 	bindPW, err := r.replicationPassword(ctx, ns, sd)
 	if err != nil {
 		return nil, err
 	}
-	return queryContextCSN(ctx, host, port, tlsEnabled, sd.Spec.Suffix,
-		csnBindDNs(sd.Name), bindPW)
+	conn, err := dialPod(ctx, r.Client, sc, r.clusterDomain(), host)
+	if err != nil {
+		return nil, err
+	}
+	defer closeConn(ctx, conn)
+	return readCSNOnConn(conn, host, sd.Spec.Suffix, csnBindDNs(sd.Name), bindPW)
 }
 
 // replicationPassword reads a database's replication bind password from its

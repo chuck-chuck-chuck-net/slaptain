@@ -19,9 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -125,7 +123,7 @@ func (r *SlapdSchemaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		podName := fmt.Sprintf("%s-%d", sc.Name, i)
 		host := fmt.Sprintf("%s.%s.%s.svc.%s",
 			podName, headlessSvc, sc.Namespace, r.ClusterDomain)
-		if err := r.applySchemaToPod(ctx, host, configPW, ss); err != nil {
+		if err := r.applySchemaToPod(ctx, sc, host, configPW, ss); err != nil {
 			log.Info("schema apply skipped for pod (will retry)",
 				"pod", podName, "err", err)
 			failedPods = append(failedPods, podName)
@@ -141,7 +139,7 @@ func (r *SlapdSchemaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			podName := fmt.Sprintf("%s-readonly-%d", sc.Name, i)
 			host := fmt.Sprintf("%s.%s.%s.svc.%s",
 				podName, roHeadless, sc.Namespace, r.ClusterDomain)
-			if err := r.applySchemaToPod(ctx, host, configPW, ss); err != nil {
+			if err := r.applySchemaToPod(ctx, sc, host, configPW, ss); err != nil {
 				log.Info("schema apply skipped for read-only pod (will retry)",
 					"pod", podName, "err", err)
 				failedPods = append(failedPods, podName)
@@ -173,20 +171,17 @@ func (r *SlapdSchemaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // existing ones are skipped (desired-minimum model, ADR-006).
 func (r *SlapdSchemaReconciler) applySchemaToPod(
 	ctx context.Context,
+	sc *ldapv1alpha1.SlapdCluster,
 	host, configPW string,
 	ss *ldapv1alpha1.SlapdSchema,
 ) error {
 	log := logf.FromContext(ctx)
 
-	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
-	conn, err := ldap.DialURL("ldap://"+addr,
-		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-	)
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", addr, err)
+		return err
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)

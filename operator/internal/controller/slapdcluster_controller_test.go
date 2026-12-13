@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -75,8 +76,15 @@ var _ = Describe("SlapdCluster Controller", func() {
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+
+			// ADR-058: a cluster without TLS says its control channel is plaintext.
+			got := &ldapv1alpha1.SlapdCluster{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, got)).To(Succeed())
+			cond := meta.FindStatusCondition(got.Status.Conditions, controlChannelCondition)
+			Expect(cond).NotTo(BeNil(), "ControlChannelEncrypted is missing")
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal("TLSDisabled"))
+			Expect(cond.Message).To(ContainSubstring("plaintext on the pod network"))
 		})
 	})
 })

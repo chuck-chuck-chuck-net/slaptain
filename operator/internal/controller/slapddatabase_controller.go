@@ -756,15 +756,11 @@ func (r *SlapdDatabaseReconciler) reconcilePodDatabase(
 		return nil
 	}
 
-	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
-	conn, err := ldap.DialURL("ldap://"+addr,
-		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-	)
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", addr, err)
+		return err
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
@@ -2283,21 +2279,17 @@ func (r *SlapdDatabaseReconciler) applySeedData(
 	headlessSvc := sc.Name + "-headless"
 	host := fmt.Sprintf("%s-0.%s.%s.svc.%s",
 		sc.Name, headlessSvc, sc.Namespace, r.ClusterDomain)
-	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
 
 	rootDN := sd.Spec.RootDN
 	if rootDN == "" {
 		rootDN = "cn=admin," + sd.Spec.Suffix
 	}
 
-	conn, err := ldap.DialURL("ldap://"+addr,
-		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-	)
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
-		return false, fmt.Errorf("dial pod-0 (%s): %w", addr, err)
+		return false, fmt.Errorf("pod-0: %w", err)
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(rootDN, rootPW); err != nil {
 		return false, fmt.Errorf("bind %s on pod-0: %w", rootDN, err)
@@ -2432,16 +2424,12 @@ func (r *SlapdDatabaseReconciler) evaluateDataPresent(
 	results := make([]podPresence, 0, len(targets))
 	for _, t := range targets {
 		pod := t.pod
-		addr := t.host + ":" + strconv.Itoa(int(ldapContainerPort))
 
-		conn, err := ldap.DialURL("ldap://"+addr,
-			ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-		)
+		conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, t.host)
 		if err != nil {
 			results = append(results, podPresence{pod: pod, readOnly: t.readOnly})
 			continue
 		}
-		conn.SetTimeout(ldapRequestTimeout)
 		if err := conn.Bind(rootDN, rootPW); err != nil {
 			closeConn(ctx, conn)
 			results = append(results, podPresence{pod: pod, readOnly: t.readOnly})
@@ -2809,7 +2797,7 @@ func (r *SlapdDatabaseReconciler) reconcileReplication(
 			return true, nil, nil
 		}
 
-		if err := r.applySyncreplToPod(ctx, host, configPW, sd.Spec.Suffix, desired, multiProvider); err != nil {
+		if err := r.applySyncreplToPod(ctx, sc, host, configPW, sd.Spec.Suffix, desired, multiProvider); err != nil {
 			log.Info("replication reconcile skipped for pod (will retry)",
 				"ordinal", i, "host", host, "err", err)
 			skipped = true
@@ -2860,7 +2848,7 @@ func (r *SlapdDatabaseReconciler) reconcileReplication(
 				return true, nil, nil
 			}
 
-			if err := r.applySyncreplToPod(ctx, host, configPW, sd.Spec.Suffix, desired, ""); err != nil {
+			if err := r.applySyncreplToPod(ctx, sc, host, configPW, sd.Spec.Suffix, desired, ""); err != nil {
 				log.Info("replication reconcile skipped for read-only pod (will retry)",
 					"ordinal", i, "host", host, "err", err)
 				skipped = true
@@ -3271,21 +3259,18 @@ func buildDatabaseSyncReplRO(
 // applySyncreplToPod applies syncrepl + mirrormode to one pod's database entry.
 func (r *SlapdDatabaseReconciler) applySyncreplToPod(
 	ctx context.Context,
+	sc *ldapv1alpha1.SlapdCluster,
 	host, configPW, suffix string,
 	desired []string,
 	mirrorMode string,
 ) error {
 	log := logf.FromContext(ctx)
 
-	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
-	conn, err := ldap.DialURL("ldap://"+addr,
-		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-	)
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", addr, err)
+		return err
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind at %s: %w", host, err)
@@ -3451,8 +3436,7 @@ func (r *SlapdDatabaseReconciler) deleteFromAllPods(
 
 	var errs []error
 	for _, pod := range databasePodHosts(sc, r.ClusterDomain) {
-		addr := fmt.Sprintf("%s:%d", pod.Host, ldapContainerPort)
-		if err := r.deleteDatabaseFromPod(ctx, addr, configPW, sd); err != nil {
+		if err := r.deleteDatabaseFromPod(ctx, sc, pod.Host, configPW, sd); err != nil {
 			log.Info("failed to delete database from pod (will retry)",
 				"pod", pod.Name, "err", err)
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
@@ -3484,19 +3468,17 @@ func (r *SlapdDatabaseReconciler) deleteFromAllPods(
 // teardown converges.
 func (r *SlapdDatabaseReconciler) deleteDatabaseFromPod(
 	ctx context.Context,
-	addr, configPW string,
+	sc *ldapv1alpha1.SlapdCluster,
+	host, configPW string,
 	sd *ldapv1alpha1.SlapdDatabase,
 ) error {
 	log := logf.FromContext(ctx)
 
-	conn, err := ldap.DialURL("ldap://"+addr,
-		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-	)
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
 		return err
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return err
@@ -3520,7 +3502,7 @@ func (r *SlapdDatabaseReconciler) deleteDatabaseFromPod(
 			dns = append(dns, e.DN)
 		}
 		for _, dn := range planSubtreeDeletion(dns) {
-			log.Info("removing database entry", "host", addr, "dn", dn)
+			log.Info("removing database entry", "host", host, "dn", dn)
 			if err := conn.Del(ldap.NewDelRequest(dn, nil)); err != nil {
 				if !ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
 					return fmt.Errorf("delete %s: %w", dn, err)
@@ -3535,7 +3517,7 @@ func (r *SlapdDatabaseReconciler) deleteDatabaseFromPod(
 	// name, not counted off other databases' overlays — so ADR-026 R2 is
 	// satisfied where the withdrawn R8 reference count was not. Skipped on RO
 	// pods by nature: they have no log, and removeAccesslogDB finds nothing.
-	if _, err := r.removeAccesslogDB(ctx, conn, addr, sd.Name); err != nil {
+	if _, err := r.removeAccesslogDB(ctx, conn, host, sd.Name); err != nil {
 		return err
 	}
 	return nil

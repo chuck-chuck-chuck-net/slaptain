@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
+
+	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
 )
 
 // queryContextCSN connects to an LDAP server and reads the contextCSN attribute
@@ -34,6 +36,8 @@ import (
 // first (required when ACLs deny anonymous access to the suffix). Otherwise
 // uses an anonymous connection.
 // Returns the raw CSN strings (one per serverID that has written to this replica).
+// For external peers only (ADR-007 posture); a pod of this cluster is read
+// with readOwnPodCSN.
 func queryContextCSN(ctx context.Context, host string, port int32, tlsEnabled bool, suffix string, bindDNs []string, bindPW string) ([]string, error) {
 	scheme := schemeLDAP
 	if tlsEnabled {
@@ -41,6 +45,18 @@ func queryContextCSN(ctx context.Context, host string, port int32, tlsEnabled bo
 	}
 	uri := fmt.Sprintf("%s://%s:%d", scheme, host, port)
 	return doCSNQuery(ctx, uri, tlsEnabled, suffix, bindDNs, bindPW)
+}
+
+// readOwnPodCSN reads one database's contextCSN from a pod of the cluster this
+// controller manages, over the control channel (ADR-058). queryContextCSN and
+// queryContextCSNFromURI are for external peers only.
+func (r *SlapdClusterReconciler) readOwnPodCSN(ctx context.Context, sc *ldapv1alpha1.SlapdCluster, host string, db databaseCSNInfo) ([]string, error) {
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
+	if err != nil {
+		return nil, err
+	}
+	defer closeConn(ctx, conn)
+	return readCSNOnConn(conn, host, db.suffix, db.bindDNs, db.bindPW)
 }
 
 // queryContextCSNFromURI connects to an LDAP URI (ldap:// or ldaps://) and reads contextCSN.

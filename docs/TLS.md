@@ -163,17 +163,28 @@ required, because demanding it would break the public-CA case.
 
 ## Who actually verifies this certificate
 
-Short answer, in slaptain itself: **one thing**. Worth knowing before you spend
-an afternoon on a SAN list.
+Short answer, in slaptain itself: **two things**. Worth knowing before you
+spend an afternoon on a SAN list.
 
 | client | posture |
 |---|---|
 | in-cluster syncrepl (pod → pod, headless DNS) | `tls_reqcert=demand` — **verifies**; this is what the per-pod wildcard SAN is for |
+| the operator → its own cluster's pods (`cn=config` configuration, seed, schemas, CSN monitoring, authorship witnesses, backup source) | dials `ldaps://<pod>.<headless>.<ns>.svc.<domain>:1025`, read-write and read-only pods alike, and **verifies** the client Service name `<cluster>.<ns>.svc.<domain>` on every connection, against the Secret's `ca.crt` or the system trust store when there is none (ADR-058). Every pod serves the same certificate, so this establishes the cluster's identity, not which pod answered. A failed verification is an error at the step that dialled, never a fallback to `ldap://` |
+| the operator → cross-site peers (CSN monitoring, authorship witnesses, connectivity check) | encrypted, not verified (ADR-007) |
 | cross-site syncrepl (IP-addressed peers) | `tls_reqcert=allow` (ADR-007) — a certificate cannot carry an address assigned after it was issued |
 | cross-site syncrepl (DNS-addressed `uri` peers) | `demand` — verifies, against the peer's distributed CA |
-| the operator (CSN monitoring, backup source, connectivity) | `InsecureSkipVerify` |
 | `slctl` | sets `LDAPTLS_REQCERT=never` whenever it uses TLS |
 | the e2e suite | connects over plain `ldap://` |
+
+With `spec.ldap.tls.enabled: false` the operator configures the pods over
+`ldap://` on 1024, and the SlapdCluster says so:
+`ControlChannelEncrypted=False/TLSDisabled`. The `cn=config` admin bind and the
+replication credentials the operator writes into each pod's syncrepl stanzas
+then cross the pod network in clear text, as every client's bind to that
+cluster already does. That posture assumes a pod network only trusted workloads
+can read; a CNI that encrypts pod-to-pod traffic (WireGuard or IPsec modes)
+provides that. With TLS on the condition reads
+`ControlChannelEncrypted=True/VerifiedTLS`.
 
 So **IP SANs exist for your clients, not for slaptain**. The only address
 slaptain itself validates is a DNS name. A SAN list that grows "just in case"
@@ -186,7 +197,7 @@ exist even where verification is relaxed.
 | Name | Why |
 |---|---|
 | `<cluster>` | The ClusterIP Service, i.e. what applications connect to. |
-| `<cluster>.<ns>.svc`, `<cluster>.<ns>.svc.<domain>` | The same, fully qualified. |
+| `<cluster>.<ns>.svc`, `<cluster>.<ns>.svc.<domain>` | The same, fully qualified. The second is also the name the operator verifies on every connection to its pods (ADR-058). |
 | `*.<cluster>-headless.<ns>.svc.<domain>` | Every pod's own name — used by the operator and by syncrepl between pods. |
 | Node IPs | Only if you reach slapd through a NodePort. |
 | Peer-reachable addresses | Cross-site: whatever the peers connect to (ADR-016 pod IPs, or Multus addresses). |

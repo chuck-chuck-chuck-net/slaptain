@@ -190,10 +190,15 @@ func (r *SlapdDatabaseReconciler) gatherWitnesses(
 	rootDN, rootPW string,
 ) {
 	suffix := sd.Spec.Suffix
+	// Local witnesses are pods of this cluster: the control channel (ADR-058).
 	readLocal := func(name, headless string) witnessReading {
-		uri := fmt.Sprintf("%s://%s.%s.%s.svc.%s:%d",
-			schemeLDAP, name, headless, sc.Namespace, r.ClusterDomain, ldapContainerPort)
-		return readWitness(ctx, name, uri, suffix, []string{rootDN}, rootPW)
+		host := fmt.Sprintf("%s.%s.%s.svc.%s", name, headless, sc.Namespace, r.ClusterDomain)
+		conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
+		if err != nil {
+			return witnessReading{Name: name}
+		}
+		defer closeConn(ctx, conn)
+		return readWitnessOnConn(conn, name, host, suffix, []string{rootDN}, rootPW)
 	}
 
 	// Local: every other ordinal below spec.replicas whose data PVC exists. A
@@ -310,13 +315,21 @@ func dataRootDN(sd *ldapv1alpha1.SlapdDatabase) string {
 // mesh, a database being added exists at one site before the others, and its
 // replication identity with it, so a failed bind there could not be told from
 // a wrong password. Only a pod that serves the suffix is bound to and read.
+//
+// readWitness dials a remote (cross-site) witness by URI; a local witness is
+// dialled over the control channel and read with readWitnessOnConn.
 func readWitness(ctx context.Context, name, uri, suffix string, bindDNs []string, bindPW string) witnessReading {
 	conn, err := dialCSN(uri, strings.HasPrefix(uri, schemeLDAPS+"://"))
 	if err != nil {
 		return witnessReading{Name: name}
 	}
 	defer closeConn(ctx, conn)
+	return readWitnessOnConn(conn, name, uri, suffix, bindDNs, bindPW)
+}
 
+// readWitnessOnConn is readWitness on an open connection; where names the
+// server in error text.
+func readWitnessOnConn(conn *ldap.Conn, name, where, suffix string, bindDNs []string, bindPW string) witnessReading {
 	root, err := conn.Search(ldap.NewSearchRequest(
 		"", ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 5, false,
 		"(objectClass=*)", []string{"namingContexts"}, nil,
@@ -327,7 +340,7 @@ func readWitness(ctx context.Context, name, uri, suffix string, bindDNs []string
 	if !servesSuffix(root.Entries[0].GetEqualFoldAttributeValues("namingContexts"), suffix) {
 		return witnessReading{Name: name, Answered: true}
 	}
-	csns, err := readCSNOnConn(conn, uri, suffix, bindDNs, bindPW)
+	csns, err := readCSNOnConn(conn, where, suffix, bindDNs, bindPW)
 	return witnessFrom(name, csns, err)
 }
 

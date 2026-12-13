@@ -3,10 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
-	"time"
 
 	ldap "github.com/go-ldap/ldap/v3"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -125,15 +123,11 @@ func (r *SlapdClusterReconciler) reconcilePodTunables(
 	host, configPW string,
 	sc *ldapv1alpha1.SlapdCluster,
 ) error {
-	addr := host + ":" + strconv.Itoa(int(ldapContainerPort))
-	conn, err := ldap.DialURL("ldap://"+addr,
-		ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}),
-	)
+	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", addr, err)
+		return err
 	}
 	defer closeConn(ctx, conn)
-	conn.SetTimeout(ldapRequestTimeout)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
 		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)

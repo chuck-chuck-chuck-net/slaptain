@@ -1517,18 +1517,13 @@ func (r *SlapdClusterReconciler) checkLocalCSNConvergence(
 ) localVerdict {
 	log := logf.FromContext(ctx)
 	headlessSvc := sc.Name + "-headless"
-	tlsEnabled := sc.Spec.LDAP.TLS.Enabled
-	port := ldapContainerPort
-	if tlsEnabled {
-		port = ldapsContainerPort
-	}
 
 	var readings []csnReading
 	for i := int32(0); i < sc.Spec.Replicas; i++ {
 		host := fmt.Sprintf("%s-%d.%s.%s.svc.%s", sc.Name, i, headlessSvc, sc.Namespace, r.ClusterDomain)
 		podName := fmt.Sprintf("%s-%d", sc.Name, i)
 		for _, db := range dbInfos {
-			csns, err := queryContextCSN(ctx, host, port, tlsEnabled, db.suffix, db.bindDNs, db.bindPW)
+			csns, err := r.readOwnPodCSN(ctx, sc, host, db)
 			if err != nil {
 				log.V(1).Info("local CSN query failed", "pod", host, "suffix", db.suffix, "err", err)
 				readings = append(readings, csnReading{
