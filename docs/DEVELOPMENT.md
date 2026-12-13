@@ -460,6 +460,218 @@ Behaviour-preserving refactors under green tests need no new red.
 
 ---
 
+## File by file
+
+What each top-level file and directory holds; `tests/` is described in `tests/CLAUDE.md` and `tests/README.md`.
+
+```
+```
+.
+├── Makefile                        # Root build targets (see Makefile Targets below)
+├── CHANGELOG.md                    # Per-tag release notes; publish.yml prepends the matching `## v<tag>` section. No section = a release with no notes
+├── .github/workflows/              # CI: test / lint / codeql / security on every push; publish-main (sha-<hash> images
+│                                   # on main) and publish (v* tag → images, charts, slctl binaries, CRD bundle, release);
+│                                   # publish-dev / cleanup-dev: branch-tagged images for PRs labelled `dev images` (ADR-046)
+├── hack/verify-generated.sh        # The generated-files drift check behind `make verify-generated`
+├── lab.yaml.sample                 # Lab config schema for tests/e2e.sh (real lab.yaml is gitignored)
+├── CLAUDE.md
+├── docs/
+│   ├── BOOTSTRAP.md                # Cluster bootstrap internals (init container + operator phases)
+│   ├── DEVELOPMENT.md              # Dev guide: prerequisites, builds, operator loop, e2e cycle, debugging
+│   ├── ONBOARDING.md               # Team onboarding: LDAP concepts, operator model, credential model
+│   ├── demo/                       # Copy-paste walkthrough (deploy, scale-up, backup, restore) + its manifests
+│   ├── MIGRATION-PLAN.md           # Phased plan for replacing a legacy OpenLDAP with slaptain
+│   ├── MIGRATION-LEGACY-SOURCE.md  # Source-side (legacy slapd) prep for hot migration
+│   ├── BACKUP.md                   # S3 backup/restore user guide (ADR-014)
+│   ├── SLAPD-BEHAVIOUR.md          # USER guide (ADR-052): what slaptain inherits from slapd — each behaviour, why slapd does it, and whether slaptain configures, documents or (experimentally) mitigates it
+│   ├── MONITORING.md               # What slaptain exposes to Prometheus (both surfaces), the measured join keys, and what it still cannot tell you (ADR-033)
+│   ├── VERSIONING.md               # Where the `v` goes: git tags only; images/charts/appVersion bare
+│   ├── VERIFYING-IMAGES.md         # USER guide (ADR-054): cosign verify with the workflow identity, the SBOM and provenance of a pulled image, pinning by digest
+│   ├── ITS-9398-REPRODUCTION.md    # Upstream-facing: the permanent stale-cookie loop on 2.7.1, in pure slapd terms
+│   ├── ITS-9398-HANDLING.md        # How the ecosystem copes (it doesn't), and our 8 mitigation options
+│   │                               #   its9398/repro.sh = podman 2-node repro (upstream-facing);
+│   │                               #   its9398/its9398.sh = diagnose|heal|break against a slaptain mesh
+│   ├── its9398/                    # Runnable repro + controls: write, write, SIGKILL, start (podman; no k8s)
+│   ├── TLS.md                      # Certificates: where they come from, and how clients come to trust them (ADR-029)
+│   ├── TUNING.md                   # Tuning & sizing guide: defaults, placement classes, lab→prod sizing (ADR-024). Owns WHERE each half of olcAccessLogPurge lives and the string→object migration; points at PURGE-ROTATION.md for everything operational
+│   ├── WRITE-ENDPOINT.md           # USER guide (ADR-055): the single writer — `spec.singleWriter`, how the writer is chosen and moves, the re-dial contract, per-site scope, composing with the rotation
+│   ├── PURGE-ROTATION.md           # USER guide (ADR-037): the client-side precondition FIRST, then how to turn the rotation on, the sizing arithmetic (capacity condition, P = w·n·t/r, the lead window τ < d < t − P and how it closes as the write rate rises), what to observe, and the limits
+│   ├── PLACEMENT.md                # USER guide (ADR-043): where a cluster's pods land. The generated per-fleet spread and why `ScheduleAnyway`; the `DoNotSchedule`-plus-bound-local-PV deadlock; absent (generated default) vs `[]` (none) and why that needs a `*[]T`; and why cross-fleet separation is NOT expressible as a spread, with its `N >= n_w + n_r` bound
+│   ├── DEBUG-IMAGES.md             # slapd:<tag>-debug / -asan: diagnostic image variants for heap corruption
+│   ├── OPENLDAP-VERSIONS.md        # Dual 2.7/2.6 image pairs, tag scheme, 2.6→2.7 migration runbook (ADR-021)
+│   ├── BACKUP-PLAN.md              # ADR-014 implementation breakdown (phases)
+│   ├── PURGE-ROTATION-PLAN.md      # ADR-037 implementation breakdown: per-pod purge phases + the rotating write endpoint
+│   ├── AUTHORSHIP-GATE-PLAN.md     # ADR-036 implementation breakdown: born read-only, witnesses, init/restore stamps, the hand release
+│   ├── INTERRUPTED-REFILL-PLAN.md  # ADR-036 amendment 2026-12-11 breakdown: refill marker, hold ACL, noSync while held, e2e
+│   ├── adr036-refill/              # Upstream-facing podman repro: a multi-provider node stopped mid-refill (plain 2.7.2, arms base/acl/marker)
+│   ├── RELEASE-PLAN.md            # 0.4.0 and the three releases after it: what ships when, what blocks what, and the branches still unmerged (written 2026-10-22, NOT executed)
+│   ├── MULTI-SITE.md               # USER guide: the mesh model, the invariants, a multi-site install (ADR-028)
+│   ├── MESH-PLAN.md                # ADR-028 implementation breakdown (7 phases, all landed)
+│   ├── IMAGE-SUPPLY-CHAIN-PLAN.md  # ADR-054 implementation breakdown: dpkg records + SBOM gate, attestations + signing in CI, the user docs
+│   ├── WATCH-NAMESPACES-PLAN.md    # ADR-053 implementation breakdown: watched namespaces, generated chart RBAC
+│   ├── BACKLOG.md                  # Cross-cutting tech debt (e.g. lint debt, e2e framework gaps)
+│   └── adrs/
+│       ├── adr-001-double-reconcile-runs.md
+│       ├── adr-002-cn-config-node-local-operator-managed.md
+│       ├── adr-003-operator-owns-syncrepl.md
+│       ├── adr-004-multi-resource-crd-architecture.md
+│       ├── adr-005-slapddatabase-cleanup-policy.md
+│       ├── adr-006-schema-lifecycle.md
+│       ├── adr-007-multus-replication-network.md
+│       ├── adr-008-csn-monitoring-credentials.md
+│       ├── adr-009-slapduser-lifecycle.md
+│       ├── adr-010-replication-modes.md
+│       ├── adr-011-hot-migration-topology.md
+│       ├── adr-012-seed-and-lifecycle.md
+│       ├── adr-013-defer-hot-database-management.md
+│       ├── adr-014-s3-backup-restore.md
+│       ├── adr-015-cluster-dns-domain.md
+│       ├── adr-016-pod-routed-cross-cluster-replication.md
+│       ├── adr-017-bare-integer-serverid.md
+│       ├── adr-018-pvc-deletion-leases.md
+│       ├── adr-019-per-database-accesslog.md
+│       ├── adr-020-accesslog-access-control.md
+│       ├── adr-021-openldap-2.7-dual-images.md
+│       ├── adr-022-syncprov-sessionlog.md
+│       ├── adr-023-rolling-replacement.md
+│       ├── adr-024-tunable-placement.md
+│       ├── adr-025-single-creator-seed-glue-suffix.md
+│       ├── adr-026-shared-cn-config-state.md
+│       ├── adr-027-node-local-replication-identity.md
+│       ├── adr-028-mesh-scoped-vs-site-scoped.md
+│       ├── adr-029-tls-on-by-default-and-legible-certs.md
+│       ├── adr-030-readiness-means-slapd-answers.md
+│       ├── adr-031-rid-coordinates.md
+│       ├── adr-032-cross-site-link-count.md
+│       ├── adr-033-three-monitoring-surfaces.md
+│       ├── adr-034-startup-only-configuration.md   # superseded by ADR-056
+│       ├── adr-035-adrs-conflict.md
+│       ├── adr-036-authorship-recovery-gate.md
+│       ├── adr-037-purge-off-the-write-path.md
+│       ├── adr-038-delta-syncrepl-is-what-we-build.md
+│       ├── adr-039-two-tiers-of-support.md
+│       ├── adr-040-data-plane-image-identity.md
+│       ├── adr-041-startup-volume-format-diagnosis.md
+│       ├── adr-043-pod-placement.md
+│       ├── adr-044-label-filtered-cache.md
+│       ├── adr-045-data-db-syncprov-checkpoint.md
+│       ├── adr-046-dev-images-from-branches.md
+│       ├── adr-047-ci-architecture.md
+│       ├── adr-048-slapd-open-file-limit.md
+│       ├── adr-052-conservative-and-experimental-upstream-ownership.md
+│       ├── adr-053-watched-namespaces.md
+│       ├── adr-054-image-supply-chain.md
+│       ├── adr-055-single-writer-endpoint.md
+│       └── adr-056-journal-session-log-at-pod-start.md
+├── charts/
+│   ├── operator/                   # Helm chart for deploying the operator itself
+│   │   ├── crds/                   # CRD YAML (synced from operator/config/crd/bases/ via make operator-manifests)
+│   │   ├── files/manager-role.yaml # GENERATED copy of operator/config/rbac/role.yaml (make operator-manifests);
+│   │   │                           # templates/clusterrole.yaml renders its rules from it (ADR-053)
+│   │   └── templates/              # deployment, RBAC, serviceaccount, metrics, networkpolicy;
+│   │                               # manager-rolebinding.yaml = one RoleBinding per `watchNamespaces` entry,
+│   │                               # rendered INSTEAD of clusterrolebinding.yaml (ADR-053)
+│   ├── slapd/                      # Helm chart deploying a SlapdCluster CR (operator required),
+│   │                               # plus optional `databases:`/`schemas:` (empty by default)
+│   ├── slapd-mesh/                 # Helm chart deploying a whole multi-site mesh: SlapdMesh + SlapdCluster
+│   │                               # + databases + schemas, applied IDENTICALLY at every site (ADR-028)
+│   └── slapd-toolkit/              # Persistent debug pod (ldap-utils, python3, ldap3) wired to operator-managed Secrets
+├── images/
+│   ├── openldap-deb/               # Vendored Debian packaging fork → OpenLDAP 2.7.1 .debs (ADR-021)
+│   ├── slapd/Containerfile         # slapd runtime image (OpenLDAP 2.7.1; Containerfile.ol26 = legacy 2.6)
+│   ├── slapd-init/Containerfile    # Bootstrap init container image (2.7.1; Containerfile.ol26 = legacy 2.6)
+│   ├── slapd-toolkit/Containerfile # Toolkit image (ldap-utils, python3, pyyaml, ldap3)
+│   ├── slapd-exporter/Containerfile # Exporter sidecar image (static binary, distroless/static; own version line)
+│   └── operator/Containerfile      # Operator image (multi-stage, distroless/static; /manager only)
+├── scripts/                        # Mesh bootstrap, all reading lab.yaml, all with --dry-run
+│   ├── mesh-derive-topology.sh     # lab.yaml → the chart's mesh: block (pure; stdout)
+│   ├── mesh-share-credentials.sh   # one credential set per database, IDENTICAL per site (ADR-008)
+│   ├── mesh-establish-trust.sh     # a cert per site, then every site's CA to the others (ADR-007)
+│   ├── mesh-authorize-peers.sh     # RBAC + one kubeconfig Secret per ordered site pair
+│   ├── image-tag.sh                # the one tag derivation (main `v*` and `exporter/v*` streams), shared by Makefile and e2e.sh
+│   └── branch-slug.sh              # a branch name as a dev image tag, shared by publish-dev.yml and cleanup-dev.yml (ADR-046)
+├── monitoring/                     # Monitoring deployment inputs — off-the-shelf only (ADR-033 Surface 1)
+│   ├── kube-state-metrics-values.yaml      # CRS config; applied IDENTICALLY at every site
+│   ├── kube-prometheus-stack-values.yaml   # applied at EVERY site; that site's Prometheus scrapes only that site (ADR-033 2026-10-09)
+│   ├── prometheus-rules.yaml               # alert rules; fuses differ per condition REASON
+│   ├── gateway.yaml                        # Gateway API front door — ONE Gateway PER APP (a merged
+│   │                                       # catch-all route splits requests across both backends)
+│   ├── dashboards/slaptain-mesh.json       # Grafana dashboard (the JSON is the source of truth)
+│   └── demo/                               # reversible fault injection; the parameter is substituted
+│       ├── blackout.yaml                   # a site dark to inbound LDAP incl. its own operator (VERIFIED)
+│       └── cut-inbound.yaml                # one-directional cut via CiliumNetworkPolicy (unverified)
+├── exporter/                       # slapd exporter sidecar (own Go module: cmd/slapd-exporter, internal/slapdexporter) — knows slapd, never slaptain (ADR-033)
+├── operator/                       # kubebuilder v4 Go operator (own Go module)
+│   ├── api/v1alpha1/
+│   │   ├── slapdcluster_types.go   # SlapdCluster CRD (+ Restoring phase, status.restore — ADR-014)
+│   │   ├── slapddatabase_types.go  # SlapdDatabase CRD (+ bootstrapFrom, restoreApplied)
+│   │   ├── slapdschema_types.go    # SlapdSchema CRD
+│   │   ├── slapdmesh_types.go      # SlapdMesh CRD — the site inventory a SlapdCluster resolves meshRef against (ADR-028)
+│   │   ├── slapdbackup_types.go    # SlapdBackup + SlapdScheduledBackup CRDs + shared S3StorageSpec (ADR-014)
+│   │   ├── slapdscheduledbackup_types.go
+│   │   └── zz_generated.deepcopy.go
+│   ├── internal/controller/
+│   │   ├── slapdcluster_controller.go
+│   │   ├── slapdcluster_restore.go # bootstrapFrom restore state machine (ADR-014 Phase 5)
+│   │   ├── slapddatabase_controller.go
+│   │   ├── slapdschema_controller.go
+│   │   ├── slapdbackup_controller.go        # on-demand backup → co-located Job
+│   │   ├── slapdscheduledbackup_controller.go # cron + retention
+│   │   ├── backup_job.go           # backup Job builder (slapcat→gzip→S3)
+│   │   └── restore_job.go          # restore Job builder (download→wipe→slapadd)
+│   ├── config/
+│   │   ├── crd/bases/              # Generated CRD YAML
+│   │   ├── rbac/role.yaml          # Generated RBAC ClusterRole
+│   │   └── samples/
+│   │       └── ldap_v1alpha1_slapdcluster.yaml
+│   ├── cmd/main.go
+│   ├── go.mod                      # module: github.com/chuck-chuck-chuck-net/slaptain/operator
+│   └── Makefile                    # kubebuilder-generated (generate, manifests, run, …)
+```
+
+## Makefile targets
+
+The full list of root targets (the root `CLAUDE.md` keeps the daily ones).
+
+| Target | Effect |
+|---|---|
+| `make all` | Build all images (2.7 slapd pair, `-ol26` 2.6 pair, toolkit, operator, slapd-exporter) |
+| `make build-init` | Build slapd-init image |
+| `make build-slapd` | Build slapd image |
+| `make build-operator` | Build operator image (build context = repo root) |
+| `make build-exporter` | Build the slapd-exporter image at `EXPORTER_IMAGE_TAG` (its own tag stream) |
+| `make push` | Build + push all seven images (both slapd pairs, toolkit, operator at `IMAGE_TAG`; slapd-exporter at `EXPORTER_IMAGE_TAG`) |
+| `make show-tag` | Print the git tag and the image/chart versions derived from it (`v0.2.1` → image `0.2.1`, chart `0.2.1`), and the exporter stream's (`exporter/v0.1.0` → image `0.1.0`) |
+| `make helm-lint` | Lint all four published charts and render each in the shapes users install (operator with Multus/metrics/NetworkPolicy on, operator confined to two `watchNamespaces`, slapd with the persistent fixture values, the mesh from its three-site example). CI's chart gate and the release's pre-push check |
+| `make verify-generated` | Regenerate CRDs/RBAC/deepcopy and fail if any checked-in copy (incl. `charts/operator/crds/` and `charts/operator/files/`) drifts — `hack/verify-generated.sh`. CI's generated-files gate |
+| `make build-slapd-debug` / `build-slapd-asan` | Build a diagnostic slapd variant (`:<tag>-debug` = release-identical binaries + detached debug info + glibc heap checking; `:<tag>-asan` = AddressSanitizer). Each needs its own package build. Deliver with `import-slapd-debug`/`push-slapd-debug` (or `-asan`); deploy by pinning `spec.images.slapd.tag` ALONE — unlike `-ol26`, the init image stays on the plain tag. Never in `all`/`push`, never in a chart. See `docs/DEBUG-IMAGES.md` |
+| `make build-ol2616` / `make import-ol2616` | Build / CRI-import the **experimental** 2.6.16 forward-port pair (`:<tag>-ol2.6.16-slaptain`): upstream 2.6.16, vendored Debian packaging, both local patches. Internal use only — never in `all`/`push`, never in a chart, not a selector cell. Three build args over the ordinary 2.7 Containerfile (`OPENLDAP_VERSION`, `OPENLDAP_PKG_VERSION`, `SLAPTAIN_PATCH_LIST`), so it shares that file's gates rather than duplicating them |
+| `make build-ol26` / `make import-ol26` | Build / CRI-import the legacy 2.6 slapd+init pair (`:<tag>-ol26`, ADR-021) |
+| `make operator-generate` | Run `make generate` in `operator/` (regenerates deepcopy) |
+| `make operator-manifests` | Run `make manifests` in `operator/`, then sync CRD to `charts/operator/crds/` and the role to `charts/operator/files/manager-role.yaml` |
+| `make operator-sync-crd` | Copy CRD from `operator/config/crd/bases/` to `charts/operator/crds/` |
+| `make operator-sync-rbac` | Copy `operator/config/rbac/role.yaml` to `charts/operator/files/manager-role.yaml`, from which the chart's ClusterRole renders its rules (ADR-053) |
+| `make operator-crd-apply` | `kubectl apply --server-side` the CRDs from `operator/config/crd/bases/` (Helm only installs `crds/` on first `install`, never on `upgrade`) |
+| `make operator-helm-install` | `helm upgrade --install slaptain ./charts/operator` (depends on `operator-crd-apply`, so a new/changed CRD lands on upgrade too). Lab loop: `make operator-helm-install CONTEXT=<context> GIT_TAG=<tag>`. `SITE_NAME=<site>` sets the operator's mesh site identity (ADR-028 §4) — needed to walk `docs/MULTI-SITE.md` against a local build, since `make <target> --set …` cannot work (make parses `--set` itself); `HELM_ARGS=…` passes anything else through |
+| `make operator-helm-uninstall` | Uninstall the operator Helm release |
+| `make gencert` | Generate self-signed TLS cert via `tests/gencert.sh` |
+| `make helm-deploy` | Full pipeline: `deliver` + `gencert` + `cluster-helm-install` |
+| `make cluster-helm-install` | `helm upgrade --install slapd ./charts/slapd` |
+| `make mesh-helm-install` | `helm upgrade --install ldap ./charts/slapd-mesh` at one site, from the working tree — the local-build counterpart of `docs/MULTI-SITE.md` step 7. `MESH_RELEASE`/`MESH_NAMESPACE`/`MESH_VALUES` override the release, namespace and values files; loop it over `CONTEXT` for the whole mesh. Pins no image on purpose: the chart leaves `cluster.images` empty so the operator defaults both data-plane images to its own tag |
+| `make mesh-helm-uninstall` | Uninstall that release |
+| `make cluster-helm-uninstall` | Uninstall the slapd Helm release |
+| `make testing-apply` | `kubectl apply` test resources (SlapdDatabase, SlapdSchema, Secrets) |
+| `make testing-delete` | `kubectl delete` test resources |
+| `make toolkit-install` | `helm upgrade --install toolkit ./charts/slapd-toolkit` (debug pod), image pinned to `GIT_TAG` |
+| `make charts-package` | Package every chart in `PUBLISH_CHARTS` (operator, slapd-mesh, slapd, slapd-toolkit) into `.charts/`, with `--version`/`--app-version` from the git tag |
+| `make charts-push` | Push all packaged charts to `$(CHART_REGISTRY)` (`helm registry login` first) |
+| `make operator-chart-package` / `make operator-chart-push` | The operator chart alone (same mechanism) |
+| `make toolkit-uninstall` | Uninstall the toolkit Helm release |
+| `make e2e-run` | Run Ginkgo e2e tests in `tests/e2e/` (requires NodePort cluster pre-deployed) |
+| `make e2e-multisite CONTEXTS="c1 c2"` | All-in-one multi-site e2e cycle via the unified `tests/e2e.sh` |
+| `make e2e-external-replication` | Run cross-cluster external replication tests (E2E_EXTERNAL_REPL=1) |
+| `make monitoring-install` | Site-local monitoring (ADR-033 2026-10-09), run per `CONTEXT`: kube-prometheus-stack (pinned `MONITORING_STACK_VERSION`, + rules + dashboard), then kube-state-metrics (pinned `MONITORING_KSM_VERSION`, ClusterIP + ServiceMonitor). Then the operator with `metrics.enabled`, `metrics.serviceMonitor.enabled`, `slapdPodMonitor.enabled` — for an already-installed operator via `helm upgrade --reuse-values`, never `make operator-helm-install` (it swaps in this checkout's image and rolls every slapd pod). No site scrapes another; there is no `site` label. `monitoring-ksm-install`, `monitoring-stack-install`, `monitoring-rules-apply`, `monitoring-dashboard-apply` and `monitoring-rules-test` (promtool) remain as parts |
+
 ## Which document answers what
 
 | Document | Answers |

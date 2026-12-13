@@ -226,7 +226,7 @@ radius:
 
 This section explains how the three (or N) slapd nodes find each other and set up replication.
 If you are not familiar with LDAP replication concepts, read the
-[Replication Model](CLAUDE.md#replication-model) section of CLAUDE.md first.
+[replication architecture](../operator/CLAUDE.md#replication-architecture-the-phase-2-design-record) section of `operator/CLAUDE.md` first.
 
 ### What "N-way multi-master mirrormode" means in practice
 
