@@ -32,9 +32,8 @@ against any store.
   `transfermanager` (`UploadObject`, `GetObject`), which splits a large dump into
   parts. A store or a backup pipeline that accepts only single-request uploads,
   or a bucket policy that forbids multipart, fails on large dumps and works on
-  small ones, which is the worst way to find out. Wanted: a way to force a single
-  `PutObject`, with the store's single-request limit as the stated bound, and a
-  clear error when a dump exceeds it.
+  small ones, which is the worst way to find out. Wanted: bounded parts (requirement 4
+  below), so no object depends on the dump's size.
 
 Also worth stating: the object layout (`<prefix>/<cluster>/<database>/<timestamp>.ldif.gz`)
 is a contract once something other than slaptain reads the bucket (a retention
@@ -64,10 +63,28 @@ the "before designing" questions this issue started with.
    per-bucket KMS key by default. Whether a writer must also send
    `x-amz-server-side-encryption: aws:kms` (and a key id) is untested, so both
    should be settable. A reader may need the same setting to avoid `BadDigest`.
-4. **Single-request upload is enough.** The single-PUT limit is 5 GB (decimal);
-   multipart is allowed but needs an extra KMS permission per part. Gzipped
-   dumps are expected far below 5 GB. A dump above the limit must fail with an
-   error naming the limit.
+4. **Split the dump into bounded parts; never depend on one object fitting.**
+   The single-PUT limit is 5 GB (decimal). Multipart is allowed but needs an
+   extra KMS permission per part, and does not remove the limit end to end: the
+   platform's copier writes every object into the recovery account as one
+   request of at most 5 GB. A comparable directory measured 3.58 GB of LDIF and
+   0.8 GB gzipped, so one object would fit today, with no guarantee for the
+   largest directory after growth, and the failure would show only there.
+   Decided 2026-12-13:
+   - the backup writes `…/<timestamp>/part-NNNN.ldif.gz`, each part at most a
+     configurable size (default about 1 GiB), each uploaded as one request;
+   - each part is a complete gzip stream, so the concatenated parts are a valid
+     gzip file of the whole LDIF (`cat part-* | gunzip`) with no special tools;
+   - a manifest is written last: part count, sizes, sha256 per part, entry
+     count. A restore refuses a set with no manifest or a checksum mismatch,
+     which also catches a backup interrupted halfway (today that is one
+     truncated object, indistinguishable from a complete one);
+   - each part is uploaded and deleted from staging as soon as it is written,
+     so the staging volume needs about one part of space, not the whole dump;
+   - a restore still reads today's single-object backups.
+   Open for the design (an ADR-014 amendment): whether the split form becomes
+   the default or stays opt-in, since it changes what other readers of the
+   bucket see.
 5. **The object layout is read by others.** The platform's backup writer copies
    every object younger than a cut-off into a recovery account, selecting by
    age, not name, so `<prefix>/<cluster>/<database>/<timestamp>.ldif.gz` works
@@ -89,7 +106,8 @@ Still unknown: the production dump size per database.
 
 Done when: a backup and a restore run against a store with credentials from a
 `credential_process` (or temporary credentials with a session token),
-virtual-hosted addressing and single-request upload, each an opt-in field whose
-unset value is byte-identical to today; e2e covers at least the addressing and
-upload switches against versitygw; `docs/BACKUP.md` describes all three and the
+virtual-hosted addressing and the split layout with its manifest; a restore
+refuses a set with a missing manifest or a damaged part, red first; a restore of
+a single-object backup still works; e2e covers the addressing switch and the
+split layout against versitygw; `docs/BACKUP.md` describes all of it and the
 layout contract.
