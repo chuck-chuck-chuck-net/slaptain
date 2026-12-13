@@ -1047,3 +1047,14 @@ The e2e spec that asserted the default-deny is replaced by its inverse: a
 backup restores onto a replicated target with a different
 `replication-password`, and each restored pod accepts the node-local identity
 with the target's password.
+
+## Amendment 2026-12-13: corrections
+
+- Amendment 2026-09-12, "The backup controller now reads `contextCSN` from the source pod
+  over LDAP, binding as `cn=replication,<suffix>`", and amendment 2026-09-13, the
+  `SourceSuffixHealthy` probe "as `cn=replication` (ADR-008)": both bind as the node-local
+  `cn=repl-<db>,cn=slaptain-auth` with the database's replication password since ADR-027
+  step 4 (`operator/internal/controller/slapdbackup_controller.go:360-370`, bind DNs from
+  `replidentity.go:90`). The legacy entry is neither created nor granted.
+- Amendment 2026-06-09, the replication-password check on `cn=replication`: removed by the
+  2026-12-01 amendment above; that text is history.

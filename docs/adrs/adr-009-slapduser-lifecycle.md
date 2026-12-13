@@ -253,3 +253,13 @@ then can SlapdUser entries be added).
 - ADR-006: Schema lifecycle, additive-only (objectClass references depend on this)
 - ADR-008: CSN monitoring uses replication bind credentials (drift across pods is
   observable via the same machinery)
+
+## Amendment 2026-12-13: corrections
+
+- Context, "slaptain creates exactly one such user automatically:
+  `cn=replication,<suffix>`": since ADR-027 step 4 (2026-12-01) slaptain creates no
+  service user in the data tree. The replication identity is
+  `cn=repl-<db>,cn=slaptain-auth`, an entry in a per-pod, never-replicated auth database,
+  converged from the database's Secret; the legacy entry is neither created nor granted
+  (`operator/internal/controller/slapddatabase_controller.go:572-575`,
+  `replidentity.go:29-38`). Every service user is therefore the deployer's.

@@ -23,11 +23,11 @@ upgrade safe; #65 (an operator upgrade rolls every pod) and #45 (an unhealthy po
 blocks its own replacement) are the other two, and ADR-041 says explicitly that
 it does not fix #45.
 
-**Blocked on #108 item 3:** ADR-040's 2026-10-23 amendment chooses `slaptest`
-without `-u` for the same check and rejects reading the meta page, the opposite
-of ADR-041. Settle which ADR stands, from the code each would need and the four
-answers ADR-041 requires (match / mismatch / unknown version / no magic), before
-building.
+**The instrument is ADR-041's** (settled 2026-12-13, #108 item 3). ADR-040's
+2026-10-23 amendment recorded `slaptest` without `-u` as "the first proposal";
+ADR-041 considered it and rejected it as the mechanism, because it answers
+whether a volume opens, not why not, relays back-mdb's misleading message, and
+creates an environment on a fresh volume. ADR-040 now carries a pointer.
 
 Done when: the init container refuses a certain mismatch with a message naming
 both formats and records the other three readings; the image build derives its

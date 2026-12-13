@@ -385,3 +385,12 @@ the observation that `w` in `monitorConnectionMask` does not separate a dead
 peer from a slow one, and the `syncprov_qplay` reason why a live but slower
 peer costs a pause only one change.
 
+## Amendment 2026-12-13: corrections
+
+- Decision, the default ACL "from the init container's `slapd.conf` template",
+  `access to * by dn.exact="cn=replication,<domain>" read`: the init container writes no
+  data-database ACL today (`images/openldap/init/bootstrap.sh` has none), and
+  `cn=replication,<suffix>` was retired at ADR-027 step 4 (its 2026-12-01 amendment). The
+  operator prepends `to * by dn.exact="cn=repl-<db>,cn=slaptain-auth" read by * break` to
+  every replicated data database (`operator/internal/controller/replidentity.go:60-62`);
+  the identity is node-local and converged from the database's Secret.

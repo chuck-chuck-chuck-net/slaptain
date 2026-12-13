@@ -1,6 +1,6 @@
 # ADR-055: A single writer, held by one pod until that pod cannot take writes
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): shipped in v0.7.0; e2e `single_writer_test.go` green in the v0.7.0 three-site run (132/0). One writer per site; a mesh-wide writer stays open.
 **Date:** 2026-12-08
 
 ## Decision as it stands (2026-12-13)
@@ -24,7 +24,7 @@ reasons and the history.
 - **Rejected:** a hand-written Service (outage when pod-0 goes, blind to the
   hold); a `Pinned` rotation mode; holding on the declared pod; return-to-home;
   a mesh-wide writer (needs an external consensus store).
-- **Status:** built on the rotation's code; failover measured on a single site.
+- **Status:** Accepted 2026-12-13 (was Proposed): shipped in v0.7.0; e2e `single_writer_test.go` green in the v0.7.0 three-site run (132/0). One writer per site; a mesh-wide writer stays open.
 - **Open:** a mesh-wide writer; the same-count NotReady case is reasoned only.
 - **Related:** ADR-013, ADR-026, ADR-028, ADR-030, ADR-035 to ADR-039.
 

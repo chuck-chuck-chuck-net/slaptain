@@ -15,7 +15,7 @@ reasons and the history.
 
 - **Tags are `<slaptain>-ol<openldap>[-slaptain]`** for `slapd` and
   `slapd-init`, the OpenLDAP part derived from `debian/changelog`; the
-  unsuffixed tag is the pure build, the patched pair `<tag>-ol2.7.1-slaptain`.
+  unsuffixed tag is the pure build, the patched pair `<tag>-ol2.7.2-slaptain`.
 - **A cluster selects, it does not spell a tag:**
   `spec.images.select.{storageFormat,flavour}`, default `lmdb1.0` + `pure`,
   drives both images through one resolver (`dataPlaneImage`, Jobs included),
@@ -36,8 +36,9 @@ reasons and the history.
   mesh-validated (cycle B, 109/2). The pure flavour fails `PurgeOnly` and
   passes `WriteOnly`.
 - **Open:** the 2.6 line still uses `-ol26`/`-ol26src`; the volume preflight
-  (decision 5) is not built; the e2e fixture pins tags, so the suite does not
-  exercise the selector; 2.6 volume under 2.7 image unmeasured.
+  (decision 5) is not built, and its instrument is ADR-041's meta-page read, not
+  `slaptest`; the selector's e2e (`image_selector_test.go`) checks the pod template
+  only; 2.6 volume under 2.7 image unmeasured.
 - **Related:** ADR-013, ADR-018, ADR-021, ADR-023, ADR-029, ADR-033, ADR-035,
   ADR-037, ADR-039.
 
@@ -750,3 +751,22 @@ selector (the e2e fixture pins tags, so the selector did nothing until they
 were cleared — which also means **the e2e suite does not exercise the selector
 at all**, a coverage gap worth its own entry), and the published default
 reports `2.7.1-0+pure3` where the `slaptain` cell reports `2.7.1-0+slaptain3`.
+
+## Amendment 2026-12-13: corrections
+
+- Amendment 2026-10-23 (decision 5 measured), "The instrument for the preflight is
+  `slaptest` without `-u`": ADR-041, accepted the same day, implements decision 5 and
+  rejects `slaptest` without `-u` as the mechanism (its Option 3: it answers whether the
+  volume opens, not why, and relays slapd's misleading message). The instrument is the
+  init container reading each `data.mdb`'s LMDB magic and format version. ADR-041
+  governs the instrument; this ADR's paragraph is history.
+- Neither preflight is built: `images/openldap/init/` contains no format reader. Tracked
+  as `docs/issues/110`.
+- Same amendment, "the e2e suite does not exercise the selector at all": it does now.
+  `tests/e2e/image_selector_test.go` (label `image-selector`) asserts that an explicit tag
+  beats the selector verbatim, and that, with the pins cleared, `flavour: slaptain` moves
+  both `slapd` and `slapd-init` to the same `-slaptain` tag. It reads the RW StatefulSet
+  template; it does not wait for pods to run on the selected images.
+- Decision as it stands, "the patched pair `<tag>-ol2.7.1-slaptain`": the default line is
+  OpenLDAP 2.7.2 and the patched suffix is `-ol2.7.2-slaptain`
+  (`operator/internal/controller/imageselector.go:32`). The block is corrected.

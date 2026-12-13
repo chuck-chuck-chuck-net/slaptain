@@ -1,6 +1,6 @@
 # ADR-046: Branch images go to a public dev/ path, tagged by branch, and expire
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): built (`publish-dev.yml`, `cleanup-dev.yml`) and in use on labelled pull requests since 2026-12.
 **Date:** 2026-10-29
 
 ## Decision as it stands (2026-12-13)
@@ -21,7 +21,7 @@ reasons and the history.
   on-demand builds; the release packages, another registry owner or an
   external registry; private images; commit tags; no cleanup or age-only
   cleanup; pattern-matched deletion.
-- **Status:** not recorded as built in this ADR.
+- **Status:** Accepted 2026-12-13 (was Proposed): built (`publish-dev.yml`, `cleanup-dev.yml`) and in use on labelled pull requests since 2026-12.
 - **Open:** retention is a starting value; branch charts; fork pull requests
   get no images.
 - **Related:** ADR-040, ADR-047.

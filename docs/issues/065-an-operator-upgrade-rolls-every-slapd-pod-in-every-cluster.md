@@ -40,8 +40,10 @@ rediscovery window per pod per site — with **none** of the gating ADR-023
 specifies for precisely this operation (proceed only while `minAvailable`
 *current* copies survive; wait for `ReplicationConverged`; wait for peer
 rediscovery to settle). The StatefulSet controller's own gate is pod Readiness,
-and Readiness here means "the process exists" — see "The slapd container has no
-`readinessProbe`" above, which makes this roll able to outrun convergence.
+and Readiness means slapd answers LDAP (ADR-030's exec probe), not that the pod
+has converged with its peers, so this roll can still outrun convergence.
+(Corrected 2026-12-13: this text predated ADR-030 and said the slapd container
+had no readiness probe.)
 
 **Wanted:** a decision, then documentation to match it. Three candidates:
 

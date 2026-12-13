@@ -1,6 +1,6 @@
 # ADR-006: Schema Lifecycle and Update Semantics
 
-**Status:** Proposed
+**Status:** Proposed; partly built. A schema is created once, by name; adding elements to an existing schema and reporting a differing definition (`SchemaDrift`) are not built (docs/issues/112).
 **Date:** 2026-04-19
 
 ## Decision as it stands (2026-12-13)
@@ -22,7 +22,7 @@ reasons and the history.
   replaces the JSON blob of `spec.ldap.schemas` (breaking at v1alpha1).
 - **Rejected:** replacing the whole attribute list — dangerous for entries that depend on
   removed definitions.
-- **Status:** the ADR records no implementation or validation of its own.
+- **Status:** Proposed; partly built. A schema is created once, by name; adding elements to an existing schema and reporting a differing definition (`SchemaDrift`) are not built (docs/issues/112).
 - **Related:** ADR-002, ADR-004.
 
 ## Context

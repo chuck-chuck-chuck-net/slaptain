@@ -124,7 +124,8 @@ an issue file links to its GitHub number when there is one.
 | [#105](issues/105-a-failed-database-spec-can-leave-its-database-on-the-fixture.md) | A failed database spec can leave its database on the fixture | open | 2026-12-12 |
 | [#106](issues/106-a-negative-slotsfromwritetopurge-never-reaches-the-write.md) | A negative `slotsFromWriteToPurge` never reaches the write endpoint's fallback walk | open | 2026-12-13 |
 | [#107](issues/107-eleven-adrs-say-proposed-for-decisions-that-read-as-built.md) | Eleven ADRs say Proposed (or validated less than they were) for decisions that read as built | open | 2026-12-13 |
-| [#108](issues/108-four-disagreements-between-adrs-nobody-has-settled.md) | Four disagreements between ADRs, or between an ADR and itself, that nobody has settled | open | 2026-12-13 |
+| [#108](issues/108-four-disagreements-between-adrs-nobody-has-settled.md) | Four disagreements between ADRs, or between an ADR and itself, that nobody has settled | closed | 2026-12-13 |
 | [#109](issues/109-backup-fits-only-static-keys-path-style-and-multipart.md) | Backup and restore fit only static keys, path-style addressing and multipart upload | open | 2026-12-13 |
 | [#110](issues/110-adr-041-volume-format-check-is-accepted-and-not-built.md) | ADR-041's volume-format check is accepted and not built | open | 2026-12-13 |
 | [#111](issues/111-service-accounts-are-not-managed.md) | Service accounts are not managed: no SlapdUser, no rotation from a Secret | open | 2026-12-13 |
+| [#112](issues/112-schemas-are-created-once-by-name-and-never-compared.md) | A SlapdSchema is created once by name and never compared again | open | 2026-12-13 |

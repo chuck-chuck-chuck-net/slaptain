@@ -326,3 +326,14 @@ identity per-pod, so the shared-list self-match bought nothing and coupled boot
 to correct FQDN construction (the ADR-015 crash). `foreignServerIDs` is
 unaffected — it was always collision-validation only and never appeared in
 `olcServerID`. See ADR-017.
+
+## Amendment 2026-12-13: corrections
+
+- "What slaptain provides", "Bind DN `cn=replication,<suffix>` for in-cluster peers", and
+  contract item 1, "slaptain's default `cn=replication,<suffix>`": since ADR-027 step 4
+  (2026-12-01) every slaptain stanza, in-cluster and external, binds by default as the
+  node-local `cn=repl-<db>,cn=slaptain-auth` with that database's replication password
+  (`operator/internal/controller/replidentity.go:52-54`,
+  `slapddatabase_controller.go:2969-2973`). `ExternalPeer.bindDN` and
+  `bindPasswordSecretName` still win verbatim, which is how a foreign source's own
+  account is reached.

@@ -23,7 +23,7 @@ The decision after every amendment below; the sections that follow give the
 reasons and the history.
 
 - **The default slapd is OpenLDAP 2.7, built from a vendored fork of Debian's
-  packaging** (`images/openldap-deb/`): the upstream tarball at a pinned
+  packaging** (now `images/openldap/debian/`): the upstream tarball at a pinned
   sha256, Debian's layout, a `-0+` package revision (never `~`) so a Debian
   package supersedes it, and the libldap ABI delta recorded in the symbols file.
 - **The 2.6 pair stays as `:<tag>-ol26`,** Debian's 2.6, for hot migration and
@@ -257,3 +257,17 @@ written. Anyone re-reading this ADR should know the upgrade did not buy the fix
 it was taken for.
 
 See `docs/ITS-9398-REPRODUCTION.md`.
+
+## Amendment 2026-12-13: corrections
+
+- Decision table, the plain tag `slapd:<tag>` as "2.7.1 (`2.7.1-0+slaptain1`)": since
+  v0.5.0 (ADR-040) the unsuffixed tag is the pure build, and the default line is OpenLDAP
+  2.7.2 (`images/openldap/Containerfile:46`). A pure build reports `2.7.2-0+pure<N>`; the
+  patched pair is `<tag>-ol2.7.2-slaptain` and reports `+slaptain<N>`. The packaging fork
+  moved from `images/openldap-deb/` to `images/openldap/debian/`.
+- Decision, "Standing conclusion: the tripwire guards 2.7 against regression": the
+  2026-10-04 amendment establishes that 2.7 carries the same storm (ITS#9398, fixed in no
+  release), and it was measured red on 2.7.1 after a PVC-loss recovery. The assertion in
+  `tests/e2e/dataloss_recovery_test.go` (at most 50 `sync cookie is stale` lines) is a
+  detector on every version, not a guard that 2.7 passes.
+- The decision block's path is corrected.

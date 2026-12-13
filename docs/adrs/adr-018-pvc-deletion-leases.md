@@ -24,8 +24,10 @@ reasons and the history.
   stack.
 - **Rejected:** documenting the hazard only; a TTL as the mechanism; not
   mounting PVCs (ADR-014's trade-offs); copying Job logs into the CR.
-- **Status:** implemented for restore and backup Jobs; an e2e spec takes a
-  backup and asserts that no terminated pod references a slapd PVC.
+- **Status:** implemented for restore, backup and per-database mkdir Jobs
+  (ADR-013 amendment 2026-09-28); an e2e spec takes a backup and asserts that
+  no terminated pod references a slapd PVC. A scaled-away pod's mkdir Job is
+  left to the TTL (`docs/issues/021`).
 - **Open:** an `slctl inspect` check that flags lease holders is suggested,
   not decided.
 - **Related:** ADR-001, ADR-012, ADR-013, ADR-014.
@@ -253,3 +255,17 @@ pattern:
 - ADR-014 — S3 backup and restore; established the co-located Job pattern and
   Fact 1. Its Executor section's PVC analysis is *extended*, not reversed, by
   this ADR.
+
+## Amendment 2026-12-13: corrections
+
+- The ADR names restore and backup Jobs as the pods it governs and does not mention the
+  third kind. The ADR-013 amendment of 2026-09-28 added a co-located mkdir Job per pod
+  (`<pod>-mkdir-<hash>`) that mounts the pod's data and accesslog PVCs to create a new
+  database's directories. It is reaped under this ADR: on observed success, and on
+  observed failure after the failure summary is read from the Job and its pods (R2);
+  superseded Jobs of the same pod are reaped regardless of state; a 300 s
+  `TTLSecondsAfterFinished` is the R4 backstop (`operator/internal/controller/dirjob.go:47-56`,
+  `:91-106`, `reapSupersededDirJobs` at `:277`).
+- One gap against R1: the reap runs only for pods that still exist, so a scaled-away pod's
+  completed mkdir Job holds that pod's PVCs until the TTL removes it (`docs/issues/021`).
+- The decision block's Status is corrected to include the mkdir Jobs.

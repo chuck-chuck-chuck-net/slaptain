@@ -1,6 +1,6 @@
 # ADR-048: The slapd image sets slapd's open-file limit
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): the launcher is the `ENTRYPOINT` of both slapd images; `TestSlapdContainerKeepsImageEntrypoint` pins the operator side; part of the v0.7.0 three-site run (132/0).
 **Date:** 2026-11-09
 
 ## Decision as it stands (2026-12-13)
@@ -20,7 +20,7 @@ reasons and the history.
 - **Rejected:** containerd's `LimitNOFILE` (the administrator's setting); a
   slapd patch (the pure flavour carries none, ADR-040); an `LD_PRELOAD` shim;
   a Go launcher (needs a Go builder stage).
-- **Status:** Proposed; the kind smoke run is the regression test.
+- **Status:** Accepted 2026-12-13 (was Proposed): the launcher is the `ENTRYPOINT` of both slapd images; `TestSlapdContainerKeepsImageEntrypoint` pins the operator side; part of the v0.7.0 three-site run (132/0).
 - **Open:** `spec.tuning.maxOpenFiles` (ADR-024) may make the value
   configurable; the launcher folds into the planned Go init; why slapd opened
   no listener at a 2^31 limit is unmeasured.

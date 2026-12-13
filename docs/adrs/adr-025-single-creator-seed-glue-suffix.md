@@ -549,3 +549,13 @@ All public. slapd line numbers are from the openldap-2.7.1 release tarball.
 - RFC 4533 — LDAP Content Synchronization (entryUUID as sync identity).
 - OpenLDAP Admin Guide 2.7, Replication:
   <https://www.openldap.org/doc/admin27/replication.html>
+
+## Amendment 2026-12-13: corrections
+
+- Decision 4, the `SourceSuffixHealthy` probe "as `cn=replication` (ADR-008 identity)", and
+  Related, "ADR-008 — the `cn=replication` identity the probes bind with": the backup's
+  suffix probe binds as the node-local `cn=repl-<db>,cn=slaptain-auth` since ADR-027 step 4
+  (2026-12-01) (`operator/internal/controller/slapdbackup_controller.go:360-373`). The
+  `DataPresent` probe on the SlapdDatabase binds as the data rootDN
+  (`slapddatabase_controller.go:2426-2445`). Neither uses `cn=replication,<suffix>`, which
+  is no longer created or granted.

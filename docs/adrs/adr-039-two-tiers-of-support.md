@@ -234,3 +234,12 @@ claimed, and show they are the same one.
 - ADR-021 — the `-ol26` pair, the tier-change candidate.
 - ADR-024 — unset means slaptain's default; a default change is a change to
   every cluster that said nothing, which is a tier-1 obligation.
+
+## Amendment 2026-12-13: corrections
+
+- Consequences, last bullet, "tier 2 has a mechanical definition (not in the charts), so a
+  drifting label is detectable": the Decision rejected that definition, and the first
+  Consequences bullet states what replaced it. Tier 2 is off by default and labelled
+  where it is offered; a chart may expose it. The check is a convention (every tier-2
+  values key defaults to empty or false and its comment names the tier), so a drifting
+  label is a documentation bug no test catches, not something detectable mechanically.

@@ -236,13 +236,14 @@ cluster:
     # is DERIVED from the SlapdMesh and setting it here is refused, so the
     # per-peer form of this field is out of reach (ADR-028 amendment).
     #
-    # It buys link REDUNDANCY, not coverage. At 1 each local pod has a single
-    # path to each peer site; losing the remote pod at the far end costs that
-    # pod its cross-site path until discovery repoints — the 130-268s ADR-016
-    # window. The data still arrives through this pod's in-cluster peers. Raise
-    # it to buy a second route, at the price of more connections and more
-    # refresh traffic on every peer. Capped at the peer's pod count.
-    # replicasPerPeer: 2
+    # Only 1 is accepted today: above 1 the operator withholds every syncrepl
+    # stanza of the cluster and reports ReplicasPerPeerUnsupported (ADR-031
+    # decision 9) until ADR-032 replaces the field. Leave it unset. At 1 each
+    # local pod has a single path to each peer site; losing the remote pod at
+    # the far end costs that pod its cross-site path until discovery repoints
+    # (the 130-268s ADR-016 window), while the data still arrives through its
+    # in-cluster peers. A second route is what ADR-032 is for.
+    # replicasPerPeer: 1
 
   # -- Client-facing Service. Every key matches the operator's default, so
   # uncomment only what you change. Whatever you set applies at EVERY site —

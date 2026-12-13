@@ -1,6 +1,6 @@
 # ADR-027: The replication identity is node-local, not an entry in the replicated tree
 
-**Status:** Accepted (single-site; mixed-version mesh behaviour unvalidated — see the 2026-09-15 amendment)
+**Status:** Accepted (2026-09-15); step 4 validated on a three-site mesh 2026-12-01 (122/1) and in the migration scenario (7/7). Mixed-version mesh behaviour stays reasoned, not measured.
 **Date:** 2026-09-14
 
 ## Decision as it stands (2026-12-13)
@@ -29,8 +29,7 @@ reasons and the history.
   converging the entry in the replicated tree (needs a single-writer rule);
   SASL EXTERNAL over mTLS (deferred: certificate expiry and authz mapping
   outweigh its gain once the identity is node-local).
-- **Status:** implemented through step 4; single-site verified, mesh-validated
-  2026-12-01 (three sites, 122/1), migration scenario 7/7.
+- **Status:** Accepted (2026-09-15); step 4 validated on a three-site mesh 2026-12-01 (122/1) and in the migration scenario (7/7). Mixed-version mesh behaviour stays reasoned, not measured.
 - **Open:** a peer on v0.1.0 or earlier, or a `bindDN` pinned to a slaptain
   peer's legacy DN, stops replicating quietly; the operator cannot detect it.
 - **Related:** ADR-002, ADR-008, ADR-011, ADR-013, ADR-014, ADR-018, ADR-019,

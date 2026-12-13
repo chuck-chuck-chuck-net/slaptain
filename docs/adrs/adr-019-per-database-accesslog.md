@@ -716,3 +716,18 @@ cites the renumbering class (ADR-026 R1) rather than this migration.
 
 **Regressed, knowingly:** nothing automatically converges a pre-ADR-019 cluster
 any more.
+
+## Amendment 2026-12-13: corrections
+
+- Amendment 2026-09-13, "in-cluster stanzas derive `cn=replication,<suffix>`" and the rule
+  that an unset `ExternalPeer.bindDN` derives "`cn=replication,<suffix>` with that
+  database's replication password": the rule stands, the identity changed. Since ADR-027
+  step 4 (2026-12-01) the derived identity is `cn=repl-<db>,cn=slaptain-auth`, node-local
+  and converged from the database's Secret
+  (`operator/internal/controller/slapddatabase_controller.go:2969-2973`).
+- Consequences, "e2e needs a two-replicated-database fixture … No existing fixture declares
+  more than one `SlapdDatabase`": it exists. `tests/resources/example/database2.yaml` is
+  the second replicated database, and `tests/e2e/accesslog_test.go` (label `accesslog`)
+  asserts one log per database with no sharing, no lost delta-sync on one database while
+  the other is written, convergence of both on every RW pod, and each log restricted to
+  its database's replication identity.

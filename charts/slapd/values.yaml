@@ -345,10 +345,11 @@ accesslogPurge: {}
 
 # -- Cross-site fan-out for spec.replication.externalPeers: how many remote pods
 # each local pod opens a syncrepl connection to, per peer. Unset → 1. A per-peer
-# externalPeers[].replicasPerPeer still wins where set. Buys link redundancy,
-# not coverage — see the CRD field docs. Mostly of interest with externalPeers
-# or a meshRef; harmless otherwise.
-# replicasPerPeer: 2
+# externalPeers[].replicasPerPeer still wins where set. Only 1 is accepted
+# today: above 1 the operator withholds every syncrepl stanza of the cluster and
+# reports ReplicasPerPeerUnsupported (ADR-031 decision 9) until ADR-032 replaces
+# the field. Leave it unset.
+# replicasPerPeer: 1
 
 # -- Keep the SlapdDatabase and SlapdSchema objects when the release is removed
 # (`helm.sh/resource-policy: keep`).

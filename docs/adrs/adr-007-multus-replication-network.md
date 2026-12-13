@@ -1,6 +1,6 @@
 # ADR-007: Multus-Based Dedicated Replication Network for Cross-Site Traffic
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): built (Multus annotations, `net1` discovery, `uri`/`podAddresses`/`discovery` peers). Since ADR-016 made pod-routed the default, no recorded e2e run has used the multus transport, and static `podAddresses` has no coverage (docs/issues/030).
 **Date:** 2026-04-20
 
 ## Decision as it stands (2026-12-13)
@@ -13,8 +13,11 @@ reasons and the history.
   template (`k8s.v1.cni.cncf.io/networks`). NADs are platform infrastructure,
   referenced as `<namespace>/<name>`, never created by the operator.
 - **Addresses are discovered:** each pod's `net1` IP is read from
-  `k8s.v1.cni.cncf.io/network-status` into `status.replicationNetworkIPs`, and
-  each remote pod gets its own syncrepl stanza.
+  `k8s.v1.cni.cncf.io/network-status` into `status.replicationNetworkIPs`. Each
+  local pod holds one syncrepl link per peer site per database (ADR-031 decision 9);
+  the stanza's `provider=` names the remote pod serving it.
+- **`network.mode` defaults to `pod-routed`** (ADR-016); `multus` is inferred
+  when `multusNetwork` is set.
 - **An `ExternalPeer` has exactly one mode:** `uri` (NodePort/LoadBalancer),
   `podAddresses` (static IPs), or `discovery` (amendment 2026-04-27): the
   operator lists remote slapd pods through a kubeconfig Secret every reconcile
@@ -27,9 +30,9 @@ reasons and the history.
   match); DNS-addressed providers keep `demand`.
 - **Rejected:** operator-computed static IPs; a Multus VIP (syncrepl needs a
   specific provider); per-namespace NADs; Multus always in-cluster.
-- **Status:** Proposed; the ADR records no implementation or validation result.
+- **Status:** Accepted 2026-12-13 (was Proposed): built (Multus annotations, `net1` discovery, `uri`/`podAddresses`/`discovery` peers). Since ADR-016 made pod-routed the default, no recorded e2e run has used the multus transport, and static `podAddresses` has no coverage (docs/issues/030).
 - **Open:** whereabouts IPAM, DNS registration; remote token rotation.
-- **Related:** ADR-003, ADR-004.
+- **Related:** ADR-003, ADR-004, ADR-016, ADR-028, ADR-031.
 
 ## Context
 
@@ -676,3 +679,21 @@ Existing `podAddresses` configurations continue to work. To migrate to discovery
 
 - ADR-003: Operator owns all syncrepl configuration (mechanism for writing stanzas)
 - ADR-004: Multi-resource CRD architecture (SlapdDatabase controller manages syncrepl)
+
+## Amendment 2026-12-13: corrections
+
+- Decision and Operator Implementation Changes, external RIDs `ridBase + 50 + j + 1` and
+  one RID per discovered address (`ridBase + 50 + (peerOffset + addressIndex) + 1`):
+  replaced by ADR-031. An external RID is `ridcoord.Layout.Remote(segment, peerSiteIndex)`
+  and names the link, not the remote pod; a pod holds at most one link per peer site per
+  database (`operator/internal/controller/ridstanza.go:96-119`), and `replicasPerPeer >= 2`
+  is refused (ADR-031 decision 9). The decision block said "each remote pod gets its own
+  syncrepl stanza"; it is corrected.
+- This ADR presents Multus as the cross-site transport. ADR-016 added `pod-routed` and made
+  it the default: with `network.mode` unset, the mode is `pod-routed` unless
+  `multusNetwork` is named, which infers `multus`
+  (`operator/api/v1alpha1/slapdcluster_types.go:646-658`).
+- e2e coverage: `tests/e2e.sh` can run a mesh over `multus` (`MULTUS_NETWORK`, or
+  `replicationNetwork.multusNetwork` in `lab.yaml`), but every recorded mesh run used
+  `pod-routed`, so the `multus` mesh branch is untested. Static `podAddresses` peers have
+  no e2e coverage since ADR-028 Phase 7 deleted the hand-wired path (`docs/issues/030`).

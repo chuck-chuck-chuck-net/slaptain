@@ -10,8 +10,8 @@ reasons and the history.
 
 - **Resolved once, threaded everywhere.** The operator resolves the cluster DNS
   domain at startup (`ResolveClusterDomain`) and uses it wherever a pod FQDN is
-  built: operator → pod connections, syncrepl provider URIs, and the
-  init container's `LDAP_CLUSTER_DOMAIN`.
+  built: operator → pod connections and in-cluster syncrepl provider URIs. The
+  init container no longer receives it (ADR-017 removed the serverID URL).
 - **Precedence:** `CLUSTER_DOMAIN` (Helm value `clusterDomain`), then the
   `svc.<domain>` entry in the operator pod's `/etc/resolv.conf` search list,
   then `cluster.local`.
@@ -24,9 +24,9 @@ reasons and the history.
   noted as a possible future simplification).
 - **Status:** implemented; a non-default-domain cluster is the standing
   regression test, every other cluster covers the default.
-- **Open:** `tests/e2e-migration.sh` still hardcodes `cluster.local` for the
-  fake-prod fixture URI.
-- **Related:** ADR-002, ADR-003, ADR-007, ADR-011.
+- **Open:** nothing recorded; the fake-prod fixture URI in
+  `tests/e2e-migration.sh` is domain-relative.
+- **Related:** ADR-002, ADR-003, ADR-007, ADR-011, ADR-017.
 
 ## Context
 
@@ -75,3 +75,18 @@ The resolved value is injected into the SlapdCluster/SlapdDatabase/SlapdSchema r
 - ADR-003: Operator owns all syncrepl configuration (the FQDNs in stanzas are operator-generated)
 - ADR-007: Multus replication network (plain-IP substitution in syncrepl provider URIs — the one place a FQDN is *not* used)
 - ADR-011: Hot migration topology (serverID coordination; the URL-form serverID whose self-match depends on the correct domain)
+
+## Amendment 2026-12-13: corrections
+
+- Decision, the domain is "passed to the init container as `LDAP_CLUSTER_DOMAIN` for the
+  serverID URL": ADR-017 made `olcServerID` a bare integer, and the variable went with the
+  URL. Neither the operator's pod template nor `images/openldap/init/` reads or sets
+  `LDAP_CLUSTER_DOMAIN`. The resolved domain is used by the operator only: per-pod FQDNs
+  for its own LDAP connections (cluster, database, schema, backup, authorship witnesses)
+  and the in-cluster syncrepl provider URIs it writes
+  (`operator/internal/controller/slapddatabase_controller.go:2768-2769`). The operator
+  chart sets `CLUSTER_DOMAIN` (`charts/operator/templates/deployment.yaml:57`).
+- Options, "bare serverID … noted as a possible future simplification": done in ADR-017.
+- Open item, `tests/e2e-migration.sh` hardcodes `cluster.local`: the fake-prod URI is now
+  domain-relative (`fakeprod.<ns>.svc`), resolved through the pod's search path.
+- The decision block is corrected to match.

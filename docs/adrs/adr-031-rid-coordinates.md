@@ -778,3 +778,13 @@ So the withhold has a cost the decision did not state: a site cut off from its
 peers cannot restore its own redundancy after losing a pod. The decision stands
 as written; whether a pod with no stanzas should receive the in-cluster part of
 the set is open and recorded in `docs/BACKLOG.md`.
+
+## Amendment 2026-12-13: corrections
+
+- Related, "ADR-017 — `olcServerID` is a bare integer; `serverIDBase` supplies the local
+  site index": decision 4 states that the local site has no index in this scheme and that
+  `serverIDBase` is unused for RIDs. The code agrees: an in-cluster RID is
+  `layout.Local(segment, ordinal)`, with no site index
+  (`operator/internal/controller/ridstanza.go:86`). The Related entry is a leftover of the
+  earlier draft decision 4 disowns. ADR-017 is related only because `olcServerID` and the
+  RID are separate numbers.

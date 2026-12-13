@@ -1,6 +1,6 @@
 # ADR-054: Published images carry an SBOM, provenance and a signature, and the SBOM sees OpenLDAP
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): shipped in v0.7.0; the published v0.7.0 operator image verifies with `cosign verify` against the publishing workflow's identity.
 **Date:** 2026-12-07
 
 ## Decision as it stands (2026-12-13)
@@ -30,8 +30,7 @@ reasons and the history.
 - **Rejected:** buildx SBOM alone; a builder-stage SBOM; dpkg in the runtime image; long-lived
   keys; `mode=min`; distribution binary packages as the source; builds in another CI or
   registry (ADR-050); renaming the packages or a custom SBOM generator.
-- **Status:** implemented; the first published slapd SBOM was scanned (grype) and the
-  verification routes were measured against the first signed branch images.
+- **Status:** Accepted 2026-12-13 (was Proposed): shipped in v0.7.0; the published v0.7.0 operator image verifies with `cosign verify` against the publishing workflow's identity.
 - **Open:** Helm charts are not signed; workstation-built lab images stay unsigned.
 - **Related:** ADR-039, ADR-040, ADR-046, ADR-047, ADR-048, ADR-050.
 

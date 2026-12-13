@@ -288,3 +288,13 @@ simplest form: one granted identity, one exemption, both derived in
 `internal/controller/replidentity.go`. The unit tests and
 `tests/e2e/authidentity_test.go` now assert the legacy DN's absence, and the e2e
 binds as a planted legacy entry and requires the journal to read empty.
+
+## Amendment 2026-12-13: corrections
+
+- R1's rule, R2's "a consumer that does not bind as `cn=replication,<suffix>`",
+  Consequences, "External peers must bind as `cn=replication,<suffix>`", the 2026-09-12
+  amendment's `olcLimits: dn.exact="cn=replication,<suffix>" …`, and Related, "ADR-008 —
+  `cn=replication,<suffix>` is the identity this ADR grants": all name the identity retired
+  at ADR-027 step 4. Per the 2026-12-01 amendment the granted and exempted identity is
+  `cn=repl-<db>,cn=slaptain-auth` (`operator/internal/controller/replidentity.go:60-90`),
+  and a consumer from us must present it. The principle of R1 and R2 is unchanged.

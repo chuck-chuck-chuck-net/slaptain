@@ -1,6 +1,6 @@
 # ADR-005: SlapdDatabase Cleanup Policy
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): implemented as amended 2026-09-14; e2e `cleanup_policy_test.go`, part of the v0.7.0 three-site run (132/0).
 **Date:** 2026-04-19
 
 ## Decision as it stands (2026-12-13)
@@ -22,8 +22,7 @@ reasons and the history.
 - **The finalizer blocks until teardown completes.** A failed teardown keeps it and retries;
   the error names it so an admin can force deletion.
 - **Rejected:** deleting data files — needs `kubectl exec` or a sidecar, both rejected patterns.
-- **Status:** implemented; the 2026-09-14 amendment brought the code in line with the
-  decision after a bare `Del` of a non-leaf failed and released the finalizer anyway.
+- **Status:** Accepted 2026-12-13 (was Proposed): implemented as amended 2026-09-14; e2e `cleanup_policy_test.go`, part of the v0.7.0 three-site run (132/0).
 - **Related:** ADR-002, ADR-004, ADR-013, ADR-019, ADR-026.
 
 ## Context

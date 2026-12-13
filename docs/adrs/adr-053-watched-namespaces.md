@@ -1,6 +1,6 @@
 # ADR-053: The operator can be confined to a list of namespaces, and the namespace is the boundary
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): shipped in v0.7.0. The cluster-wide default's Secret verbs are checked by every e2e run; the confined mode by its gated e2e (`E2E_WATCH_NAMESPACES=1`) on a single-site lab cluster, not by the three-site run.
 **Date:** 2026-12-07
 
 ## Decision as it stands (2026-12-13)
@@ -21,8 +21,7 @@ reasons and the history.
 - **Rejected:** narrower verbs or `resourceNames`; the operator binding itself
   (`bind`/`escalate`); watched namespaces as the default (silent); several
   instances on disjoint namespaces (shared CRDs).
-- **Status:** the missing-RoleBinding failure measured on a lab cluster; e2e is
-  a confined install over two namespaces, the refusal red first.
+- **Status:** Accepted 2026-12-13 (was Proposed): shipped in v0.7.0. The cluster-wide default's Secret verbs are checked by every e2e run; the confined mode by its gated e2e (`E2E_WATCH_NAMESPACES=1`) on a single-site lab cluster, not by the three-site run.
 - **Open:** a CR in an unwatched namespace is ignored without a word; adding a
   namespace takes a `helm upgrade` and a restart.
 - **Related:** ADR-007, ADR-018, ADR-027, ADR-028, ADR-044.

@@ -1329,6 +1329,11 @@ spec:
                             setting it equal to or greater than the number of addresses degrades to a full
                             N×M mesh. Values exceeding the address count are silently capped. Ignored in
                             uri mode (single endpoint).
+
+                            Only 1 is accepted today. The RID layout has one slot per pod, peer site and
+                            database (ADR-031 decision 9), so a value above 1 has no RID to live in: the
+                            operator withholds this cluster's syncrepl stanzas and reports
+                            ReplicasPerPeerUnsupported until ADR-032 replaces this field. Leave it unset.
                           format: int32
                           minimum: 1
                           type: integer
@@ -1463,6 +1468,13 @@ spec:
                       replicasPerPeer is the default cross-site fan-out for every external peer
                       of this cluster: how many remote pods each local pod opens a syncrepl
                       connection to, per peer. Unset means 1.
+
+                      Only 1 is accepted today. The RID layout has one slot per pod, peer site and
+                      database (ADR-031 decision 9), so a value above 1 has no RID to live in: the
+                      operator withholds this cluster's syncrepl stanzas and reports
+                      ReplicasPerPeerUnsupported until ADR-032 replaces this field. Leave it unset.
+
+                      The rest of this comment is the design intent, for when ADR-032 lands.
 
                       It exists because a mesh cluster could not reach the per-peer field at
                       all. externalPeers[].replicasPerPeer is refused alongside meshRef (it is

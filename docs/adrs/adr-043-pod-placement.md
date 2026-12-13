@@ -26,7 +26,7 @@ reasons and the history.
   reasoned. One roll on upgrade, which moves no existing pod.
 - **Open:** cross-fleet separation (feasible only when `N ≥ n_w + n_r`); no
   status reports what placement resolved to.
-- **Related:** ADR-012, ADR-013, ADR-018, ADR-035, ADR-042.
+- **Related:** ADR-012, ADR-013, ADR-018, ADR-035, ADR-044.
 
 ## Context
 
@@ -280,3 +280,19 @@ it earns itself.
 - ADR-018 — `SlapdBackup.podAffinity`, which pins a Job to its target's node:
   the only affinity in the API today, and it does the opposite job.
 - ADR-042 — the cache label, which is not this label.
+
+## Amendment 2026-12-13: corrections
+
+- Consequences, "ADR-042's `managedLabels()` is `app.kubernetes.io/name: slapd`", and
+  Related, "ADR-042 — the cache label": no ADR-042 exists in this tree. The reference is
+  to a draft of the cache decision that was never merged; the cache decision that landed
+  is ADR-044. ADR-044 filters the cache on `ldap.chuck-chuck-chuck.net/cluster: <name>`
+  (`operator/internal/controller/names.go:40`), set on every object the operator creates,
+  Pod templates included.
+- That label is per cluster, not constant, so the sentence "a combined group would need a
+  new per-cluster label, and it is not the one the cache work adds" no longer holds: a
+  combined group could key on it. The decision does not change. The generated default
+  stays one constraint per fleet, selected by the fleet's own StatefulSet selector labels
+  (`operator/internal/controller/placement.go:37-47`), because a combined group lets every
+  writer share a node (option 3).
+- The decision block's Related entry is corrected to ADR-044.

@@ -14,7 +14,7 @@ reasons and the history.
 - **`peer`:** accesslog and syncprov overlays on the data DB, `olcMultiProvider: TRUE`, an
   accesslog DB, stanzas to N-1 in-cluster peers plus every `ExternalPeer`.
 - **`consumer-only`:** no accesslog or syncprov overlay, no accesslog DB,
-  `olcReadOnly: TRUE` (writes get `unwillingToPerform`), stanzas to `ExternalPeer`s only.
+  `olcMultiProvider: FALSE`, `olcReadOnly: TRUE` (writes get `unwillingToPerform`), stanzas to `ExternalPeer`s only.
   Requires `replication.enabled: true` and at least one external peer; incompatible with
   `readReplicas > 0`.
 - **Promotion and demotion are in place**, gated on every pod being Ready, with data and PVCs
@@ -296,3 +296,11 @@ goes wrong, and it went wrong there undetected for a year.
 - ADR-026 R2 — do not destroy shared `cn=config` state on evidence the operator
   does not own.
 - ADR-005 — the cleanupPolicy teardown that could not delete what it existed for.
+
+## Amendment 2026-12-13: corrections
+
+- Consequences, "`olcMultiProvider` flag is unaffected. The flag stays TRUE in both
+  modes", and Decision, `consumer-only`, "`olcMultiProvider` may be TRUE or FALSE": the
+  operator writes `olcMultiProvider: FALSE` in consumer-only mode and `TRUE` in peer mode
+  (`operator/internal/controller/slapddatabase_controller.go:2753-2755`). The 2026-10-07
+  amendment states this correctly; the flag changes with the mode.

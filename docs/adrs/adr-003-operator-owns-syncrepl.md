@@ -11,8 +11,8 @@ reasons and the history.
 - **The operator owns all replication-related `cn=config` state at runtime**,
   per pod, on every pass (SlapdDatabase controller): `olcSyncRepl` and
   `olcMultiProvider` (exact match, atomic Replace), the accesslog DB and its
-  overlays (exact match per replication mode), `olcServerID` (exact match to
-  the topology-derived list), and the `accesslog`/`syncprov` modules
+  overlays (exact match per replication mode), `olcServerID` (the pod's own
+  bare integer, `serverIDBase + ordinal + 1`, ADR-017), and the `accesslog`/`syncprov` modules
   (desired-minimum, additive-only; never unloaded).
 - **The init container's writes are a fast path only.** They must equal what
   the operator generates; the operator is the source of truth, so scale-up,
@@ -20,8 +20,8 @@ reasons and the history.
 - **Every RW pod carries a serverID from birth**, standalone included: a sid
   is identity, not capability.
 - **Stanzas are per `SlapdDatabase`, with non-colliding RIDs** declared per
-  database (2026-04-19 amendment: `spec.replication.ridBase`), compared by RID,
-  order-insensitive.
+  database (`spec.replication.ridSegment`, ADR-031; the 2026-04-19 `ridBase` is
+  superseded), compared by RID, order-insensitive.
 - **Rejected:** the init container generating in-cluster stanzas with the
   operator appending external peers (two sources of truth for one atomic
   attribute).
@@ -29,7 +29,7 @@ reasons and the history.
   `tests/e2e/scaleup_test.go` (`E2E_SCALEUP=1`).
 - **Open:** nothing recorded.
 - **Related:** ADR-001, ADR-002, ADR-004, ADR-005, ADR-006, ADR-010, ADR-011,
-  ADR-013.
+  ADR-013, ADR-017, ADR-031.
 
 ## Context
 
@@ -247,3 +247,20 @@ scale-down a natural list shrink.
   runtime for the pod's whole life, not just at bootstrap.
 - ADR-013: persistent storage requirement — the config PVC's persistence is exactly
   why bootstrap-time-only writes go stale.
+
+## Amendment 2026-12-13: corrections
+
+- Amendment 2026-04-19, the RID scheme `ridBase + i + 1` / `ridBase + 50 + j + 1` with a
+  user-declared `spec.replication.ridBase`: replaced by ADR-031. A RID is a coordinate
+  `1 + segment·(P+S) + offset` from a declared, per-cluster-unique
+  `spec.replication.ridSegment` (`operator/api/v1alpha1/slapddatabase_types.go:96-120`);
+  `ridBase` no longer exists in the API.
+- Amendment 2026-07-15, `olcServerID` "full list replaced when it differs from the
+  topology-derived list", "the serverID URL format", and `serverID 1 <pod-url>`: ADR-017
+  made `olcServerID` the pod's own bare integer, `serverIDBase + ordinal + 1`, with no URL
+  and no peer list (`operator/internal/controller/slapddatabase_controller.go:1655-1675`).
+  The init container and the operator still must agree, on that integer.
+- Decision and Implementation, `olcMirrorMode` / `mirrormode on`: OpenLDAP 2.5 renamed the
+  attribute `olcMultiProvider`, which is what the operator reads and writes
+  (`slapddatabase_controller.go:3302`, `:3331`).
+- The decision block's `olcServerID` and RID lines are corrected to match.

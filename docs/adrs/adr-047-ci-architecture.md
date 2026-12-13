@@ -1,6 +1,6 @@
 # ADR-047: CI architecture: images build with BuildKit in CI, so development needs no local hardware
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (was Proposed): built; every published image, v0.7.0 included, is built by `docker-bake.hcl` in CI.
 **Date:** 2026-11-08
 
 ## Decision as it stands (2026-12-13)
@@ -22,7 +22,7 @@ reasons and the history.
   worker); a podman-to-`buildctl` shim; per-workflow build steps (drift);
   `make` in the pipeline; a carrier image for packages. Deferred: Namespace
   runners, self-hosted runners.
-- **Status:** built; measured 219 s cold, 28 s warm for all images.
+- **Status:** Accepted 2026-12-13 (was Proposed): built; every published image, v0.7.0 included, is built by `docker-bake.hcl` in CI.
 - **Open:** e2e in CI; one-command branch deploys (need charts pinning images
   by tag and digest); ccache across runs; arm64 unmeasured.
 - **Related:** ADR-016, ADR-021, ADR-040, ADR-046.

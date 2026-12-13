@@ -176,9 +176,9 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-002: cn=config is converged per pod by the operator from SlapdDatabase/SlapdSchema; the write freeze is bounded by slapd's olcWriteTimeout
 - ADR-003: the operator owns all replication cn=config state per pod (stanzas, multiProvider, accesslog, serverID, modules); init writes are a fast path
 - ADR-004: Three CRDs: SlapdCluster for infrastructure only, SlapdDatabase for everything per database, SlapdSchema for global schemas; no default database *(Proposed)*
-- ADR-005: deleting a SlapdDatabase retains it unmanaged by default; cleanupPolicy Delete tears down its cn=config subtree and journal on every pod, never files *(Proposed)*
-- ADR-006: the schema controller only adds declared elements, never deletes or modifies; a differing definition is reported as SchemaDrift *(Proposed)*
-- ADR-007: cross-site replication may use a Multus NIC; the operator discovers net1 IPs and writes one stanza per remote pod (uri/podAddresses/discovery) *(Proposed)*
+- ADR-005: deleting a SlapdDatabase retains it unmanaged by default; cleanupPolicy Delete tears down its cn=config subtree and journal on every pod, never files
+- ADR-006: the schema controller only adds declared elements, never deletes or modifies; a differing definition is reported (today: created once by name, #112) *(Proposed; partly built)*
+- ADR-007: cross-site replication may use a Multus NIC; the operator discovers net1 IPs and writes one stanza per remote pod (uri/podAddresses/discovery)
 - ADR-008: CSN health is read per database as the node-local replication identity; unreadable evidence on either side is never a good verdict
 - ADR-009: a SlapdUser CR declares a service user, written to one RW pod and replicated; owned via a description marker, Retain by default; not built *(Proposed)*
 - ADR-010: consumer-only vs peer is an in-place cn=config mode; replication.enabled is a one-way on-ramp, and demotion goes through consumer-only
@@ -216,13 +216,13 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-043: spec.placement passes raw k8s placement through; one ScheduleAnyway hostname spread per fleet is generated unless the user sets a list ([] = none)
 - ADR-044: the operator labels what it creates and caches six core kinds only by the cluster label; a cache miss falls back to an API read
 - ADR-045: the data DB's syncprov checkpoint defaults to "100 10", converged per pod; "none" is the only opt-out
-- ADR-046: PRs labelled `dev images` publish public dev/ images tagged by branch slug, deleted after 7 days or when the PR closes *(Proposed)*
-- ADR-047: images build in CI with BuildKit from one docker-bake.hcl graph on GitHub-hosted runners, so development needs no local hardware *(Proposed)*
-- ADR-048: a C launcher entrypoint sets slapd's soft open-file limit to min(hard, 65,536); the operator never sets command *(Proposed)*
+- ADR-046: PRs labelled `dev images` publish public dev/ images tagged by branch slug, deleted after 7 days or when the PR closes
+- ADR-047: images build in CI with BuildKit from one docker-bake.hcl graph on GitHub-hosted runners, so development needs no local hardware
+- ADR-048: a C launcher entrypoint sets slapd's soft open-file limit to min(hard, 65,536); the operator never sets command
 - ADR-049: e2e runs on kind on GitHub runners against a labelled pull request's dev images: smoke tier built, slow tier planned *(Proposed)*
 - ADR-052: slaptain operates unmodified slapd correctly; a feature stands no higher than what it requires, so patched means experimental *(Proposed)*
-- ADR-053: cluster-wide by default; watchNamespaces confines the operator per namespace, which is the boundary; Secret verbs cut to those used *(Proposed)*
-- ADR-054: CI-published images carry an SBOM, max provenance and a keyless cosign signature, and the slapd image ships dpkg records so the SBOM lists OpenLDAP *(Proposed)*
-- ADR-055: spec.singleWriter publishes <name>-write on one sticky eligible RW pod, moved only when it cannot take writes; per site *(Proposed)*
+- ADR-053: cluster-wide by default; watchNamespaces confines the operator per namespace, which is the boundary; Secret verbs cut to those used
+- ADR-054: CI-published images carry an SBOM, max provenance and a keyless cosign signature, and the slapd image ships dpkg records so the SBOM lists OpenLDAP
+- ADR-055: spec.singleWriter publishes <name>-write on one sticky eligible RW pod, moved only when it cannot take writes; per site
 - ADR-056: every delta-syncrepl DB's session log is its own journal, set by the init container at pod start; the operator writes neither attribute
 - ADR-057: each pod purges on its own slot of an epoch grid; <name>-write moves a leadTime ahead of the purge (supersedes ADR-037) *(Proposed)*

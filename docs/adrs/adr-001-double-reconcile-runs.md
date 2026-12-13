@@ -103,3 +103,18 @@ topology reconfiguration via `cn=config`), that step must either:
   load becomes a concern at scale, but there is no correctness reason to do so now.
 - Any future developer adding a reconcile step that talks to a live slapd instance must
   read this ADR and ensure the new step satisfies the idempotency requirement above.
+
+## Amendment 2026-12-13: corrections
+
+- "Why the Runs Are Harmless", the guard table: history. `reconcileBootstrap` and the
+  `<name>-passwords` Secret no longer exist; the seed moved to the SlapdDatabase
+  controller (ADR-004, ADR-012). Today `reconcileSecret` creates `<name>-config-password`
+  only when absent (create-only), and the Services and StatefulSets are written by
+  server-side apply with a fixed field manager, which is idempotent by construction
+  (`operator/internal/controller/slapdcluster_controller.go:616-647`, `:661`, `:725`,
+  `:802`).
+- Same section, "the operator's only runtime interaction with slapd is the one-time LDAP
+  bootstrap … It does not issue topology-change commands": no longer true. The operator
+  converges `cn=config` on every pod on every pass (ADR-002, ADR-003). The Decision's
+  rule is what covers it: each such step reads the current value and writes only on a
+  difference.

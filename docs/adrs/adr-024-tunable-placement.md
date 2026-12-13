@@ -26,7 +26,10 @@ reasons and the history.
   `olcAccessLogPurge` is retention (database), interval (cluster), phase
   (derived). Entry placement is per attribute, as data (`tunableEntryDN`).
 - **The accesslog DB's `olcSpCheckpoint` defaults to `1 1`**, converged; an
-  ordering property against ITS#9398, not a dial; `none` opts out.
+  ordering property against ITS#9398, not a dial; `none` opts out. The data DB's
+  defaults to `100 10` (ADR-045).
+- **`noSync` is R1:** `olcDbNoSync` is read, compared and converged on every
+  reconcile, database field first, then `spec.tuning.noSync`, then off.
 - **`olcWriteTimeout` and `olcIdleTimeout` are R1** (688 live modifies, 0
   hangs; the 2026-09-13 "hang" was the pause freeze). `spec.tuning.writeTimeout`
   converges live, no default; `olcIdleTimeout` has no field.
@@ -661,3 +664,27 @@ Consequences:
   container at every pod start and is no longer a configurable tunable.
 - The `cn=monitor` ACL "hang" of the same amendment was re-measured as not
   reproducing on 2026-10-08 (ADR-033); the same explanation is the likely one.
+
+## Amendment 2026-12-13: corrections
+
+- Two rules are called R6. **R6 (Decision)** is "per-database attributes go on
+  `SlapdDatabase`; server and frontend on `SlapdCluster`". **R6 (2026-10-18 amendment)** is
+  "decompose an upstream directive when its parts have different owners". Cite the first
+  as "R6" and the second as "R6 of the 2026-10-18 amendment" (or "the decomposition
+  rule"); the decision block names both.
+- Amendment 2026-12-06, "R3's 'unset means slaptain's default'", and amendment
+  2026-10-23, "R4's 'unset means slaptain's default rather than slapd's'": that rule is R5.
+  R3 is create-only; R4 is "rejected or converged, never ignored".
+- Amendment 2026-10-23, "The data DB's checkpoint has no operator default and that
+  stands": ADR-045 defaulted the data database's syncprov `olcSpCheckpoint` to `100 10`
+  (`operator/internal/controller/slapddatabase_controller.go:3741`, applied when
+  `spec.replication.syncprovCheckpoint` is unset). Both checkpoints now have an operator
+  default, for different reasons.
+- R4 and Consequences, "`maxSize` and `noSync` violate it … debt against this rule": the
+  `noSync` half is paid. `olcDbNoSync` is converged live on every reconcile by
+  `ensureBackendTunables` (`operator/internal/controller/slapddatabase_tunables.go:536-556`),
+  resolved from `SlapdDatabase.spec.noSync`, else `SlapdCluster.spec.tuning.noSync`, else
+  off (`scale_tunables.go:113-121`). While ADR-036's authorship gate holds a database,
+  `noSync` is forced off and the declared value returns at release (`authorship_gate.go:326-373`).
+  `maxSize` is answered as R2 with `RecreateRequired` (amendment 2026-09-12).
+- The decision block gains the data-DB checkpoint default and the `noSync` line.

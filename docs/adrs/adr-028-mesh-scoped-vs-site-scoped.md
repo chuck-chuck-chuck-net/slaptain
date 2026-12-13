@@ -22,7 +22,8 @@ reasons and the history.
   `spec.ridLayout.maxSites` (ADR-031) and at most 255; `podsPerSite` is capped at 15. Indices
   are retired, never reused. Re-striding a live site is a migration the operator does not do.
 - **Cross-site fan-out:** `spec.replication.replicasPerPeer` on `SlapdCluster`, default 1,
-  stamped on every derived peer; a per-peer value still wins.
+  stamped on every derived peer; a per-peer value still wins. Any value of 2 or more is
+  refused (`ReplicasPerPeerUnsupported`, ADR-031 decision 9) until ADR-032 replaces it.
 - **Packaging is a chart:** `charts/slapd-mesh`, applied with identical values at every site.
   Bootstrap (trust, shared credentials) is imperative, once per site pair; steady state is
   declarative.
@@ -664,3 +665,19 @@ human should not do either.
 A cluster outside a mesh is unaffected: `spec.replication.serverIDBase` is a
 bare integer with no stride attached, and a hand-set 100 remains perfectly legal
 — ADR-011's legacy two-site layout (101-104 / 201-204) included.
+
+## Amendment 2026-12-13: corrections
+
+- Amendment 2026-09-28, "What is missing is cross-site link REDUNDANCY" and the decision
+  that `spec.replication.replicasPerPeer` buys it: a value of 2 or more buys nothing today.
+  The operator refuses it, cluster-wide or per peer, with reason
+  `ReplicasPerPeerUnsupported` on the database's `SyncreplStanzasReady` condition
+  (`operator/internal/controller/ridstanza.go:220-235`, called from `ridsegment.go:282`),
+  and the refusal withholds that database's stanzas per ADR-031 decision 6. ADR-031
+  decision 9 allows one syncrepl link per (pod, peer site, database) and refuses
+  `replicasPerPeer >= 2` until ADR-032 redefines it. The only working value is 1. The
+  decision block is corrected.
+- §4, "the base is `index × 100`": the stride is 16 since the 2026-10-05 amendment
+  (`serverIDBase = serverIDIndex × 16`).
+- Consequences, "Nothing here is implemented": the "Implemented (2026-09-18)" section
+  records that all seven phases of `docs/MESH-PLAN.md` landed.

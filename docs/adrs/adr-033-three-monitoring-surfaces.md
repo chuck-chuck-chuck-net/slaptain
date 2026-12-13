@@ -1,7 +1,7 @@
 # ADR-033: Three monitoring surfaces, and which metric belongs to which
 
 **Status:** Accepted — all surfaces implemented and live on a three-site mesh (2026-10-09)
-**Date:** 2026-10-06, revised through 2026-10-09 (see Revision history)
+**Date:** 2026-10-06, revised through 2026-10-11 (see Revision history)
 
 ## Decision as it stands (2026-12-13)
 

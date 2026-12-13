@@ -26,3 +26,11 @@ a reading.
 Done when each Status line states what is built and how it was validated, with
 the evidence named, and the decision block and the index line in `CLAUDE.md`
 follow it.
+
+## Progress (2026-12-13)
+
+Updated with the evidence named in each Status line: ADR-005, ADR-007, ADR-027,
+ADR-046, ADR-047, ADR-048, ADR-053, ADR-054 and ADR-055 (Accepted), ADR-006
+(Proposed, partly built: #112). Open: ADR-052, a policy record whose acceptance
+is the maintainers' decision, not a fact the code can show.
+
