@@ -333,9 +333,8 @@ make testing-apply CONTEXT=<context>
 `tests/values.slapd-persistent.yaml` (3 RW pods, 1 RO replica, replication on)
 and pins the slapd image tags to `$(GIT_TAG)$(SLAPD_TAG_SUFFIX)`.
 `testing-apply` applies `tests/resources/$(TEST_RESOURCES)/` — the `SlapdSchema`,
-`SlapdDatabase` and readpw Secret fixtures. Note the two defaults differ:
-the Makefile defaults `TEST_RESOURCES` to `lab`, `tests/e2e.sh` to `example`.
-Pass `TEST_RESOURCES=example` for the open-source fixtures.
+`SlapdDatabase` and readpw Secret fixtures. `TEST_RESOURCES` defaults to
+`example`, the open-source fixtures, in both the Makefile and `tests/e2e.sh`.
 
 Minimal hand-rolled alternative: the sample CRs under
 `operator/config/samples/` (`ldap_v1alpha1_slapdcluster.yaml` and siblings).
@@ -362,8 +361,10 @@ fixtures, topologies, troubleshooting. The short version:
 GIT_TAG=<pushed-tag> ./tests/e2e.sh all <context> [more-contexts...]
 ```
 
-One context (or none — the current one) is single-site; two or more is
-multi-site with a full external-peer mesh and the cross-site specs enabled. The
+One context is single-site; two or more is multi-site with a full
+external-peer mesh and the cross-site specs enabled. With no context, the
+script takes every site in `lab.yaml` (below), or the current kubectl context
+when there is no lab file. The
 script provisions NodePorts, exports the addresses the suite needs, runs
 `go test ./tests/e2e`, and tears the NodePorts down. `setup` / `test` /
 `teardown` split it when you want to iterate: set up once, re-run `test`.
@@ -381,9 +382,9 @@ expression, e.g. `accesslog` or `backup && !restore`), `FAIL_FAST=1` (stop at
 the first failure instead of letting the cascade bury its cause — nothing is
 torn down, so the cluster is left ready for `slctl`), and `E2E_SEED` (the
 suite shares one mutable cluster, so spec order matters; replaying the logged
-seed reproduces a run exactly). Heavier scenarios are behind their own gates —
-`E2E_BACKUP`, `E2E_EXTERNAL_REPL`, `E2E_RESILIENCE`, `E2E_SCALEUP` — all
-documented in `tests/README.md`.
+seed reproduces a run exactly). Heavier scenarios are behind their own
+`E2E_*` gates; which to combine for a full run, and which need a run of their
+own, is in [A full run](../tests/README.md#a-full-run).
 
 Two scenarios bring their own topology and have their own scripts:
 `tests/e2e-migration.sh` (consumer-only → peer promotion, wrapped by
