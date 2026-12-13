@@ -3,6 +3,30 @@
 **Status:** Proposed
 **Date:** 2026-12-07
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The default stays cluster-wide.**
+- **`watchNamespaces` on `charts/operator` confines the operator:** the same
+  ClusterRole, one RoleBinding per listed namespace, no ClusterRoleBinding;
+  the manager sets `cache.Options.DefaultNamespaces`. Leader election stays in
+  the release namespace.
+- **The namespace is the boundary.** Pod creation reaches every Secret of a
+  watched namespace, so the directory belongs in a namespace of its own.
+- **No reference crosses a namespace**; new fields keep it so.
+- **Secret verbs are `get`, `list`, `watch`, `create`, `patch`** in both modes;
+  the chart's ClusterRole is generated from the kubebuilder markers.
+- **Rejected:** narrower verbs or `resourceNames`; the operator binding itself
+  (`bind`/`escalate`); watched namespaces as the default (silent); several
+  instances on disjoint namespaces (shared CRDs).
+- **Status:** the missing-RoleBinding failure measured on a lab cluster; e2e is
+  a confined install over two namespaces, the refusal red first.
+- **Open:** a CR in an unwatched namespace is ignored without a word; adding a
+  namespace takes a `helm upgrade` and a restart.
+- **Related:** ADR-007, ADR-018, ADR-027, ADR-028, ADR-044.
+
 ## Context
 
 The operator runs under one ClusterRole bound by one ClusterRoleBinding.

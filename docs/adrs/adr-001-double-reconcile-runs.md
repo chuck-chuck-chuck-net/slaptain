@@ -3,6 +3,26 @@
 **Status:** Accepted
 **Date:** 2026-03-01
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Double reconcile runs are expected and harmless.** Periodic `RequeueAfter`
+  polling and event-driven `Owns()` watches queue the same key twice; with one
+  worker the two runs are sequential, never concurrent. No change to the
+  reconciler.
+- **Every reconcile step is idempotent or guarded.** A step that issues
+  commands to a live slapd must either check the current configuration before
+  modifying it, or record in a finalizer or status field that the command was
+  issued, so a second run detects it and skips.
+- **Rejected:** none; the requeue interval may be raised for load, not for
+  correctness.
+- **Status:** no code change; the double run was observed on a 3-replica
+  cluster and confirmed harmless in the logs.
+- **Open:** nothing.
+- **Related:** none named.
+
 ## Context
 
 During initial deployment of a 3-replica SlapdCluster, the operator logs showed pairs

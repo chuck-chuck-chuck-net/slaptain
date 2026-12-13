@@ -3,6 +3,40 @@
 **Status:** Accepted
 **Date:** 2026-05-14
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Persistent storage is required.** `spec.persistence.enabled` is removed; PVCs always come
+  from `volumeClaimTemplates`.
+- **Adding or removing a `SlapdDatabase` rolls no pod** (second amendment, 2026-09-28; the
+  original "accept the roll" is reversed). The directory list (`data-dirs`, `accesslog-dirs`,
+  keyed on the effective directory name) lives in the `<name>-database-dirs` ConfigMap read at
+  pod start; a running pod gets its directories from a per-pod co-located mkdir Job (option H,
+  ADR-018's pattern), reaped including Jobs of superseded path sets.
+- **No spec field that changes as a side effect may reach the pod template**: of another
+  resource's lifecycle, of scaling, of derived state. Nothing varying with `spec.replicas`
+  enters it; the `/accesslog` mount and `LDAP_REPLICATION_ENABLED` are unconditional on every
+  RW pod, so `replicas: 1 → N` and `replication.enabled: false → true` replace no pod.
+- **A field whose purpose is to change the pod** (an image, `resources`, `logLevel`,
+  `monitoring.enabled`) rolls when the user changes it; unset or off is byte-identical to the
+  template without it.
+- **An operator upgrade may change the pod template once** (ADR-035); this ADR does not win a
+  conflict by default.
+- **No data-convergence readiness probe.** Its premise (only a UX wart) is withdrawn by
+  ADR-036; the deferral stands because a probe is the wrong lever, and ADR-036 answers the
+  question with `olcReadOnly`.
+- **Rejected:** C' (helper binary plus `pods/exec`), G (management sidecar), F (ConfigMap plus
+  reconciler sidecar), all dominated by H; dropping the directory list entirely.
+- **Status:** implemented; template invariance guarded by `statefulset_replica_churn_test.go`
+  and e2e (`scale_topology_test.go`, `scaleup_test.go`, database hot-add); mesh-validated
+  2026-09-28 (three sites, 96/1, the failure in the spec's own setup).
+- **Open:** nothing beyond ADR-056's session log, which reaches a database added live only at
+  the pod's next restart.
+- **Related:** ADR-004, ADR-012, ADR-016, ADR-017, ADR-018, ADR-027, ADR-028, ADR-030,
+  ADR-033, ADR-035, ADR-036, ADR-056.
+
 ## Context
 
 Adding or removing a `SlapdDatabase` CR on a Running cluster currently triggers

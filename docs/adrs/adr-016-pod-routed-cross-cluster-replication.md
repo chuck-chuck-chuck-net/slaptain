@@ -3,6 +3,34 @@
 **Status:** Accepted (impl + e2e green across three routed-pod-CIDR sites 2026-07-06)
 **Date:** 2026-07-06
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`spec.replication.network.mode: pod-routed` is the default cross-cluster
+  transport.** It reuses ADR-007's discovery, stanza and TLS path but reads
+  each remote pod's `pod.status.podIP`: no NAD, no operator secondary NIC.
+- **`mode: multus` remains,** inferred when `multusNetwork` is set without a
+  mode. In-cluster syncrepl stays on headless DNS.
+- **Two prerequisites** (amendment 2026-07-06): pod CIDRs routed between sites
+  for data, and each remote API server reachable from the operator pod for
+  discovery.
+- **Replacing a pod invalidates every peer stanza naming it** (amendment
+  2026-08-26): a restart, PVC loss or the ADR-014 restore machine breaks "peer
+  consumes from us" until the peer rediscovers. It converges unaided; nothing
+  local looks wrong. e2e specs that replace a pod wait for it
+  (`waitForCrossSiteReplication`).
+- **Rejected:** ClusterMesh-style global Services (a VIP cannot address one
+  peer pod); decoupling discovery from the 60 s `csnCheckInterval` (measured
+  without effect, reverted).
+- **Status:** implemented; e2e green across three routed-pod-CIDR sites
+  (2026-07-06). Recovery after replacing a whole site's pods: 130-353 s; one
+  pod: 5-10 s.
+- **Open:** the dominant recovery term lies downstream of discovery and is
+  unidentified (`docs/BACKLOG.md`).
+- **Related:** ADR-003, ADR-007, ADR-008, ADR-011, ADR-014.
+
 ## Context
 
 ADR-007 added a dedicated replication network (a Multus secondary NIC) as a

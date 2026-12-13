@@ -3,6 +3,33 @@
 **Status:** Accepted
 **Date:** 2026-08-23
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **A pod object that names a PVC is a deletion lease** on it, whatever its
+  phase: a `Completed` or `Failed` pod keeps the PVC `Terminating`, and the
+  StatefulSet cannot recreate the pod that needs it.
+- **RWO is per node** (ADR-014, unchanged), so a co-located Job may mount a
+  running slapd pod's PVCs. Co-location stays (R5).
+- **The operator reaps every pod it creates that mounts a slapd PVC.** R1:
+  every such pod is a lease. R2: reap on success and on failure, after recording
+  the terminal outcome (failure reason, exit code) in the owning CR's status.
+  R3: reap from a persisted terminal phase, tolerating `NotFound`. R4: a short
+  `TTLSecondsAfterFinished` is a crash backstop only.
+- **R6: anything that deletes a slapd PVC names the lease holder** when it
+  times out.
+- **Job logs are not retained,** successful or failed; that is the user's log
+  stack.
+- **Rejected:** documenting the hazard only; a TTL as the mechanism; not
+  mounting PVCs (ADR-014's trade-offs); copying Job logs into the CR.
+- **Status:** implemented for restore and backup Jobs; an e2e spec takes a
+  backup and asserts that no terminated pod references a slapd PVC.
+- **Open:** an `slctl inspect` check that flags lease holders is suggested,
+  not decided.
+- **Related:** ADR-001, ADR-012, ADR-013, ADR-014.
+
 ## Context
 
 Several operator components need *filesystem* access to a slapd pod's volumes

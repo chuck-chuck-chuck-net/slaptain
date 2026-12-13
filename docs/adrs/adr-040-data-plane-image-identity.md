@@ -8,6 +8,39 @@ before any decision section. ADR-021's choice of OpenLDAP 2.7 as the default
 and the reason 2.7 is held.
 **Date:** 2026-10-22
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Tags are `<slaptain>-ol<openldap>[-slaptain]`** for `slapd` and
+  `slapd-init`, the OpenLDAP part derived from `debian/changelog`; the
+  unsuffixed tag is the pure build, the patched pair `<tag>-ol2.7.1-slaptain`.
+- **A cluster selects, it does not spell a tag:**
+  `spec.images.select.{storageFormat,flavour}`, default `lmdb1.0` + `pure`,
+  drives both images through one resolver (`dataPlaneImage`, Jobs included),
+  so "pin both or neither" cannot be violated. An explicit `tag` wins as is.
+- **The default stays OpenLDAP 2.7, flavour `pure`:** whoever takes the
+  default never migrates; 2.6 is tier 2 via `storageFormat: lmdb0.9`. ADR-021's
+  choice stands, its reason does not.
+- **Provenance in OCI labels**, derived; `slapd -VV` reports `+pure<N>` or
+  `+slaptain<N>`. **Branch on observed capability** (`isPurgeArityRejection`),
+  never a version string. **Detect to refuse, not to choose:** a format
+  mismatch is reported legibly; the image is never inferred from the volume.
+- **One OpenLDAP line (2.7) is tier 1, in both flavours**; the other is tier 2.
+- **Rejected:** upstream-dominant tags (wrong for `slapd-init`; a matched set);
+  labels only; recording the born-with version (decision 4, deleted: the probe
+  is an ADR-018 lease and goes stale in the migration it protects); default
+  2.6 (decision 8, reversed).
+- **Status:** selector, pure default and alias inversion built; pure pair
+  mesh-validated (cycle B, 109/2). The pure flavour fails `PurgeOnly` and
+  passes `WriteOnly`.
+- **Open:** the 2.6 line still uses `-ol26`/`-ol26src`; the volume preflight
+  (decision 5) is not built; the e2e fixture pins tags, so the suite does not
+  exercise the selector; 2.6 volume under 2.7 image unmeasured.
+- **Related:** ADR-013, ADR-018, ADR-021, ADR-023, ADR-029, ADR-033, ADR-035,
+  ADR-037, ADR-039.
+
 ## Context
 
 A slapd image tag today names the **slaptain release and nothing else**:

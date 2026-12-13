@@ -3,6 +3,34 @@
 **Status:** Accepted
 **Date:** 2026-05-14
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The seed has exactly one creator per mesh, once.** Only the founder site carries
+  `spec.seed` (ADR-025); within it the seed targets pod-0 only, verifies each entry after the
+  add, treats `EntryAlreadyExists` as "verify it", and latches `SeedApplied` one-way.
+- **Withhold on a foreign creator.** If the suffix entry's `entryCSN` on pod-0 carries a
+  serverID outside this cluster's range, the seed is withheld and `SeedApplied` latches.
+  Absence is never evidence; nothing is ever re-created on absence.
+- **Data after seeding is not the operator's.** No re-check, no re-seed. `DataPresent` is
+  observability only, never read by the reconciler; it requires the root entry on every
+  reached RW pod and is triggered by `status.dataObserved`, not by `SeedApplied`.
+- **A wipe is the Kubernetes lifecycle, and the two deletes are one operation:** delete the
+  `SlapdCluster` and its PVCs (or the namespace), never the CR alone — a CR-only delete
+  regenerates `<name>-config-password` against an old `/config` and freezes `cn=config`.
+- **Per-pod data loss is replication's job** (case 2), behind ADR-036's gate: the rebuilt pod
+  is read-only until released, reported by `AuthorshipRecovered`. A single-pod cluster that
+  loses data gets inaction and `DataPresent=False`.
+- **Rejected:** `forceRebootstrap` (removed); re-evaluating the seed each reconcile
+  (`verifySeedExists`, removed); `DataPresent` as a re-seed trigger; forbidding wipes.
+- **Status:** implemented; e2e covers case 2 and the pod's own entries
+  (`tests/e2e/authorship_gate_test.go`).
+- **Open:** whether the operator should stop a CR-only delete (not owning the Secret, or
+  detecting the mismatch) — recorded in `docs/BACKLOG.md`.
+- **Related:** ADR-002, ADR-004, ADR-005, ADR-013, ADR-025, ADR-036.
+
 ## Context
 
 Two related operator behaviours grew up independently in early development and

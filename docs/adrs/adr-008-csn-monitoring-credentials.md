@@ -3,6 +3,36 @@
 **Status:** Accepted
 **Date:** 2026-04-28
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **CSN monitoring binds as the replication identity.** Own pods are read as
+  the node-local `cn=repl-<database>,cn=slaptain-auth` only (ADR-027); an
+  external peer as exactly the identity this cluster's stanza for it presents
+  (`bindDN`/`bindPasswordSecretName` when set). The legacy
+  `cn=replication,<suffix>` fallback is gone.
+- **The Secret is uniform mesh-wide and is the source of truth;** rotating it
+  is supported and converges on every pod.
+- **Convergence is judged per database and ANDed** (`ReplicationConverged`:
+  `CSNsMatch`, `CSNsDiverged` naming the database, `CSNQueriesIncomplete`).
+- **Unreadable evidence never counts toward the good verdict, on either side.**
+  A database is verified only when both sides yielded a `contextCSN`; otherwise
+  the peer reads `PartiallyVerified`, below `Unreachable` and `Lagging`. A
+  peer answering with no CSN against a local baseline stays `Lagging`.
+- **The check is consumer-side and one-directional**, and an idle database
+  reads `Synced` across a broken link; mesh health needs every site's CR.
+- **Rejected:** anonymous reads; the config admin; heartbeat writes (deferred:
+  writes into the user's tree, masks an upstream defect; if ever built,
+  opt-in and one entry per pod).
+- **Status:** implemented; rotation measured on a single-site lab, the
+  `connected` derivation fix measured on the three-site lab.
+- **Open:** an empty, never-written database reads `PartiallyVerified`; the
+  three-way refinement is designed, not built.
+- **Related:** ADR-002, ADR-003, ADR-007, ADR-011, ADR-019, ADR-021, ADR-022,
+  ADR-025, ADR-027.
+
 ## Context
 
 The SlapdCluster controller monitors replication health by querying `contextCSN` on both

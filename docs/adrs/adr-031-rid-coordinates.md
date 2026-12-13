@@ -3,6 +3,36 @@
 **Status:** Accepted
 **Date:** 2026-10-04
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **A RID is a coordinate:** `rid = 1 + segment·M + offset`, `M = P + S`;
+  offset below `P` is the local pod at that ordinal, `P + siteIndex` the link
+  to that peer site. `rid = 0` is never allocated.
+- **The segment is declared:** `SlapdDatabase.spec.replication.ridSegment`
+  replaces `ridBase` (`ridBase / 100`). The operator stores nothing; it
+  refuses a shared or out-of-layout segment, and the charts refuse to render a
+  collision.
+- **Nothing dynamic enters a RID;** addresses, discovery order, fan-out and
+  the answering remote pod change `provider=`, never the number.
+- **The layout is mesh-scoped:** `SlapdMesh.spec.ridLayout`, default `P = 8`,
+  `S = 12`. `S` bounds the highest `serverIDIndex`; an axis exceeded is refused.
+- **Off-mesh peers declare `siteIndex`,** unique within the peer list.
+- **A refused segment or an unresolvable peer withholds the whole stanza
+  set;** an atomic `Replace` of a short set would delete links.
+- **One link per (pod, peer site, database);** `replicasPerPeer >= 2` is
+  refused until ADR-032. Discovery returns `(ordinal, address)` pairs.
+- **Rejected:** `ridBase` blocks; derived dense packing (ADR-026 R2); a
+  registry ConfigMap; a slot-keyed ledger and a status allocation (both built,
+  then withdrawn).
+- **Status:** built; the upgrade renumbers each stanza once. The withhold's
+  cost measured on a three-site mesh (2026-12-06).
+- **Open:** in-cluster stanzas for a stanza-less pod during a withhold
+  (`docs/BACKLOG.md`); layout parity across sites is deployment discipline.
+- **Related:** ADR-003, ADR-005, ADR-016, ADR-017, ADR-026, ADR-028, ADR-032.
+
 ## Context
 
 ADR-003 gives each `SlapdDatabase` a `spec.replication.ridBase` and derives

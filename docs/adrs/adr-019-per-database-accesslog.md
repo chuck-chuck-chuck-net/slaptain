@@ -3,6 +3,39 @@
 **Status:** Accepted
 **Date:** 2026-08-25
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Every replicated `SlapdDatabase` has its own accesslog database**, owned by it, never
+  shared: suffix `cn=accesslog-<dbname>`, directory `/accesslog/<dbname>`, keyed on the CR
+  name (R1), uniform for one database or many (R2).
+- **One accesslog PVC, one directory per database** (R3). The init container creates
+  `/accesslog/<name>` for every database in the directory list; `back-mdb` will not.
+- **Per-database knobs stay per database** (R4); `olcAccessLogDB`, `logbase` and the log's
+  `olcSuffix` come from one helper (R5); `logfilter` stays
+  `(&(objectClass=auditWriteObject)(reqResult=0))` (R6); RID allocation is untouched (R7).
+- **External stanzas:** `logbase` defaults to this database's own log suffix, overridable by
+  `spec.replication.externalAccesslogSuffix` (R9). With `ExternalPeer.bindDN` /
+  `bindPasswordSecretName` unset, the bind identity also derives per database; set fields win
+  verbatim. Derived at the point of use, never written back to `.spec` (R10).
+- **Log index set:** `entryCSN,objectClass,reqEnd,reqResult,reqStart,reqDN eq`, converged
+  add-missing on every reconcile.
+- **No stanza is written to a pod whose log database does not exist yet**: a missing `logbase`
+  halts replication, it does not degrade to a full refresh.
+- **No automatic migration of a legacy shared `cn=accesslog`** (R8 withdrawn 2026-09-14):
+  `slctl inspect` diagnoses it, a manual runbook or a cluster recreate (ADR-012) fixes it.
+- **Rejected:** a shared log with a suffix-scoped `logfilter` (silent divergence, unindexed);
+  forbidding multiple replicated databases; documenting the hazard only; one PVC per log;
+  a live repoint of `olcAccessLogDB`.
+- **Status:** implemented; the amendments fix defects found on live clusters and on a
+  three-site mesh. Nothing converges a pre-ADR-019 cluster automatically.
+- **Open:** per-peer-per-database overrides of `logbase` and bind identity, deliberately not
+  built.
+- **Related:** ADR-002, ADR-003, ADR-004, ADR-010, ADR-011, ADR-013, ADR-018, ADR-020,
+  ADR-024, ADR-026.
+
 ## Context
 
 The operator provisions exactly **one** accesslog database per pod —

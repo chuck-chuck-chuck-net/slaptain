@@ -3,6 +3,34 @@
 **Status:** Accepted
 **Date:** 2026-08-25
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The journal grants read to one identity and nothing to anyone else.** Every accesslog
+  database carries exactly
+  `to * by dn.exact="cn=repl-<db>,cn=slaptain-auth" read by * none` — the node-local
+  replication identity of the database it journals (ADR-027). Without it the log inherits the
+  frontend default of read, and every data-database ACL is bypassable through `reqMod`.
+- **The same identity gets unlimited `olcLimits`** (time and size, soft and hard) on both the
+  data database and its journal; a granted DN without the exemption caps at slapd's 500 entries.
+  ACL and limits derive from one place, `internal/controller/replidentity.go`.
+- **Fixed and derived, not user-supplied**, written in `ensureAccesslogDB` with the log and
+  converged on every reconcile. No CRD field (ADR-024 R7).
+- **rootDN bypass stays implicit:** the log's `olcRootDN` is `cn=admin,cn=config`, so
+  `slctl --as config` reads it and the data rootDN (`--as admin`) is denied.
+- **Offline `slapcat`/`slapadd` (ADR-014) never depend on a bind identity.**
+- **The legacy `cn=replication,<suffix>` clause and limits value are gone** (ADR-027 step 4,
+  2026-12-01); external consumers must present the node-local identity.
+- **Rejected:** documenting the journal as sensitive; mirroring `spec.acls` onto the log (no
+  correct translation); a `spec.replication.accesslogACLs` passthrough (no demonstrated need).
+- **Status:** implemented; the 500-entry cap was caught red by this ADR's e2e spec on a
+  three-site mesh. e2e `tests/e2e/authidentity_test.go` asserts the legacy DN's absence,
+  `tests/e2e/scale_test.go` (gated `E2E_SCALE=1`) reads past the cap.
+- **Open:** an accesslog ACL passthrough, if a concrete case appears.
+- **Related:** ADR-004, ADR-008, ADR-014, ADR-019, ADR-024, ADR-027.
+
 ## Context
 
 The operator creates the accesslog database with no `olcAccess` at all

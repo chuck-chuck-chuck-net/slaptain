@@ -3,6 +3,31 @@
 **Status:** Proposed
 **Date:** 2026-12-08
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`spec.singleWriter.enabled`** (`*bool`, unset = off) publishes
+  `<name>-write` selecting exactly one read-write pod. Per site; tier 1.
+- **The writer is sticky.** It stays while eligible (`eligibleForWrites`:
+  Ready, not terminating, no ADR-036 hold, ordinal below `spec.replicas`);
+  else the lowest eligible ordinal, with no return. The selector is the record.
+- **A move is routing, not promotion:** nothing is fenced, writes on a held
+  connection stay legal. No eligible pod leaves the selector where it is.
+- **Reported** as `SingleWriterSelected` (`True/Selected`,
+  `False/NoEligibleWriter`); each move logged once.
+- **Composes with `PurgeOnly`; with `PurgeAndWrite` or `WriteOnly` it is
+  refused** as `WriteEndpointDeclaredTwice`, judged on the declaration.
+- **Off widens `<name>-write` to the fleet**; never deleted, never created
+  unasked.
+- **Rejected:** a hand-written Service (outage when pod-0 goes, blind to the
+  hold); a `Pinned` rotation mode; holding on the declared pod; return-to-home;
+  a mesh-wide writer (needs an external consensus store).
+- **Status:** built on the rotation's code; failover measured on a single site.
+- **Open:** a mesh-wide writer; the same-count NotReady case is reasoned only.
+- **Related:** ADR-013, ADR-026, ADR-028, ADR-030, ADR-035 to ADR-039.
+
 ## Context
 
 A slaptain cluster is multi-master: every read-write pod accepts writes, and

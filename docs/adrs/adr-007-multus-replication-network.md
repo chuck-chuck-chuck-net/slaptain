@@ -3,6 +3,34 @@
 **Status:** Proposed
 **Date:** 2026-04-20
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Cross-site replication can ride a dedicated Multus network.** With
+  `spec.replication.network.multusNetwork` set, the operator annotates the pod
+  template (`k8s.v1.cni.cncf.io/networks`). NADs are platform infrastructure,
+  referenced as `<namespace>/<name>`, never created by the operator.
+- **Addresses are discovered:** each pod's `net1` IP is read from
+  `k8s.v1.cni.cncf.io/network-status` into `status.replicationNetworkIPs`, and
+  each remote pod gets its own syncrepl stanza.
+- **An `ExternalPeer` has exactly one mode:** `uri` (NodePort/LoadBalancer),
+  `podAddresses` (static IPs), or `discovery` (amendment 2026-04-27): the
+  operator lists remote slapd pods through a kubeconfig Secret every reconcile
+  into `externalPeerStatuses[].discoveredAddresses`.
+- **Discovery runs in the operator,** whose pod needs a Multus interface
+  (`multus.network`). Remote access is a read-only Role from
+  `scripts/mesh-authorize-peers.sh`; the token is the trust anchor.
+- **In-cluster replication stays on headless DNS** unless `useForInCluster`.
+- **IP-addressed providers get `tls_reqcert=allow`** (CA verified, no SAN
+  match); DNS-addressed providers keep `demand`.
+- **Rejected:** operator-computed static IPs; a Multus VIP (syncrepl needs a
+  specific provider); per-namespace NADs; Multus always in-cluster.
+- **Status:** Proposed; the ADR records no implementation or validation result.
+- **Open:** whereabouts IPAM, DNS registration; remote token rotation.
+- **Related:** ADR-003, ADR-004.
+
 ## Context
 
 Cross-cluster replication (Phase 3, ADR-003) currently relies on NodePort services for

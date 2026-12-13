@@ -3,6 +3,29 @@
 **Status:** Proposed
 **Date:** 2026-04-19
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`spec.cleanupPolicy` decides what deleting a `SlapdDatabase` CR does.**
+  `Retain` (default) and `Delete`; a finalizer (`ldap.chuck-chuck-chuck.net/database-cleanup`)
+  intercepts the deletion.
+- **`Retain` leaves the database in place, unmanaged.** The `olcDatabase` entry and the data
+  stay, syncrepl stanzas are removed, drift is no longer corrected. A new CR with the same
+  `suffix` re-adopts it.
+- **`Delete` removes the database's whole `cn=config` subtree, deepest first,** on every pod,
+  read-only StatefulSet included (ADR-002), then its own `cn=accesslog-<dbname>` — the data
+  database first, so no `olcAccessLogDB` reference dangles (ADR-026).
+- **No files are deleted.** LMDB files under the data and `/accesslog/<dbname>` directories
+  stay on disk; cleanup is the PVC's or an admin's.
+- **The finalizer blocks until teardown completes.** A failed teardown keeps it and retries;
+  the error names it so an admin can force deletion.
+- **Rejected:** deleting data files — needs `kubectl exec` or a sidecar, both rejected patterns.
+- **Status:** implemented; the 2026-09-14 amendment brought the code in line with the
+  decision after a bare `Del` of a non-leaf failed and released the finalizer anyway.
+- **Related:** ADR-002, ADR-004, ADR-013, ADR-019, ADR-026.
+
 ## Context
 
 When a `SlapdDatabase` CR is deleted from the cluster, the operator must decide what to do with

@@ -3,6 +3,34 @@
 **Status:** Proposed
 **Date:** 2026-04-19
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Three resources, not one.** `SlapdCluster` carries infrastructure only (StatefulSet,
+  Services, PVCs, TLS, `cn=config` admin credentials); `SlapdDatabase` carries everything
+  per database (suffix, rootDN, credentials, ACLs, indices, replication, seed,
+  `cleanupPolicy`); `SlapdSchema` carries global schema definitions.
+- **No default database.** A cluster with zero `SlapdDatabase` resources is valid and runs
+  slapd with only `cn=config`; `spec.ldap.domain`, `spec.ldap.acls` and `spec.ldap.schemas`
+  are removed from `SlapdCluster`.
+- **The init container sets up `cn=config` infrastructure only:** admin credentials,
+  modules, TLS. No data database, schema, ACL or replication stanza.
+- **Schemas are structured and ordered:** typed `attributeTypes`/`objectClasses`, a
+  `priority` for application order, per-pod status; applied to every pod (ADR-002).
+- **All databases share one data PVC per pod**, one subdirectory each, named by
+  `dataDirectory`.
+- **Three controllers, ordered by status:** schemas and databases wait for the cluster to be
+  `Running`; databases also wait for their schemas. All idempotent (ADR-001).
+- **Rejected:** a default database on `SlapdCluster` (two models for one thing); schemas
+  embedded in `SlapdDatabase` (schemas are global in OpenLDAP); schemas as an opaque JSON
+  blob (no validation, no diffing).
+- **Status:** the ADR records no implementation or validation.
+- **Open:** a migration guide for deployments with a single database baked into the init
+  container.
+- **Related:** ADR-001, ADR-002, ADR-003, ADR-005, ADR-006.
+
 ## Context
 
 The operator currently manages everything through a single `SlapdCluster` CR: infrastructure

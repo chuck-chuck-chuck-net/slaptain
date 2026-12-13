@@ -3,6 +3,34 @@
 **Status:** Partially accepted (the gate, v0.2.1) / Proposed (the default flip)
 **Date:** 2026-09-19
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The certificate gate (shipped, v0.2.1).** When TLS is on, the cluster controller reads
+  the named Secret before rolling the StatefulSet and requires `tls.crt` and `tls.key`
+  (`ca.crt` optional). On failure it sets `TLSReady=False` with `SecretMissing` /
+  `SecretIncomplete` naming the Secret, withholds only the StatefulSet, and requeues. It is
+  part of reconciliation, so a Secret that arrives later heals the cluster.
+- **No Kubernetes Event.** The condition and the withholding log line report it, like every
+  other gate in the operator.
+- **Phase:** `Bootstrapping` while no StatefulSet exists; an existing cluster keeps
+  `Running` or `Degraded` as its pods justify.
+- **Never destructive.** A Secret deleted under a running cluster is reported, nothing else
+  (ADR-027's shape).
+- **The default flip is deferred** until the operator issues and rotates certificates
+  itself: `enabled` as `*bool` with unset meaning on, `secretName` defaulting to
+  `<cluster name>-tls`, and the charts rendering nothing for TLS. Today the CRD default is
+  `enabled: false`.
+- **Rejected:** the status quo (silent hang); admission-time validation alone (cannot see a
+  Secret created later); flipping `+kubebuilder:default` on a plain `bool` (does not fire when
+  `ldap:` is omitted); the cluster root CA as default issuer (kubelet-csr-approver denies our
+  CSRs); an `slctl tls issue` CLI (no renewal).
+- **Status:** gate implemented and shipped in v0.2.1; the flip is proposed, not built.
+- **Open:** operator-side certificate issuance and rotation, which the flip waits on.
+- **Related:** ADR-007, ADR-024, ADR-025, ADR-027, ADR-028.
+
 ## Context
 
 Two defects meet in the same field, and they were found together while making the

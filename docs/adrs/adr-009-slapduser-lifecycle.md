@@ -3,6 +3,34 @@
 **Status:** Proposed
 **Date:** 2026-05-04
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`SlapdUser` declares one service user** in a `SlapdDatabase`'s data tree:
+  `databaseRef`, `parentDN`, `cn` and `objectClasses` (immutable),
+  `attributes` (mutable), `password`, `deletionPolicy`, `adoptExisting`.
+- **Written to one pod, propagated by syncrepl:** the lowest-ordinal Ready RW
+  pod, bound as the data rootDN; never an RO pod, requeue when none is Ready.
+  Reconciles only once the `SlapdDatabase` is `Running`.
+- **Ownership is a marker value** in `description`
+  (`managed-by:slaptain:slapduser:<namespace>/<name>`). An existing entry
+  without it, and without `adoptExisting: true`, is `Conflict` and never
+  overwritten; an owned entry is diffed and modified, so manual edits revert.
+- **Password:** read from `password.secretRef` and re-applied when it changes,
+  or generated once into `<name>-credentials` (key `password`) and never
+  regenerated; rotation is an edit of that Secret.
+- **Delete:** `Retain` (default) keeps the entry; `Delete` removes it and the
+  generated Secret, mirroring ADR-005.
+- **Not managed:** ACLs granting the user access stay on
+  `SlapdDatabase.spec.acls`, which need the DN only as a string. Out of scope:
+  end-user provisioning, groups, renames, schema.
+- **Rejected:** a Helm Job with LDIF (no reconciliation); a write on every pod
+  (the data tree is replicated, so N adds of one DN race).
+- **Status:** Proposed; the ADR records no implementation.
+- **Related:** ADR-002, ADR-004, ADR-005, ADR-006, ADR-008.
+
 ## Context
 
 Production OpenLDAP deployments rely on a fixed set of *service users* — bind DNs that

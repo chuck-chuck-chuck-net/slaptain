@@ -4,6 +4,36 @@
 **Date:** 2026-05-04
 **Accepted:** 2026-05-13 — plain-syncrepl interop + per-pod ServerID coordination implemented; e2e-verified via `tests/e2e-migration.sh`. Runbook side (stage transitions, source-side decommissioning) tracked under `MIGRATION-PLAN.md §2.5` and `MIGRATION-HOT.md`.
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **slaptain ships the contract, not the schedule.** It hot-migrates from any
+  source speaking standard OpenLDAP syncrepl, plain or delta; stage
+  transitions (consumer-only → peer → client cutover → source drain →
+  slaptain alone) are explicit user actions from a runbook, never
+  auto-progressed. Soak windows and abort criteria are recommended, not
+  enforced.
+- **`externalPeers[].syncMode: delta|plain`**, default `delta`. `plain` omits
+  `syncdata=accesslog`/`logbase` and pulls full entries from the source's
+  data-DB `syncprov`; a source consumes from slaptain with a plain stanza
+  against slaptain's data-DB `syncprov`, unaware slaptain is delta inside.
+- **ServerIDs are coordinated, RIDs are not.** `serverIDBase` shifts
+  slaptain's range (pod ID = `serverIDBase + ordinal + 1`), and
+  `foreignServerIDs` declares the source's; an overlapping configuration is
+  rejected. `olcServerID` is a bare integer, the pod's own ID only (amendment
+  2026-07-17, ADR-017); `foreignServerIDs` never appears in it.
+- **Hot migration requires** a reconfigurable source (to add slaptain as a
+  peer at Stage 2), reachability both ways, and schema, ACLs and a bind
+  identity on slaptain before the initial refresh; otherwise cold migration
+  (`slapcat` → `slapadd`).
+- **Rejected:** the operator as a migration scheduler enforcing soak windows.
+- **Status:** plain-syncrepl interop and per-pod ServerID coordination
+  implemented, e2e-verified via `tests/e2e-migration.sh` (2026-05-13). The
+  runbook side lives in `MIGRATION-PLAN.md` §2.5 and `MIGRATION-HOT.md`.
+- **Related:** ADR-002, ADR-003, ADR-007, ADR-009, ADR-010, ADR-015, ADR-017.
+
 ## Context
 
 The hot-migration goal (`docs/MIGRATION-PLAN.md` §2) is to retire an existing

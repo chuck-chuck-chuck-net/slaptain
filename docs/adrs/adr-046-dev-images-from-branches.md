@@ -3,6 +3,29 @@
 **Status:** Proposed
 **Date:** 2026-10-29
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Pull requests labelled `dev images` get images on every push.** Removing
+  the label stops new builds and keeps the existing images.
+- **They go to a public `dev/` namespace under the project's own registry
+  owner**, tagged with the branch name as a slug; pin by digest for a fixed
+  build.
+- **They expire** after 7 days, or when the pull request closes. Cleanup may
+  delete only `dev/`, never a mainline or release-candidate image.
+- **Release candidates stay with the releases.** Branch charts wait until a
+  chart carries image tags and digests.
+- **Rejected:** no branch images; every push to every pull request or branch;
+  on-demand builds; the release packages, another registry owner or an
+  external registry; private images; commit tags; no cleanup or age-only
+  cleanup; pattern-matched deletion.
+- **Status:** not recorded as built in this ADR.
+- **Open:** retention is a starting value; branch charts; fork pull requests
+  get no images.
+- **Related:** ADR-040, ADR-047.
+
 Container images are built in CI for every Pull Request labelled `dev images`,
 so its author, QA and people outside the project can test it
 without manually building the images on their laptop

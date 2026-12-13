@@ -3,6 +3,40 @@
 **Status:** Accepted
 **Date:** 2026-09-12
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Three placement classes, chosen by criterion.** R1 converged per pod (the
+  default); R2 bootstrap-time, for what slapd rejects, crashes or hangs on live
+  or what governs on-disk layout, change path a recreate; R3 create-only,
+  `olcSuffix` and `olcDbDirectory`. The startup-only class went with ADR-056.
+- **R1 membership is empirical, two-sided:** a live modify leaves the pod
+  serving, the value is vetted for what the running server does with it (first
+  against the `cn=config` pause), and the attribute reaches a no-write steady
+  state.
+- **R4 — a field that cannot be honoured is rejected or reported, never
+  ignored:** `olcDbMaxSize`/`olcDbEnvFlags` segfault live, so they are written
+  at creation and divergence is `TunablesConverged=False/RecreateRequired`.
+  **R5 — unset means slaptain's default**, set in the operator.
+- **R6 — per-database on `SlapdDatabase`, server-global on
+  `SlapdCluster.spec.tuning`; R7 — an operator-owned contract's attributes are
+  not CRD fields.** A directive whose parts have different owners is split:
+  `olcAccessLogPurge` is retention (database), interval (cluster), phase
+  (derived). Entry placement is per attribute, as data (`tunableEntryDN`).
+- **The accesslog DB's `olcSpCheckpoint` defaults to `1 1`**, converged; an
+  ordering property against ITS#9398, not a dial; `none` opts out.
+- **`olcWriteTimeout` and `olcIdleTimeout` are R1** (688 live modifies, 0
+  hangs; the 2026-09-13 "hang" was the pause freeze). `spec.tuning.writeTimeout`
+  converges live, no default; `olcIdleTimeout` has no field.
+- **Rejected:** per-attribute decisions; everything create-only; everything
+  converged; a raw `spec.rawConfig` passthrough.
+- **Status:** each class assignment above rests on live modifies of running
+  pods recorded in the amendments.
+- **Related:** ADR-002, ADR-003, ADR-004, ADR-013, ADR-019, ADR-022, ADR-026,
+  ADR-033, ADR-034, ADR-037, ADR-052, ADR-056.
+
 ## Context
 
 A config review compared slaptain's generated `cn=config` against a large

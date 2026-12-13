@@ -3,10 +3,10 @@
 **Status:** Accepted (2026-12-03; proposed 2026-10-16)
 **Date:** 2026-10-16
 
-## As built (2026-12-11)
+## Decision as it stands (2026-12-13)
 
-The mechanism as it stands after every amendment below. The sections that
-follow give the reasons and the history.
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
 
 - **Born read-only, in three places.** A data database with no history on its
   read-write pod starts `olcReadOnly: TRUE`: in the operator's ADD that creates
@@ -44,6 +44,25 @@ follow give the reasons and the history.
   to the database's entry in that pod's `cn=config`. The operator reads it as
   released and does not write over it. Runbook: `docs/MULTI-SITE.md`,
   "Databases start read-only".
+- **Rejected:** entry counts as the gate (confounded by deletes, blind to stale
+  entries); `olmSRSyncPhase` (neither sufficient nor necessary); a
+  data-convergence readiness probe (wrong blast radius, blocks `OrderedReady`);
+  a fresh serverID per rebuild (no spare slots, dormant sids); the
+  `SlapdForceWritable` kind (removed 2026-12-06 in favour of the hand release).
+  The ADR-014 restore stays the outage-path alternative.
+- **Status:** implemented: the operator's gate, both offline stamps, witness
+  rules, the refill marker and hold clause. e2e covers the rebuild and the
+  interrupted refill, red first; the init stamp was measured red first on a
+  three-site mesh; no e2e is dedicated to the hand release (`TestReadOnlyWrite`
+  pins that `FALSE` is never written over).
+- **Open:** a remote site lagging on the pod's serverID bounds what release can
+  lose to that lag; whole-site loss plus partition is left to a human; a held
+  remote witness reads as empty; a backup from a held pod reports
+  `SuffixMissing`; flushing under `noSync` at release is unverified; a pod
+  killed in every refill never finishes.
+- **Related:** ADR-008, ADR-010, ADR-012, ADR-013, ADR-014, ADR-023, ADR-024,
+  ADR-025, ADR-026, ADR-027, ADR-028, ADR-030, ADR-037, ADR-045, ADR-055,
+  ADR-056.
 
 ## Context
 

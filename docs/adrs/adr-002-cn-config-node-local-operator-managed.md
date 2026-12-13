@@ -3,6 +3,36 @@
 **Status:** Accepted
 **Date:** 2026-03-01
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`cn=config` is node-local and the operator converges it per pod:** dial
+  each pod by headless DNS, bind as `cn=admin,cn=config`, compare, modify only
+  on a difference (ADR-001). An unreachable pod is retried on a later pass.
+- **Desired state lives on `SlapdDatabase.spec.acls` and `SlapdSchema` CRs**
+  (amendment 2026-04-19, ADR-004), not on the `SlapdCluster`.
+- **Convergence is event-driven.** Neither controller requeues on success; the
+  periodic resync is incidental, the 60 s `lastChecked` write on the
+  `SlapdCluster` status. Filtering that watch stops convergence, and a cluster
+  with `replication.enabled: false` has no periodic resync at all.
+- **A `cn=config` write pauses slapd** until running operations finish, so a
+  thread blocked writing to a consumer that no longer reads freezes the pod.
+  slapd's `olcWriteTimeout` bounds that wait, offered as
+  `spec.tuning.writeTimeout` with no default, converged live since ADR-056.
+- **Rejected:** replicating `cn=config` (one pod becomes special); applying
+  from a bootstrap Job (reaches one pod, runs once); `spec.configWriteGuard`
+  (withdrawn 2026-12-06, in no release: only the operator's writes, missed
+  partitions).
+- **Status:** implemented. Write timeout measured on a three-site mesh, one
+  site cut, one run per arm: 0 froze a pod 314 s, 60 s failed the write at
+  60.05 s.
+- **Open:** an explicit periodic resync, prerequisite for filtering the watch
+  (`docs/BACKLOG.md`); a purge-stalled consumer, a slow client and other
+  timeout values are unmeasured.
+- **Related:** ADR-001, ADR-004, ADR-006, ADR-024, ADR-052, ADR-056.
+
 ## Context
 
 OpenLDAP's runtime configuration database (`cn=config`) is stored on the local filesystem of

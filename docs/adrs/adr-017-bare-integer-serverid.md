@@ -3,6 +3,28 @@
 **Status:** Accepted
 **Date:** 2026-07-17
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`olcServerID` is a bare integer**, `serverIDBase + ordinal + 1`, one value per RW pod.
+  No URL, so identity needs no FQDN, cluster domain, scheme, port or peer list.
+- **Both writers compute the same value.** `bootstrap.sh` derives the ordinal from
+  `$HOSTNAME` and fails loudly if it yields none; the operator (`desiredServerID` /
+  `ensureServerIDs`) reconciles it per pod over the headless service. Read-only replicas
+  get none.
+- **Identity is write-once-at-boot.** No lifecycle operation changes a live pod's serverID;
+  `ensureServerIDs` only rewrites a pod booted with sid 0 or still carrying the URL list,
+  where the bare value equals the running sid. The operator never renumbers a live pod.
+- **Scale events touch only the pods that change.**
+- **Rejected:** keeping the URL-list form — it buys a shared-config convenience a node-local
+  `cn=config` does not use, at the cost of the ADR-015 boot crash and a rewrite of every
+  pod's list on scale-up.
+- **Status:** the ADR records the decision as accepted; it records no validation run.
+- **Open:** nothing.
+- **Related:** ADR-002, ADR-003, ADR-011, ADR-015.
+
 ## Context
 
 OpenLDAP's `olcServerID` accepts two forms (`slapd-config(5)`):

@@ -3,6 +3,35 @@
 **Status:** Accepted
 **Date:** 2026-09-14
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **R1 — `olcDatabase={N}` is positional.** Any database delete renumbers every
+  database above it; every step that may delete reports it, and its caller
+  re-resolves DNs on the spot. Implemented in `reconcilePodDatabase`.
+- **R2 — no destruction on foreign evidence.** A destructive action on shared
+  `cn=config` state may not be authorised by evidence the operator does not own
+  (another database's overlays, a hand edit, a fixture). Where that is the only
+  authorisation, do not delete: report and leave it to a human. A visible stall
+  beats a silent, startup-fatal destruction.
+- **R3 — trigger on the condition repaired.** A convergence step is triggered
+  by the condition it repairs, never by a sibling artifact another path may
+  remove. Scope: every convergence step in the operator, not only `cn=config`,
+  including recording a fact a contract says is recorded unconditionally.
+- **Rejected:** serialising shared-state mutation (already serialised; the
+  competing writer is outside the operator); making the delete atomic with its
+  authorisation (`cn=config` offers no compare-and-delete; an ownership marker
+  is disproportionate new persisted state).
+- **Status:** R1 implemented. No known path violates R2 since ADR-019 R8 was
+  withdrawn. R3 had a live violation in `SlapdBackupReconciler` (source
+  circumstances recorded only while the Job did not exist), fixed by
+  `shouldRecordSourceCircumstances`; the original "R3 is forward-looking" claim
+  is withdrawn.
+- **Related:** ADR-001, ADR-002, ADR-004, ADR-010, ADR-013, ADR-014, ADR-019,
+  ADR-024.
+
 ## Context
 
 ADR-004 makes `SlapdDatabase` a first-class multi-instance resource, and ADR-002

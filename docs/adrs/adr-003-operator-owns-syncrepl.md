@@ -3,6 +3,34 @@
 **Status:** Accepted
 **Date:** 2026-03-13
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The operator owns all replication-related `cn=config` state at runtime**,
+  per pod, on every pass (SlapdDatabase controller): `olcSyncRepl` and
+  `olcMultiProvider` (exact match, atomic Replace), the accesslog DB and its
+  overlays (exact match per replication mode), `olcServerID` (exact match to
+  the topology-derived list), and the `accesslog`/`syncprov` modules
+  (desired-minimum, additive-only; never unloaded).
+- **The init container's writes are a fast path only.** They must equal what
+  the operator generates; the operator is the source of truth, so scale-up,
+  scale-out and scale-down converge with no pod restart.
+- **Every RW pod carries a serverID from birth**, standalone included: a sid
+  is identity, not capability.
+- **Stanzas are per `SlapdDatabase`, with non-colliding RIDs** declared per
+  database (2026-04-19 amendment: `spec.replication.ridBase`), compared by RID,
+  order-insensitive.
+- **Rejected:** the init container generating in-cluster stanzas with the
+  operator appending external peers (two sources of truth for one atomic
+  attribute).
+- **Status:** implemented; the standalone → HA transition is covered by
+  `tests/e2e/scaleup_test.go` (`E2E_SCALEUP=1`).
+- **Open:** nothing recorded.
+- **Related:** ADR-001, ADR-002, ADR-004, ADR-005, ADR-006, ADR-010, ADR-011,
+  ADR-013.
+
 ## Context
 
 In-cluster N-way multi-master replication (Phase 2) is fully working. Syncrepl stanzas are

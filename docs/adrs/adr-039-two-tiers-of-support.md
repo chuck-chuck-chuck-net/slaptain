@@ -4,6 +4,33 @@
 against the codebase and replaced; see "Why the first draft's rule was wrong".
 **Date:** 2026-10-22
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Two tiers; every surface is in exactly one, and which one is a recorded decision.**
+- **Tier 1, validated:** measured with conditions stated, covered by e2e (and a multi-site
+  cycle on the replication path), documented with a sizing or operating path, reachable
+  through the Helm charts, and a change to it gets an `UPGRADING.md` entry.
+- **Tier 2, configurable:** functionally valid, honestly reported, off by default. A chart
+  may expose it, with its values key empty or false and the tier named in the comment above;
+  the CRD field documentation names the tier; the evidence (measured, unmeasured, reasoned)
+  travels with the knob.
+- **A tier attaches to a surface, not a field:** `image.tag` is tier 1 while the `-ol26` pair
+  it reaches is an interop lane.
+- **Tier 2 is not a staging area:** code that does not work is unmerged.
+- **Promotion and demotion need evidence** and change the charts visibly; promotion needs
+  chiefly a measurement, which may come from outside the project.
+- **A refutation names what it tested:** an argument from a measurement must show the
+  quantity measured is the quantity claimed.
+- **Instances:** ADR-038 R2 (`deltaSync: false`) and ADR-037's rotation are tier 2.
+- **Rejected:** one tier where everything configurable is supported; shipping only what is
+  validated; tier 2 defined as absent from the charts (tested against the codebase and
+  failed twice).
+- **Status:** accepted policy; enforced by convention (default and label), not by a test.
+- **Related:** ADR-021, ADR-024, ADR-028, ADR-035, ADR-037, ADR-038, ADR-040.
+
 ## Context
 
 "Supported" is doing two jobs in this project and they have started to collide.

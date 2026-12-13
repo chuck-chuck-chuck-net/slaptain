@@ -3,6 +3,31 @@
 **Status:** Accepted
 **Date:** 2026-07-05
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Resolved once, threaded everywhere.** The operator resolves the cluster DNS
+  domain at startup (`ResolveClusterDomain`) and uses it wherever a pod FQDN is
+  built: operator → pod connections, syncrepl provider URIs, and the
+  init container's `LDAP_CLUSTER_DOMAIN`.
+- **Precedence:** `CLUSTER_DOMAIN` (Helm value `clusterDomain`), then the
+  `svc.<domain>` entry in the operator pod's `/etc/resolv.conf` search list,
+  then `cluster.local`.
+- **Rule for code:** never write `svc.cluster.local` or any literal domain; use
+  the reconciler's `ClusterDomain` or pass it as a parameter.
+- **Rejected:** keep hardcoding `cluster.local` (crashloops on any
+  non-default domain); config only (forgetting it reproduces the crashloop with
+  no hint); discovery only (no escape hatch for `make run` or odd resolvers);
+  bare serverID as the fix (solves serverID only, not connections or stanzas;
+  noted as a possible future simplification).
+- **Status:** implemented; a non-default-domain cluster is the standing
+  regression test, every other cluster covers the default.
+- **Open:** `tests/e2e-migration.sh` still hardcodes `cluster.local` for the
+  fake-prod fixture URI.
+- **Related:** ADR-002, ADR-003, ADR-007, ADR-011.
+
 ## Context
 
 slaptain builds pod FQDNs in three places that all cross the network:

@@ -4,6 +4,34 @@
 **Date:** 2026-12-05 (revised 2026-12-06, before acceptance: the reference
 point comes first, and the classification has two axes)
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The reference is a well-run, human-operated slapd, not a perfect one.**
+  slaptain operates unmodified slapd correctly; a flaw of slapd is fixed in
+  slapd (configuration, or upstream), never taken over.
+- **Two axes:** the binary (unmodified or patched, ADR-040) and the operator's
+  behaviour (validated or experimental, ADR-039). A feature stands no higher
+  than what it requires, so "patched + validated" is empty.
+- **The conservative flavour** is the unmodified binary operated correctly:
+  safe knob settings (ADR-045) and the right order of interventions (ADR-036).
+- **Inherited behaviour is documented** in `docs/SLAPD-BEHAVIOUR.md`.
+- **A mitigation is experimental** (opt-in, off by default, labelled, with its
+  evidence) and changes no ownership. Upstream issues go upstream with a
+  reproduction.
+- **Applied:** the purge rotation (ADR-037) is experimental via its patch.
+  The pause freeze's lever is `olcWriteTimeout`, offered as
+  `spec.tuning.writeTimeout` with no default, converged live since ADR-056;
+  `spec.configWriteGuard` is withdrawn (ADR-002). The e2e suite cleans up the
+  lab conditions it creates.
+- **Rejected:** work around upstream wherever possible (owns defects it cannot
+  fix); document only (no room for research mitigations).
+- **Status:** classification rule; revised 2026-12-06 before acceptance.
+- **Related:** ADR-002, ADR-024, ADR-030, ADR-034, ADR-036, ADR-037, ADR-039,
+  ADR-040, ADR-045, ADR-056.
+
 ## Context
 
 slaptain runs OpenLDAP and manages it. Some of what goes wrong in a slaptain
@@ -80,7 +108,7 @@ how we produce evidence for an upstream fix.
 2. **Two axes classify everything slaptain offers.**
 
    - The **binary**: unmodified, or carrying a slaptain patch
-     (`spec.images.slapd.select.flavour`, ADR-040).
+     (`spec.images.select.flavour`, ADR-040).
    - The **operator's behaviour**: validated, or experimental (tier 1 and
      tier 2, ADR-039).
 

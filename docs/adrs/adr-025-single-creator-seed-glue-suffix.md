@@ -3,6 +3,37 @@
 **Status:** Accepted
 **Date:** 2026-09-13
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Seed is single-creator mesh-wide.** Every site deploys the same CR;
+  `spec.seed.site` names the founder against the operator's `SITE_NAME`
+  (amendment 2026-09-17, ADR-028). In a hot migration no site seeds.
+- **Belt:** a suffix `entryCSN` on pod-0 from a serverID outside this cluster
+  withholds the seed and latches `SeedApplied`; unknown evidence never does.
+- **Restore preflight rejects a glue or RDN-less suffix entry** before scaling
+  down. `SourceSuffixHealthy` on `SlapdBackup` records the source's suffix;
+  a backup is always taken.
+- **`DataPresent` probes every reached pod, RW and RO, for every database,
+  seeded or not** (amendments 2026-09-14): `RootEntryVisible`, `GlueSuffix`,
+  `DataMissingOnPods` (outranks RO), `DataMissingOnReadOnlyPods`
+  (phase-neutral), `DataMissing` (`seedApplied || restoreApplied ||
+  dataObserved`), `NoDataYet`, `NoReachablePod`. Nothing on the write path
+  reads `dataObserved`.
+- **`slctl inspect`** checks `suffix-visibility` and `suffix-uuid-agreement`.
+- **No auto-heal;** the runbook rebuilds glued pods, RW before RO.
+- **Rejected:** pinning `entryUUID`; an operator-elected founder; refusing
+  backups from a glued source; a cross-site seed withhold (deadlocks a first
+  bring-up).
+- **Status:** implemented; the RO reason measured on a single-site lab.
+- **Open:** seed-carrying CRs at two sites under a partition still conflict
+  (accepted, loud); the 600 s RO fuse rests on one sample; `DataPresent`
+  refreshes on the 5-minute resync floor, so alert fuses must be longer.
+- **Related:** ADR-008, ADR-011, ADR-012, ADR-014, ADR-016, ADR-017, ADR-018,
+  ADR-028.
+
 ## Context
 
 A multi-site e2e run failed four restore specs plus one base-structure spec.

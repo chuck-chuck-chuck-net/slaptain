@@ -3,6 +3,30 @@
 **Status:** Accepted
 **Date:** 2026-10-27
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Everything the operator creates carries two labels** (`withOperatorLabels`):
+  `app.kubernetes.io/managed-by: slaptain` and
+  `ldap.chuck-chuck-chuck.net/cluster: <SlapdCluster name>`, cut to 63
+  characters, Pod templates included, selectors unchanged.
+- **The cache filters Secret, ConfigMap, Service, StatefulSet, Job and Pod on
+  the cluster label being present** (`Cache.ByObject`); CR kinds are unfiltered.
+- **A miss on a filtered kind is read from the API server**
+  (`NewCacheFallbackClient`, `Get` only): user Secrets, older objects.
+- **The operator labels only objects a slaptain CR controls.** Anyone may add
+  the cluster label; a shared object carries `cluster: multi_cluster`.
+- **Rejected:** `DisableFor` Secret and Pod; `WATCH_NAMESPACE` as the fix;
+  per-namespace or swapped caches; a startup labelling pass; `managed-by` as
+  the filter (the charts set it to `Helm`); a second boolean label.
+- **Status:** implemented; create paths covered by `operator_labels_test.go`;
+  one roll per cluster on upgrade.
+- **Open:** memory with the filtered cache is unmeasured; `List` has no
+  fallback; cluster names are not length-checked.
+- **Related:** ADR-018, ADR-027, ADR-035, ADR-037.
+
 ## Context
 
 The operator built its manager without cache options,

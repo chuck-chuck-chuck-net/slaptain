@@ -3,6 +3,38 @@
 **Status:** Proposed
 **Date:** 2026-12-07
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The slapd runtime image carries a dpkg record for every package it takes files from**,
+  in `/var/lib/dpkg/status.d/<package>` as distroless does. Unowned files other than the
+  open-file launcher (ADR-048) fail the build.
+- **The base's libraries stay the base's:** a library whose path exists in the distroless base
+  is not copied, so base security updates reach the image. A staged file owned by a base
+  package fails the build, and `sbom/loader-gate.sh` resolves every program and module with
+  the image's own loader under `chroot`.
+- **A build gate scans the slapd image and requires `slapd` at the version just built**, in
+  the bake graph so a cached layer cannot skip it.
+- **CI-published images carry an SBOM and SLSA provenance** (`type=sbom`,
+  `type=provenance,mode=max`), as flags on the publish workflows only; local builds and lab
+  imports keep the single manifest.
+- **Every pushed index digest is signed keylessly with cosign** in all three publish
+  workflows, branch images included, by digest, never by tag. Signatures are cosign 3 bundles.
+- **The package identity is a contract:** Debian's names, version `<upstream>-0+<pure|slaptain><N>`
+  (ADR-040); scanners therefore apply Debian's advisories for `openldap`. Changing it is an
+  `UPGRADING.md` entry.
+- **`docs/VERIFYING-IMAGES.md` says how to check a pulled image**: `cosign verify`, the
+  attestations via `docker buildx imagetools inspect` or `skopeo`, pinning by digest.
+- **Rejected:** buildx SBOM alone; a builder-stage SBOM; dpkg in the runtime image; long-lived
+  keys; `mode=min`; distribution binary packages as the source; builds in another CI or
+  registry (ADR-050); renaming the packages or a custom SBOM generator.
+- **Status:** implemented; the first published slapd SBOM was scanned (grype) and the
+  verification routes were measured against the first signed branch images.
+- **Open:** Helm charts are not signed; workstation-built lab images stay unsigned.
+- **Related:** ADR-039, ADR-040, ADR-046, ADR-047, ADR-048, ADR-050.
+
 ## Context
 
 slaptain's images are built by this repository's CI (`docker-bake.hcl`, ADR-047) and pushed to

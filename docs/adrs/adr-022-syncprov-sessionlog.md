@@ -3,6 +3,35 @@
 **Status:** Accepted
 **Date:** 2026-09-11
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **No accesslog database ever carries a session log (R1).** A log on a journal's syncprov
+  would displace the minCSN guard for that journal's delta-sync consumers and trade a loud
+  `REFRESH_REQUIRED` for silent under-replication. The e2e asserts the absence. This is our
+  own conclusion from source reading and red-first evidence, not upstream's.
+- **A delta-syncrepl data database takes its session log from its own journal, and nothing
+  else** (ADR-056): `olcSpSessionlogSource` naming its accesslog, no `olcSpSessionlog`.
+- **The init container sets it at every pod start** from the pod's own `slapd.d`, removing an
+  in-memory `olcSpSessionlog` beside it in the same offline write. The operator writes neither
+  attribute; slapd cannot change the source on a running server.
+- **The CRD admits only the journal:** `syncprovSessionlogSource` only `Accesslog`,
+  `syncprovSessionlog` only unset. The original tristate with its 5000-operation default (R2,
+  R4) and the live convergence of R3 are withdrawn.
+- **A database without a journal (`deltaSync: false`) gets no session log.**
+- **The replay window is the journal's retention**, not an operation count; size the purge
+  window with that in mind. A restarted pod can replay from the on-disk journal; a cookie that
+  predates the purge still takes a full refresh.
+- **Read-only replicas carry no syncprov and are untouched (R5).**
+- **Rejected:** leaving the session log unset; an opt-in default-off field; a session log on
+  the accesslog database's syncprov.
+- **Status:** implemented with ADR-056; R1 asserted in e2e.
+- **Open:** the in-memory log and its sizes return (ADR-056 decision 7) once the default
+  image's OpenLDAP sets `olcSpSessionlogSource` live without fault.
+- **Related:** ADR-001, ADR-003, ADR-008, ADR-019, ADR-021, ADR-034 (superseded), ADR-056.
+
 ## Context
 
 Because an RFC 4533 refresh falls back to a present phase whenever the provider

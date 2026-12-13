@@ -3,6 +3,34 @@
 **Status:** Proposed
 **Date:** 2026-09-12
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Rebuilding a pod from the mesh is an imperative, one-shot request:**
+  `SlapdRollingReplace` (`srr`), spec immutable, with `spec.clusterRef`,
+  optional `spec.images` (written onto the SlapdCluster as the first step) and
+  `spec.minAvailable` (default 2). The SlapdCluster controller drives it; one
+  per cluster, serialised against a restore.
+- **Per pod, in ordinal order, RW first then RO:** delete its PVCs, then the
+  pod; it returns with fresh volumes and syncrepl refills it. Never re-seeds.
+- **Gates before the next ordinal:** at least `minAvailable` current copies;
+  the replacement Ready; no database held on it under ADR-036
+  (`AuthorshipRecovered`), with `ReplicationConverged` as an additional gate;
+  peer address rediscovery settled. Single-replica clusters are refused.
+- **A failed step halts** and stays resumable; nothing rolls back.
+- **Rejected:** replacement on any `spec.images` change (the operator cannot
+  tell a version-crossing tag); a standing `spec.updateStrategy: Replace`;
+  replacing the ADR-014 runbook, which stays the fallback and the only path at
+  `replicas: 1`.
+- **Status:** not built; scheduled after v0.1.0. The 2.6 → 2.7 path is the
+  ADR-014 runbook in `docs/OPENLDAP-VERSIONS.md`.
+- **Open:** who owns the rollout order once `spec.images` changes
+  (`updateStrategy.partition`, `OnDelete` or equivalent); mixed-version mesh
+  operation is argued, not proven.
+- **Related:** ADR-012, ADR-014, ADR-016, ADR-018, ADR-021, ADR-022, ADR-036.
+
 ## Context
 
 ADR-021 put OpenLDAP 2.7.1 on the plain image tag. LMDB 1.0 breaks the on-disk

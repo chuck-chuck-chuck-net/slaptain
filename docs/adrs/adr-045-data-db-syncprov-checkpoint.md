@@ -10,6 +10,35 @@ on both accesslog databases, every RW pod; `syncprovCheckpoint: none` removed th
 on all three pods and clearing the field put the default back.
 **Date:** 2026-11-07
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`spec.replication.syncprovCheckpoint` defaults to `"100 10"`** on every replicated data
+  database, converged per pod on every reconcile (ADR-024 R1/R4). `ensureSyncprovTunables`
+  resolves the overlay DN the server assigned, so the default reaches existing overlays.
+- **The opt-out is `"none"` and only `"none"`**: no `olcSpCheckpoint`, slapd's own behaviour.
+  An empty or whitespace-only value takes the default.
+- **The reason is not durability tuning.** Without a checkpoint, a non-replicated cluster
+  regenerates `contextCSN` ahead of its content after an unclean stop, and back-mdb never
+  runs the startup `FIND_MAXCSN` repair upstream documents (`SLAP_DBCLEAN` is always set).
+  A data database also self-heals through its own consumer side, which a log database lacks;
+  the accesslog's `1 1` (ADR-024) is unchanged.
+- **`1 1` on the data database is allowed and not recommended**: the window after `<ops>`
+  writes stays open, and the last write before an idle period is never checkpointed.
+- **Examples and fixtures set no value**, so the default is the tested path.
+- **The checkpoint never writes to the accesslog** (`o_dont_replicate`), so ADR-037's write
+  path is untouched; moving the default later is one converged value per pod, no migration.
+- **Rejected:** no default (untested, unrepaired); `1 1` (doubles data-environment writes,
+  unmeasured); `500 15` (no provenance beyond the man page's example); writing it only at
+  overlay creation (R4 already converges it).
+- **Status:** accepted and implemented 2026-11-08; unit red-first, e2e red against the
+  previous operator and green after, three-site mesh 98/2 (both failures unrelated).
+- **Open:** the write amplification of `1 1` on the data path is unmeasured; the accesslog
+  checkpoint's convergence defect is a separate backlog entry.
+- **Related:** ADR-019, ADR-024, ADR-036, ADR-037, ADR-039.
+
 ## Context
 
 `SlapdDatabase.spec.replication.syncprovCheckpoint` carries no operator default,

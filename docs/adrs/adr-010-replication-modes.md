@@ -4,6 +4,38 @@
 **Date:** 2026-05-04
 **Accepted:** 2026-05-13 — implemented and e2e-verified (`tests/e2e/migration_test.go`, 6/6 specs green)
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`spec.replication.mode` selects `peer` (default) or `consumer-only`** on the same RW
+  StatefulSet; only `cn=config` differs.
+- **`peer`:** accesslog and syncprov overlays on the data DB, `olcMultiProvider: TRUE`, an
+  accesslog DB, stanzas to N-1 in-cluster peers plus every `ExternalPeer`.
+- **`consumer-only`:** no accesslog or syncprov overlay, no accesslog DB,
+  `olcReadOnly: TRUE` (writes get `unwillingToPerform`), stanzas to `ExternalPeer`s only.
+  Requires `replication.enabled: true` and at least one external peer; incompatible with
+  `readReplicas > 0`.
+- **Promotion and demotion are in place**, gated on every pod being Ready, with data and PVCs
+  preserved. Each direction raises a condition asking the external side to add or drop its
+  reciprocal stanzas (`ReplicationModePeerWiringRequired`,
+  `ReplicationModeDemoteWiringRequired`); demotion waits for that side to stop consuming.
+- **`spec.replication.enabled` is a creation-time declaration and a one-way on-ramp**, not a
+  pause switch (2026-10-07). `false → true` is supported. `true → false` is a half-teardown
+  nothing rejects: overlays go and the accesslog DB is dropped, while `olcSyncRepl` and
+  `olcMultiProvider` stay. The demotion path is `mode: consumer-only`, which keeps
+  `enabled: true` so the stanza set converges.
+- **No disable path is built.** A real teardown would be an ADR of its own; the
+  observability half (a condition for stanzas left while `enabled` is false) is a backlog
+  item.
+- **Rejected:** reusing `readReplicas` plus `ExternalPeer` — promotion would replace the
+  StatefulSet and re-sync all data over the WAN.
+- **Status:** implemented and e2e-verified (`tests/e2e/migration_test.go`, 6/6).
+- **Open:** the stanza-left-behind condition; demotion is impossible once the external
+  source is retired.
+- **Related:** ADR-003, ADR-004, ADR-005, ADR-008, ADR-011, ADR-013, ADR-026, ADR-031.
+
 ## Context
 
 Slaptain today supports exactly one replication topology: every RW pod is a full

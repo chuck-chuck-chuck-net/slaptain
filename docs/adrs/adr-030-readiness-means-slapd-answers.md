@@ -3,6 +3,35 @@
 **Status:** Accepted
 **Date:** 2026-09-28
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Ready means slapd answers LDAP.** An exec probe runs `ldapwhoami -x -H
+  ldap://localhost:1024`: anonymous, reads no entry, so no ACL can fail it. The binary comes
+  from the same vendored package build as slapd, and both slapd images (including `-ol26`)
+  carry it.
+- **`startupProbe` 300 s** (5 s × 60), so a slow LMDB open cannot prevent a cluster forming
+  under `OrderedReady`; **`readinessProbe` 60 s** (10 s × 6), well above a routine `cn=config`
+  pause and far below the 874 s freeze.
+- **No liveness probe.** Restarting a frozen pod is an ADR-016 topology event at every peer; a
+  frozen pod leaves the Service, not the cluster.
+- **Headless Services publish NotReady addresses**, so the operator can still converge a
+  NotReady pod's `cn=config`; the client-facing ClusterIP Services do not.
+- **`PodsResponsive`** names any RW pod that answered no LDAP at all in a pass, from the
+  readings the CSN tick already takes; its `lastTransitionTime` says how long.
+- **Ready never means "has the data"**: that stays with `DataPresent` (ADR-025) and
+  `ReplicationConverged` (ADR-008), and the convergence probe stays deferred (ADR-013).
+- **Rejected:** a TCPSocket probe (the frozen pod accepted TCP throughout);
+  operator-driven `readinessGates` (an unset gate blocks cluster formation); a Go probe
+  binary (unnecessary); `ldapsearch` on the rootDSE (ACLs can fail it).
+- **Status:** implemented; mesh-validated 2026-09-28 (three sites, 98/0/1, pods Ready in
+  3-5 s). Behaviour against a genuinely frozen slapd is reasoned, not measured.
+- **Open:** the 300 s startup budget is unmeasured beyond fixture size; a `spec.probes.enabled`
+  escape hatch is designed and deferred.
+- **Related:** ADR-002, ADR-008, ADR-013, ADR-016, ADR-021, ADR-025, ADR-027.
+
 ## Context
 
 The slapd container carried **no probes at all**, so "Ready" meant only that the

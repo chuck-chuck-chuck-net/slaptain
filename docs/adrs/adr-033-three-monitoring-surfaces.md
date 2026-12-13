@@ -3,6 +3,37 @@
 **Status:** Accepted — all surfaces implemented and live on a three-site mesh (2026-10-09)
 **Date:** 2026-10-06, revised through 2026-10-09 (see Revision history)
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **A metric belongs to the vantage point that observes it directly**, never to one that
+  relays it. No quantity is exported twice; the one sanctioned overlap is `up`.
+- **Surface 1, the API server:** CR status and conditions via kube-state-metrics'
+  custom-resource-state config (`monitoring/kube-state-metrics-values.yaml`), no slaptain code.
+- **Surface 2, the operator:** eight `slaptain_` families of what only it knows — CSN spread
+  and the evidence behind it, discovered providers per peer, the ADR-025 suffix probe and
+  glue, two observation timestamps. No pod-local counter.
+- **Surface 3, the pod:** our own `slapd-exporter` sidecar, opt-in via
+  `spec.monitoring.enabled`, binding SASL EXTERNAL over the shared `ldapi` socket with no
+  credential; curated, correctly typed `openldap_*` and `openldap_mdb_*` families, collected
+  on scrape. Its own module (`exporter/`), image and version line (`exporter/vX.Y.Z`); the
+  operator defaults to a compiled-in exporter version and passes no arguments.
+- **Unreadable evidence is absent, never `0`** and never the last value (ADR-008's rule).
+- **The monitor database is R1 and always present** on every pod, with a constant ACL for
+  `cn=slaptain-auth` children and any `ldapi` peercred identity; the SlapdDatabase controller
+  ensures it before every mdb ADD, because create order decides `olmMDB*` statistics.
+- **Monitoring is site-local:** each site's Prometheus scrapes only that site; no `site` label.
+- **Rejected:** one sidecar surface; the operator exporting everything; operator observations
+  as CR status; adopting `tomcz/openldap_exporter` or a fork; upstream-compatible metric
+  names; central cross-site collection.
+- **Status:** all three surfaces implemented and live on a three-site mesh (2026-10-09).
+- **Open:** `SlapdBackup` conditions and `status.restore.phase` are not yet in the Surface 1
+  config; `--compat-upstream` and `--mapping-file` are deferred.
+- **Related:** ADR-002, ADR-005, ADR-008, ADR-013, ADR-019, ADR-024, ADR-025, ADR-027,
+  ADR-028, ADR-030, ADR-031, ADR-032.
+
 ## Context
 
 Before this ADR, slaptain exposed no monitoring data of its own. The operator served

@@ -17,6 +17,36 @@ shape, the vendored packaging fork, the version-scheme rule and the LMDB break.
 > reversed within one day. Read ADR-040's amendment, not its decision 8.
 **Date:** 2026-09-11
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The default slapd is OpenLDAP 2.7, built from a vendored fork of Debian's
+  packaging** (`images/openldap-deb/`): the upstream tarball at a pinned
+  sha256, Debian's layout, a `-0+` package revision (never `~`) so a Debian
+  package supersedes it, and the libldap ABI delta recorded in the symbols file.
+- **The 2.6 pair stays as `:<tag>-ol26`,** Debian's 2.6, for hot migration and
+  legacy interop (ADR-011). Pin both images or neither.
+- **The default flavour is pure** (ADR-040): the unsuffixed build carries none
+  of our patches.
+- **2.7 is held because whoever takes the default never migrates** (ADR-040's
+  amendment). The original reason, the ITS#9580 fix, is retracted (amendment
+  2026-10-04): the storm is ITS#9398, fixed in no release, 2.7.1 included.
+  ADR-040 decision 8 (default 2.6) was reversed the same day; this ADR is not
+  superseded.
+- **2.6 to 2.7 is a dump and reload** (LMDB 1.0 format break). The runbook
+  rides ADR-014 backup and restore (`docs/OPENLDAP-VERSIONS.md`).
+- **No version gating** in the operator until a feature needs it.
+- **Rejected:** waiting for a distribution package; building from raw upstream
+  sources.
+- **Status:** images and single-site e2e green on 2.7.1 (2026-09-11). The cost
+  carried: a CVE means rebuilding the fork; Debian security updates do not
+  reach the 2.7 images.
+- **Open:** a mixed 2.6/2.7 mesh is argued wire-compatible from the protocol
+  and not validated end to end.
+- **Related:** ADR-008, ADR-011, ADR-014, ADR-022, ADR-040.
+
 ## Context
 
 A slaptain pod that loses its volumes and rejoins the mesh drives every peer into

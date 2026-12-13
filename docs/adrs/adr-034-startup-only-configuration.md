@@ -3,12 +3,34 @@
 **Status:** Superseded by ADR-056
 **Date:** 2026-10-14
 
-> **Superseded (2026-12-10).** ADR-056 retires the startup-only class. Its one
-> real member, `olcSpSessionlogSource`, is set by the init container at every
-> pod start, derived from the pod's own `slapd.d`, with no table, ConfigMap,
-> guard or condition; `olcWriteTimeout` converges live (ADR-024 R1). R3, the
-> operator does not restart a provider, survives in ADR-056. The text below is
-> the record of what was built and why.
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Superseded by ADR-056 (2026-12-10).** ADR-056 retires the startup-only
+  class. Its one real member, `olcSpSessionlogSource`, is set by the init
+  container at every pod start, derived from the pod's own `slapd.d`, with no
+  table, ConfigMap, guard or condition; `olcWriteTimeout` converges live
+  (ADR-024 R1). R3, the operator does not restart a provider, survives in
+  ADR-056. The text below is the record of what was built and why.
+- **What was built:** a table in `<cluster>-startup-config`
+  (`<attribute>\t<suffix-or-cn=config>\t<value>`; absent = unmanaged, empty =
+  nothing wanted), converged offline by the init container with
+  `slapcat`/`slapmodify -n 0`, refusing on doubt. The operator never wrote a
+  table attribute live and never restarted a pod; it reported
+  `StartupConfigConverged=False/RestartRequired`.
+- **Members:** `olcSpSessionlogSource` (default `Accesslog` from 2026-10-23,
+  handed over from the in-memory log in one offline record) and, from
+  2026-12-06, `olcWriteTimeout`.
+- **Why:** a live write of `olcSpSessionlogSource` is a double free,
+  reproduced 60/60 under ASan, in every release from 2.5.20 to master.
+- **Rejected:** an immutable field; write online then restart (the write is
+  the crash); a co-located Job editing `slapd.d`; hand-written LDIF.
+- **Status:** superseded; was built and ran on a mesh (2026-12-06) before
+  ADR-056 retired it.
+- **Related:** ADR-004, ADR-013, ADR-016, ADR-018, ADR-022, ADR-023, ADR-024,
+  ADR-026, ADR-052, ADR-056.
 
 ## Context
 

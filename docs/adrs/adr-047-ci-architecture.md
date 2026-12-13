@@ -3,6 +3,30 @@
 **Status:** Proposed
 **Date:** 2026-11-08
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Images build in CI** for `main`, release tags and pull requests labelled
+  `dev images` (ADR-046); a laptop build is optional, from the same graph.
+- **BuildKit via `buildx`**; podman stays only as a runtime for `docs/its9398/`.
+- **`docker-bake.hcl` is the one build graph** (`scripts/bake-vars.sh` derives
+  tags, OpenLDAP version, `-ol26src` patch list); CI runs bake directly, the
+  Makefile image targets are aliases.
+- **A pair builds in one bake run:** the package build is a stage of
+  `images/openldap/Containerfile`, so OpenLDAP compiles once per flavour.
+- **`linux/amd64` is pinned.** **GitHub-hosted runners for now**, one job per
+  flavour, each image's layers in its own GitHub Actions cache scope.
+- **Rejected:** the laptop as the route to a cluster; podman (no remote
+  worker); a podman-to-`buildctl` shim; per-workflow build steps (drift);
+  `make` in the pipeline; a carrier image for packages. Deferred: Namespace
+  runners, self-hosted runners.
+- **Status:** built; measured 219 s cold, 28 s warm for all images.
+- **Open:** e2e in CI; one-command branch deploys (need charts pinning images
+  by tag and digest); ccache across runs; arm64 unmeasured.
+- **Related:** ADR-016, ADR-021, ADR-040, ADR-046.
+
 The project should be open to more collaborators.
 Three requirements follow:
 

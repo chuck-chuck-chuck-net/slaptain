@@ -3,6 +3,39 @@
 **Status:** Accepted (single-site; mixed-version mesh behaviour unvalidated — see the 2026-09-15 amendment)
 **Date:** 2026-09-14
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The replication identity lives in a per-pod, never-replicated database**,
+  `cn=slaptain-auth` (no `syncprov`, `syncrepl` or accesslog; `olcRootDN:
+  cn=admin,cn=config`; minimal ACLs), at `/data/_slaptain-auth` on the existing
+  `data` PVC, created by the init container, never in the database directory
+  list.
+- **One identity per database**, `cn=repl-<db>,cn=slaptain-auth`, on RW and RO
+  pods. The SlapdCluster controller owns the database and its suffix entry; the
+  SlapdDatabase controller owns only its own entry.
+- **The Secret is the single source of truth**; the entry is converged to it
+  on every reconcile, with a 5-minute resync floor, so rotation works.
+- **It is the only replication identity.** Every stanza, the data and journal
+  grants, `olcLimits` and CSN monitoring name it. Syncrepl stanzas are withheld
+  until every RW pod carries the entry (`authIdentityReadyForStanzas`);
+  convergence steps run independently (`runConvergenceSteps`).
+- **The legacy `cn=replication,<suffix>` is retired** (step 4): not created,
+  not granted, not used for monitoring or `slctl --as replication`. An existing
+  entry is left in place, inert (ADR-026 R2); deleting it is a manual cleanup.
+- **Rejected:** binding as the data rootDN (bypasses ACLs, breaks ADR-020);
+  converging the entry in the replicated tree (needs a single-writer rule);
+  SASL EXTERNAL over mTLS (deferred: certificate expiry and authz mapping
+  outweigh its gain once the identity is node-local).
+- **Status:** implemented through step 4; single-site verified, mesh-validated
+  2026-12-01 (three sites, 122/1), migration scenario 7/7.
+- **Open:** a peer on v0.1.0 or earlier, or a `bindDN` pinned to a slaptain
+  peer's legacy DN, stops replicating quietly; the operator cannot detect it.
+- **Related:** ADR-002, ADR-008, ADR-011, ADR-013, ADR-014, ADR-018, ADR-019,
+  ADR-020, ADR-026.
+
 ## Context
 
 A syncrepl consumer authenticates to its provider with a simple bind as

@@ -3,6 +3,43 @@
 **Status:** Accepted (impl + e2e green on t3e 2026-06-09)
 **Date:** 2026-06-08
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **A backup is a logical `slapcat` LDIF of one database's data DIT, gzipped to S3.** Never
+  `cn=config`, which the CRs rebuild. `SlapdBackup` (on demand) and `SlapdScheduledBackup`
+  (cron, `retention{maxCount,maxAge}`) share one `storage.s3` struct; credentials are Secret
+  references.
+- **The executor is a co-located Job** (required PodAffinity to the source pod, `podAffinity`
+  escape hatch): `slapcat` in an init container to an `emptyDir`, upload by the operator
+  image. Every Job is reaped (ADR-018).
+- **A backup always takes a backup** and records its circumstances: `sourcePod`,
+  `sourceContextCSN`, `SourceConverged` (mirrors the cluster's `ReplicationConverged`) and
+  `SourceSuffixHealthy`. The trigger is the record's own absence; a late record says so; a
+  terminal backup is not re-recorded.
+- **Restore has two triggers and one machine:** `SlapdDatabase.spec.bootstrapFrom` (one-shot,
+  exclusive with `seed`) and the imperative `SlapdRestore`, driven by the SlapdCluster
+  controller. Preflight first with the cluster up (artifact reachable, decompresses, suffix
+  entry restorable, no glue); then scale to 0, wipe and offline `slapadd` into every RW and RO
+  pod, scale back up. The scale-to-0 is a deliberate cluster-wide interruption.
+- **On a mesh member, `SlapdRestore` is a local re-seed, not a rollback:** peers replay newer
+  changes. A replicated rollback is a mesh-wide human runbook (`docs/BACKUP.md`); the operator
+  neither warns nor refuses.
+- **No replication-password check** (2026-12-01, after ADR-027); `skipReplicationPasswordCheck`
+  is a documented no-op until the next API version.
+- **Rejected:** an `ldapsearch` dump; a backup sidecar; slapadd in the init container; PVC
+  access mode as the exclusion; a CSN-dominance gate; stripping or bumping CSNs; online
+  diff-apply; refusing restore with external peers.
+- **Status:** implemented; e2e green (single site, standalone `SlapdRestore` rollback); the
+  replicated single-site rollback is verified manually only.
+- **Open:** opt-in `requireConverged` (designed, deferred); online `ldapadd` restore; source
+  metadata on the S3 object; VolumeSnapshot, PITR, GCS/Azure, IRSA; cross-site restore
+  orchestration (undecided).
+- **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
+  ADR-026, ADR-027.
+
 ## Context
 
 A slaptain consumer asked for a backup (and restore) capability targeting S3.

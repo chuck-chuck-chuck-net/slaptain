@@ -3,6 +3,29 @@
 **Status:** Proposed
 **Date:** 2026-11-09
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **A C launcher is the slapd image's `ENTRYPOINT`.** It sets the soft
+  `RLIMIT_NOFILE`, logs the soft and hard limit as the first pod log line, and
+  `execv`s slapd, which keeps PID 1 and its signals.
+- **The value is `min(hard limit, 65,536)`,** hard-coded, lowering or raising;
+  raising up to the hard limit needs no privilege. slapd sizes its connection
+  table by the soft limit and never raises it.
+- **The operator sets `args` and never `command`** on the slapd container
+  (`buildStatefulSetSpec`), since a `command` skips the launcher silently;
+  `TestSlapdContainerKeepsImageEntrypoint` fails when one appears.
+- **Rejected:** containerd's `LimitNOFILE` (the administrator's setting); a
+  slapd patch (the pure flavour carries none, ADR-040); an `LD_PRELOAD` shim;
+  a Go launcher (needs a Go builder stage).
+- **Status:** Proposed; the kind smoke run is the regression test.
+- **Open:** `spec.tuning.maxOpenFiles` (ADR-024) may make the value
+  configurable; the launcher folds into the planned Go init; why slapd opened
+  no listener at a 2^31 limit is unmeasured.
+- **Related:** ADR-024, ADR-040.
+
 slapd's memory and its connection ceiling both follow the open-file limit
 the node hands the container.
 A high limit costs hundreds of MiB or stops slapd before it listens,

@@ -3,6 +3,30 @@
 **Status:** Proposed. The smoke tier is implemented, the slow tier is planned.
 **Date:** 2026-11-14
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The suite runs on kind on a GitHub-hosted runner**, one cluster for every spec CI runs.
+- **It tests the pull request's dev images** (ADR-046) and builds nothing; it waits until
+  `publish-dev` has pushed this commit's images and cancels itself once the branch has moved
+  past the commit.
+- **It runs on every push to a pull request labelled `dev images`** and when the label is
+  added, from its own workflow `e2e.yml`. Runs of one commit and tier cancel each other; a
+  new push never cancels an older commit's run. Forks get no run.
+- **The smoke tier runs the ungated specs** minus those that roll, restart or change the
+  cluster for minutes (the Secret rotation spec among them), and minus flaky specs.
+- **A run does not stop at the first failure.** The summary records the Ginkgo seed and a
+  failed run uploads the cluster state.
+- **The images carry the ADR-048 launcher**, without which slapd under kind's 2^31
+  open-file limit opened no listener.
+- **The slow tier** runs what smoke leaves out, started by the `e2e slow` label.
+- **Status:** smoke tier implemented; slow tier planned.
+- **Open:** the slow tier's contents and layout; a run on `main`; multi-site and external
+  replication (need a second cluster); fork pull requests.
+- **Related:** ADR-016, ADR-046, ADR-047 (replaces its decision 8), ADR-048.
+
 ADR-047 decision 8 left the e2e suite out of CI until images reached a registry
 any cluster can pull from.
 They do now (ADR-046), and this ADR decides where and when the suite runs in CI,

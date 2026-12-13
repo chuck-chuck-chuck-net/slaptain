@@ -3,6 +3,42 @@
 **Status:** Accepted (implemented and validated on a three-site lab, 2026-09-18)
 **Date:** 2026-09-17
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Four layers:** `SlapdMesh` (sites, network, trust; namespaced) ← `meshRef` ←
+  `SlapdCluster` (plus a `sites` subset selector) ← `clusterRef` ← `SlapdDatabase` /
+  `SlapdSchema`.
+- **A mesh-scoped resource carries no per-site field**, so it is byte-identical at every site.
+  Per-site behaviour names a site: `seed.site` (compared case-sensitively, both sides trimmed).
+- **The single per-site fact is `SITE_NAME`** in the operator's own installation config.
+- **The operator derives** `serverIDBase`, `externalPeers`, network mode and trust wiring,
+  in memory only, never written back. `meshRef` plus an explicitly set derived field is
+  refused (`MeshResolved: False`, `phase: Error`).
+- **`serverIDBase = serverIDIndex × 16`**, the index declared per site, never positional, so
+  a CSN's `#sid#` reads site digit then pod digit. `serverIDIndex` must be below
+  `spec.ridLayout.maxSites` (ADR-031) and at most 255; `podsPerSite` is capped at 15. Indices
+  are retired, never reused. Re-striding a live site is a migration the operator does not do.
+- **Cross-site fan-out:** `spec.replication.replicasPerPeer` on `SlapdCluster`, default 1,
+  stamped on every derived peer; a per-peer value still wins.
+- **Packaging is a chart:** `charts/slapd-mesh`, applied with identical values at every site.
+  Bootstrap (trust, shared credentials) is imperative, once per site pair; steady state is
+  declarative.
+- **Parity checking is read-only** (operator condition, `slctl mesh verify`); unreadable
+  evidence never counts as a pass.
+- **Rejected:** a management cluster; a flat `SlapdMesh`; GitOps overlays alone; operator
+  fan-out to peers (ADR-026 R2); `tests/e2e.sh` as installer; a fused CR; `meshRef` under
+  `spec.replication`; a non-nibble or configurable stride.
+- **Status:** implemented and validated on a three-site lab (2026-09-18, 88/93, no
+  failures). The `multus` mesh path and multi-site `bootstrapFrom` are reasoned, not
+  measured; NodePort `uri` and static `podAddresses` peers lost their e2e coverage.
+- **Open:** `slctl mesh verify`, the parity condition and cert-manager / External Secrets
+  adoption are not built; admission-time bundle validation; a `SeedWithheld` condition.
+- **Related:** ADR-004, ADR-007, ADR-008, ADR-014, ADR-016, ADR-017, ADR-019, ADR-025,
+  ADR-026, ADR-027, ADR-031.
+
 ## Context
 
 Every slaptain CRD is namespaced and describes one Kubernetes cluster.

@@ -3,6 +3,31 @@
 **Status:** Accepted
 **Date:** 2026-10-29
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **`spec.placement` is the user's:** `topologySpreadConstraints`,
+  `nodeSelector`, `nodeAffinity`, `tolerations`, `priorityClassName`, raw
+  Kubernetes types, applied to both pod templates. The pod half of affinity is
+  reserved for the operator.
+- **One generated spread per fleet** when none is declared: `maxSkew: 1` on
+  `kubernetes.io/hostname`, `ScheduleAnyway` (`DoNotSchedule` plus a bound
+  local PV can leave a pod Pending for good). A user list replaces it.
+- **Absent and `[]` differ:** absent generates the default, `[]` is the only
+  opt-out; the field is `*[]corev1.TopologySpreadConstraint` so this survives
+  a typed round trip.
+- **Rejected:** pass-through only; generated pod anti-affinity (no skew
+  budget); one combined group (both writers may share a node); both groups at
+  once (needs `DoNotSchedule`); `matchLabelKeys`, `schedulerName`.
+- **Status:** implemented; the absent/empty rule pinned by tests and
+  mutation-checked through the e2e on a three-pod cluster; the deadlock is
+  reasoned. One roll on upgrade, which moves no existing pod.
+- **Open:** cross-fleet separation (feasible only when `N ≥ n_w + n_r`); no
+  status reports what placement resolved to.
+- **Related:** ADR-012, ADR-013, ADR-018, ADR-035, ADR-042.
+
 ## Context
 
 A three-node site was measured with two of three read-write pods on one node

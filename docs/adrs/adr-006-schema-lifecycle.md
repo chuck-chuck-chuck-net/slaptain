@@ -3,6 +3,28 @@
 **Status:** Proposed
 **Date:** 2026-04-19
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Desired-minimum model.** The `SlapdSchema` controller ensures every declared
+  `attributeType` and `objectClass` exists in each pod's `cn=schema,cn=config` (node-local,
+  ADR-002) and adds what is missing.
+- **It never deletes and never modifies.** Elements removed from the CR stay; an element
+  present with a different definition is reported as `SchemaDrift`, not replaced.
+- **Elements are applied in declared order**, which must be dependency-ordered (attributes
+  before the objectClasses that use them).
+- **Per-pod status:** `status.appliedToPods` and `status.failedPods` (with reason).
+- **Non-additive changes are manual:** delete the old definition from each pod by hand, then
+  declare the new one.
+- **Format:** RFC 4512 strings, as `olcAttributeTypes`/`olcObjectClasses` store them;
+  replaces the JSON blob of `spec.ldap.schemas` (breaking at v1alpha1).
+- **Rejected:** replacing the whole attribute list — dangerous for entries that depend on
+  removed definitions.
+- **Status:** the ADR records no implementation or validation of its own.
+- **Related:** ADR-002, ADR-004.
+
 ## Context
 
 OpenLDAP schemas are stored in `cn=schema,cn=config` as LDAP entries. Each schema entry

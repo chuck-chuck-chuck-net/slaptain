@@ -3,6 +3,34 @@
 **Status:** Accepted
 **Date:** 2026-10-17
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **R1 — delta-syncrepl is the mode slaptain builds:** every data database,
+  read-write and read-only, in-cluster and cross-site, uses
+  `syncdata=accesslog`. Decisive: deltaMPR merges conflicting writes per
+  attribute from its accesslog; plain syncrepl drops the older one whole.
+- **R2 — `deltaSync: false` is a migration-interop escape hatch**, unsupported
+  in production but not rejected; validated only by `tests/e2e-migration.sh`.
+- **R3 — plain syncrepl is a boundary feature** (ADR-011's
+  `externalPeers[].syncMode: plain`); the two ADRs split by scope (ADR-035).
+- **R4 — the accesslog apparatus** (ADR-019, -020, -022, -026, -034, -037)
+  falls only with this ADR.
+- **R5 — reopens on two numbers:** present-phase cost at real scale, and the
+  real conflicting-write rate.
+- **Rejected:** plain syncrepl internally (no resolver, full present phase on
+  every cookie miss, ITS#9580 dormancy survives); plain plus
+  `syncprov-sessionlog-source` (keeps the log, still no resolver); both modes
+  per database (ADR-028's one-path rule; ITS#10178).
+- **Status:** status quo; no new e2e.
+- **Open:** the read-only fleet runs ITS#10178's second strategy, recorded,
+  not fixed; ITS#10178 (milestone 3.0.0) may change what delta's merge is
+  worth.
+- **Related:** ADR-003, ADR-011, ADR-016, ADR-019, ADR-020, ADR-022, ADR-026,
+  ADR-028, ADR-034, ADR-035, ADR-037.
+
 ## Context
 
 Every slaptain pod replicates with delta-syncrepl. The choice was made in

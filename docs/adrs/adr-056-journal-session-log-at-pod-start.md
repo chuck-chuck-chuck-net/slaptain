@@ -5,6 +5,40 @@
 **Supersedes:** ADR-034
 **Amends:** ADR-022, ADR-024 (amendment of 2026-09-13)
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **Every delta-syncrepl data database takes its session log from its own journal**, and
+  nothing else. A database without a journal (`deltaSync: false`) gets none.
+- **The init container sets it at every pod start**, from the pod's own `slapd.d`: the
+  journal suffix from `olcAccessLogDB`, one `olcSpSessionlogSource` and no `olcSpSessionlog`,
+  in one offline `slapmodify` record. It refuses on doubt (logs, pod starts) and fails the pod
+  if its write does not read back.
+- **The operator writes neither attribute** and creates syncprov overlays without them.
+- **The fields stay, restricted.** Field-level CEL admits `syncprovSessionlogSource` unset or
+  `Accesslog` and `syncprovSessionlog` unset only; a stored refused value is reported as
+  `TunablesConverged=False/SessionlogSourceUnavailable`.
+- **`olcWriteTimeout` converges live** (ADR-024 R1) on RW and RO pods, no restart, no default.
+- **The startup-only class is retired**; ADR-034 is superseded. The `<cluster>-startup-config`
+  ConfigMap is deleted when controlled, and `StartupConfigConverged` is removed from status.
+- **A database created on a running pod has no session log until that pod restarts.** The
+  runbook: restart the RW pods one at a time, per site, once every RW pod's journal shows
+  `minCSN`. The operator neither restarts nor reports the gap (ADR-034 R3, ADR-013).
+- **Way back:** when slapd sets the source live, both fields widen and converge live.
+- **Rejected:** fixing ADR-034's handover; in-memory log only; removing the fields; a patched
+  binary; an interim in-memory log; (i) an operator restart (interrupted refill, a syncprov
+  crash, the gate race) — **deferred, not excluded** (2026-12-13); (ii) restart before
+  replication starts (cost against a temporary mechanism).
+- **Status:** accepted and implemented; single site 77/0, three-site mesh 128/0/9 with no
+  slapd restart, `minCSN` at every site about 10 s after one write.
+- **Open:** the unbounded session-log gap after a live database add; an automatic restart
+  (needs a gated one-at-a-time machine, ADR-023, and cross-site ordering); the present-phase
+  cost at scale (ADR-038).
+- **Related:** ADR-013, ADR-016, ADR-022, ADR-023, ADR-024, ADR-034, ADR-035, ADR-036,
+  ADR-038, ADR-039, ADR-040, ADR-052, ADR-055.
+
 ## Context
 
 A syncprov session log lets a provider answer a reconnecting consumer by

@@ -3,6 +3,30 @@
 **Status:** Accepted
 **Date:** 2026-10-15
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **R1: no ADR outranks another** by number, recency or being cited first. A
+  conflict is a decision taken on the merits and recorded in both ADRs.
+- **R2: before 1.0 the clean design wins** where it and compatibility pull
+  apart; this inverts at 1.0. The ADR taking the exemption still states what it
+  costs whom.
+- **R3: ADR-013 governs the SlapdCluster's life, not the operator's version.**
+  An operator upgrade may change the pod template once; a roll because a
+  database was added, a replica count moved or a value was derived stays
+  forbidden. ADR-013's 2026-10-08 rule still binds a spec field the user flips.
+- **R4: the first case.** ADR-034 got its own `<cluster>-startup-config`
+  ConfigMap and paid one roll; ADR-056 later retired both, and R4 stands as the
+  record.
+- **Rejected:** hiding new pod content in an object named for something else;
+  gating it on a new field only to spare one upgrade roll.
+- **Status:** Accepted; a rule for deciding, nothing to build.
+- **Open:** a consistency pass over ADRs phrased as absolutes; this ADR is the
+  first to revisit at 1.0.
+- **Related:** ADR-013, ADR-033, ADR-034, ADR-056.
+
 ## Context
 
 Two accepted decisions collided for the first time in a way neither anticipated.

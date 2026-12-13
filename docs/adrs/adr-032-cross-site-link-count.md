@@ -3,6 +3,30 @@
 **Status:** Proposed
 **Date:** 2026-10-05
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The quantity is `R`:** independent links between this site and one peer
+  site, per database. Not per pod.
+- **Placement is a pure function:** `holders(p) = { (p·R + m) mod P_eff : m in
+  0..R−1 }`, far end `i mod P_remote`. Holders are distinct local pods reaching
+  distinct remote pods; no state, no election, no special pod.
+- **`R ≤ min(P_eff, P_remote)`,** refused otherwise, naming the binding side.
+- **`R` defaults to `P_eff`,** today's topology cell for cell.
+- **`replicasPerPeer` (cluster-level and per peer) is superseded by `R`.**
+  ADR-031's one-link-per-peer-site invariant holds by construction, which lifts
+  its refusal of `replicasPerPeer >= 2`.
+- **Rejected:** a per-pod count (scales WAN cost with local HA); designated
+  holder pods `0..R−1` (a special role; losing them silently cuts the site off).
+- **Status:** Proposed; the ADR records no implementation.
+- **Open:** lowering the default needs convergence latency at `R = 2` against
+  `R = P` under a write burst on a mesh (`docs/BACKLOG.md`); an e2e asserting
+  that a write reaches a pod holding no link to the origin site; the extra
+  intra-site hop is unmeasured.
+- **Related:** ADR-003, ADR-016, ADR-028, ADR-031.
+
 ## Context
 
 Every pod opens `replicasPerPeer` syncrepl connections to every peer site, so a

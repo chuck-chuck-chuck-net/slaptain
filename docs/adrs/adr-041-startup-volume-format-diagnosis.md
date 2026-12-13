@@ -3,6 +3,34 @@
 **Status:** Accepted
 **Date:** 2026-10-23
 
+## Decision as it stands (2026-12-13)
+
+The decision after every amendment below; the sections that follow give the
+reasons and the history.
+
+- **The init container reads each `data.mdb`'s meta page** (`MDB_MAGIC` and
+  the format version after it) before slapd starts; it already mounts the
+  volumes, so no new ADR-018 deletion lease.
+- **Four answers:** matches this image (look elsewhere); known version that
+  does not match; unknown version, named by number; no LMDB magic.
+- **Refuse only the certain mismatch;** every other reading is recorded and
+  slapd proceeds. The detector must be able to **exonerate** the format, and
+  reports the reading, never an inferred condition ("corrupt").
+- **The image's format version is derived from behaviour:** at build time our
+  own `slapadd` writes a throwaway database and the shipped detector reads it,
+  which is also the build gate.
+- **Per database; absence is a silent pass.** The operator reads the result
+  from the init container's termination message and never reads a PVC.
+- **Rejected:** slapd's own message (prescribes a restore over a healthy
+  volume); an operator-side probe (ADR-018 lease); `slaptest` without `-u`
+  (answers whether, not why; kept in reserve); `mdb_stat` of both formats
+  (three answers instead of four; a missing binary reports corruption).
+- **Status:** accepted; the ADR records no implementation or validation.
+- **Open:** correcting the spec does not unstick a crashlooping pod
+  (`OrderedReady`); exit is `kubectl delete pod`, filed in `docs/BACKLOG.md`.
+  A 2.6 volume under a 2.7 image is unmeasured.
+- **Related:** ADR-018, ADR-021, ADR-029, ADR-030, ADR-031, ADR-040.
+
 Implements ADR-040 decision 5 ("detect to refuse, not to choose"), which named
 the shape and left the mechanism open.
 
