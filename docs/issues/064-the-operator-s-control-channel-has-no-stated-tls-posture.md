@@ -3,6 +3,7 @@ id: 64
 title: "The operator's control channel has no stated TLS posture"
 state: open
 labels: []
+milestone: "first production deployment"
 created: 2026-09-28
 source: "docs/BACKLOG.md, split into this directory on 2026-12-13"
 ---

@@ -5,7 +5,8 @@ Reports from outside the project, and anything meant for public discussion, live
 an issue file links to its GitHub number when there is one.
 
 - **File:** `issues/NNN-slug.md`. One flat number space; numbers are never reused.
-- **Front matter:** `id`, `title`, `state` (`open` or `closed`), `labels`, `created`, `source`;
+- **Front matter:** `id`, `title`, `state` (`open` or `closed`), `labels`, `created`, `source`,
+  and `milestone` when the issue is scheduled;
   on closing add `closed` (date) and `resolution` (commit, ADR or reason), and update the row below.
 - **Body:** the problem, the evidence and how it was obtained (read from the code, measured,
   reproduced, argued), the proposed fix, and what done means.
@@ -124,3 +125,6 @@ an issue file links to its GitHub number when there is one.
 | [#106](issues/106-a-negative-slotsfromwritetopurge-never-reaches-the-write.md) | A negative `slotsFromWriteToPurge` never reaches the write endpoint's fallback walk | open | 2026-12-13 |
 | [#107](issues/107-eleven-adrs-say-proposed-for-decisions-that-read-as-built.md) | Eleven ADRs say Proposed (or validated less than they were) for decisions that read as built | open | 2026-12-13 |
 | [#108](issues/108-four-disagreements-between-adrs-nobody-has-settled.md) | Four disagreements between ADRs, or between an ADR and itself, that nobody has settled | open | 2026-12-13 |
+| [#109](issues/109-backup-fits-only-static-keys-path-style-and-multipart.md) | Backup and restore fit only static keys, path-style addressing and multipart upload | open | 2026-12-13 |
+| [#110](issues/110-adr-041-volume-format-check-is-accepted-and-not-built.md) | ADR-041's volume-format check is accepted and not built | open | 2026-12-13 |
+| [#111](issues/111-service-accounts-are-not-managed.md) | Service accounts are not managed: no SlapdUser, no rotation from a Secret | open | 2026-12-13 |

@@ -3,6 +3,7 @@ id: 45
 title: "An unhealthy pod blocks its own replacement, so a bad image change is a one-way door"
 state: open
 labels: []
+milestone: "first production deployment"
 created: 2026-10-23
 source: "docs/BACKLOG.md, split into this directory on 2026-12-13"
 ---

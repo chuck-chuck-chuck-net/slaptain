@@ -3,6 +3,7 @@ id: 65
 title: "An operator upgrade rolls every slapd pod in every cluster it manages"
 state: open
 labels: []
+milestone: "first production deployment"
 created: 2026-09-28
 source: "docs/BACKLOG.md, split into this directory on 2026-12-13"
 ---
