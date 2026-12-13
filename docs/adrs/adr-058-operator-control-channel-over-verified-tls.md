@@ -32,9 +32,16 @@ reasons and the history.
   restricted by NetworkPolicy; StartTLS on 1024; making the control channel
   always encrypted with operator-issued certificates now (that is ADR-029's
   deferred issuing work, and it would make this decision unconditional later).
-- **Status:** Proposed. M1 built (dial helper, condition, call sites); e2e pending.
-- **Open:** whether slapd can refuse a plaintext bind of the `cn=config` admin
-  once the operator never sends one; the plaintext `credentials=` stored in
+- **slapd enforces it on TLS clusters** (amendment 2026-12-13, enforcement):
+  `olcSecurity: simple_bind=1` on `olcDatabase={0}config`, so a plaintext bind
+  as `cn=admin,cn=config` is refused with `confidentialityRequired` (13), while
+  `ldaps`, `ldapi`, the data databases and anonymous binds are unaffected. The
+  init container sets it at every pod start when TLS is on and removes it when
+  TLS is off; the operator never writes it. `slctl` and the e2e suite reach
+  `cn=config` over `ldaps` on TLS clusters.
+- **Status:** Proposed. M1 built (dial helper, condition, call sites);
+  enforcement and e2e pending.
+- **Open:** the plaintext `credentials=` stored in
   `cn=config` (ADR-027 option C) is untouched.
 - **Related:** ADR-007, ADR-027, ADR-029, ADR-002, docs/issues/064.
 
@@ -215,4 +222,51 @@ same verified path. Remote witnesses keep the cross-site posture.
 The TLS Secret is read per connection (no cache): a missing Secret or a `ca.crt`
 without a certificate fails the dial with a named error and never falls back to
 plaintext.
+
+## Amendment 2026-12-13: slapd refuses plaintext config binds on TLS clusters
+
+The decision left open whether slapd could refuse a plaintext bind as the
+`cn=config` admin. It can, and on TLS clusters it does.
+
+**Mechanism, from the source and measured.** For a simple bind slapd selects
+the database that holds the bind DN (`servers/slapd/bind.c`, `select_backend`)
+and checks that database's security factors before the password
+(`backend_check_restrictions`, `servers/slapd/backend.c`). So
+`olcSecurity: simple_bind=1` on `olcDatabase={0}config` requires a connection
+with a non-zero security strength factor for binds as `cn=admin,cn=config`, and
+for nothing else. Measured on slaptain's own 2.7.2 image with a test CA: without
+the setting a plaintext admin bind succeeds (the control); with it, the
+plaintext bind is refused with `confidentialityRequired` (13), a wrong password
+on plaintext gets 13 as well (the factor is checked first, so a plaintext
+connection cannot test a password), and `ldaps` on 1025, `ldapi` (local strength
+factor 71 by default), a plaintext bind as the data database's rootDN and an
+anonymous bind (the readiness probe) all succeed. The setting can be added live
+and survives a restart. slapd logs each refusal as
+`RESULT tag=97 err=13 … text=confidentiality required`.
+
+**Placement: the init container, at every pod start.** The setting must follow
+the pod's TLS state. Written live by the operator, it would stay in the pod's
+`cn=config` after TLS was turned off, and the operator, now dialling
+plaintext, would be refused and unable to remove it. TLS on or off changes the
+pod template, so the pod restarts, and the init container already knows the
+state (`LDAP_TLS_ENABLED`): it adds the value when TLS is on and removes it when
+TLS is off, before slapd starts. The operator never writes the attribute (as
+with ADR-056's session log).
+
+**What it does and does not do.** It turns a client that sends the admin
+password in clear from "works" into "fails, logged", so a regression in the
+operator, `slctl` or a user's script is found at once on every TLS cluster,
+not only in a test. It does not keep that password secret: slapd refuses after
+the client has sent it. Two measures would stop the password from crossing at
+all, each with its own cost and outside this decision: a TLS-only cluster with
+no plaintext listener (breaks plaintext and StartTLS clients; the readiness
+probe would move to `ldapi`), and binds that carry no password (SASL EXTERNAL
+with client certificates, ADR-027 option C).
+
+**Consequences.** `slctl --as config` and the e2e suite's direct `cn=config`
+binds use `ldaps` on TLS clusters. A user script that binds as the config admin
+in plaintext fails on a TLS cluster after the upgrade; `docs/UPGRADING.md` says
+so. The e2e for this ADR asserts the enforcement (a plaintext admin bind is
+refused with 13) and full convergence on the same cluster, which together show
+the operator uses TLS, without reading slapd's log.
 
