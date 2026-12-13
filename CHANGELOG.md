@@ -31,6 +31,13 @@ reader go somewhere else to learn what to set is a release note that failed.
 
 ## Unreleased
 
+### Go 1.27.5
+
+The operator, the exporter and their builder images move to Go 1.27.5, and the
+operator to `golang.org/x/net` v0.64.0, out of GO-2026-7037, -7038, -7039,
+-7049, -7051 and -7052 (`net/http`, HTTP/2, `encoding/json`,
+`mime/multipart`).
+
 ### The operator can be confined to a list of namespaces (`watchNamespaces`, ADR-053)
 
 `watchNamespaces` on the operator chart confines the operator to the namespaces
@@ -75,6 +82,23 @@ requires a scan to find `slapd` at the version just built.
 A tool that expected a single manifest from a pulled slaptain image now gets an
 index. Images built locally keep the single manifest and carry no signature.
 
+### A single writer endpoint (`spec.singleWriter`, ADR-055)
+
+`spec.singleWriter.enabled` publishes `<cluster>-write`, a Service selecting
+exactly one read-write pod. The writer is sticky: it keeps the role while it is
+Ready, not terminating and not held by ADR-036, and otherwise the lowest
+eligible ordinal takes over; it does not move back. No eligible pod leaves the
+Service where it was. `SingleWriterSelected` names the writer, or why each pod
+was passed over. It needs no patched slapd, and both `charts/slapd` and
+`charts/slapd-mesh` offer it.
+
+Off by default; an upgrade adds nothing. The writer is per site, and clients
+have to re-dial to follow a move. Combined with a rotation that moves the write
+endpoint (`PurgeAndWrite`, `WriteOnly`) it is refused as
+`WriteEndpointDeclaredTwice`; with `PurgeOnly` it composes. Validated on a
+single site; multi-site is not yet validated. User guide:
+`docs/WRITE-ENDPOINT.md`.
+
 ### The journal is the session log, set at pod start (ADR-056)
 
 **BREAKING for a `SlapdDatabase` that sets
@@ -96,10 +120,17 @@ A database added to a running pod has no session log until that pod restarts.
 That costs a present phase on a consumer's fallback, never data; nothing
 reports it, and the operator does not restart the pod. After adding a database,
 or enabling replication on a running cluster, restart the read-write pods one at
-a time, per site, once every read-write pod's journal shows `minCSN` (one write
-after all sites have synced ordinarily does it): a restart before that can crash
-slapd at every start until a write is logged (ADR-056 decision 8). The in-memory log and the sizes return when slapd can change the
-session log on a running server.
+a time, per site, once every read-write pod's journal shows `minCSN`; one write
+after all sites have synced ordinarily does it.
+
+Both steps follow from how slapd behaves today, on any delta-syncrepl
+deployment of OpenLDAP 2.6 and 2.7: the source cannot be set on a running
+server, and a provider restarted while its journal has no `minCSN` can crash at
+every start until a write is logged. `docs/SLAPD-BEHAVIOUR.md` has the
+mechanism and the check, ADR-056 decision 8 the reasoning. The operator leaves
+the restart to the administrator for now (ADR-056 amendment of 2026-12-13). The
+in-memory log and the sizes return when slapd can change the session log on a
+running server.
 
 The operator upgrade rolls each cluster once: the pod template loses the
 ConfigMap's volume.
@@ -143,6 +174,19 @@ may remember the pod's writes has answered and none is ahead. A new cluster
 releases at once. A held pod serves reads, replicates and refuses writes;
 `AuthorshipRecovered` and `status.authorshipHolds` on the `SlapdDatabase` name
 it. Existing databases are unaffected. Procedure: `docs/UPGRADING.md`.
+
+### An interrupted refill restarts from empty (ADR-036)
+
+A held pod stopped while it refilled from its peers used to come back missing
+entries for good, with every CSN check green: at startup slapd generates a
+`contextCSN` for a database with entries and none stored, so the partial copy
+read as current and was released. The init container now marks a data
+directory it finds empty, and at a later start wipes a marked database that is
+still held, data and journal, so the refill starts again from empty. While
+held, the data database refuses every replication identity, so it serves no
+full refresh of a partial copy, and runs with `olcDbNoSync` off; the release
+lifts both. Upgrade the operator and the init image together
+(`docs/UPGRADING.md`).
 
 ### The legacy replication identity is retired (ADR-027 step 4)
 

@@ -31,7 +31,7 @@ AddressSanitizer on pristine 2.6.10, 2.6.16 and 2.7.2 (50 of 50 under write
 load); the handler is byte-identical in all three, and 2.7.2's `syncprov.c`
 matches master as of 2026-12-09. The startup path, reading `slapd.d`, is not
 affected. A two-line fix exists and was measured clean, with the feature
-working live afterwards; it is reported upstream and not carried here (ADR-052).
+working live afterwards; slaptain does not carry it (ADR-052).
 
 ADR-034 built a class of configuration around that defect. The init container
 converged a table of attributes offline at every pod start, the operator
@@ -207,7 +207,7 @@ time without a crash.
   costs work, never data. It lasts until somebody follows the runbook (decision
   8), which conflicts with the requirement that a declared configuration reach
   the pods without a hand step (the GitOps case). That conflict is inherited
-  from slapd, and the upstream fix (decision 7) removes it. Measured
+  from slapd, and a fix in slapd (decision 7) removes it. Measured
   2026-12-10 on a three-pod cluster: a database added live got its syncprov
   overlay with neither attribute on every pod; after one pod restarted, that
   pod carried the source and the others still had none.
@@ -277,3 +277,28 @@ time without a crash.
 - ADR-039: the restricted values are not a tier, they are unavailable.
 - ADR-040: decision 6, why no capability branch for a patched flavour.
 - ADR-052: why a slapd defect is not slaptain's to work around.
+
+## Amendment 2026-12-13: an automatic restart is deferred, not excluded
+
+Option (i) was rejected for what it would cost now, not for all time. An
+operator that restarts the read-write pods itself, a bounded time after a
+database is added and only once every read-write pod's journal shows `minCSN`,
+stays open as a later decision. It is not built because its cost is out of
+proportion to the case: a database is added rarely in a directory's life, and
+decision 8's runbook step covers it.
+
+Three things would make it cheaper, and one would make it unnecessary:
+
+- **Two of option (i)'s three findings have answers now.** The interrupted
+  refill restarts from empty (ADR-036 amendment of 2026-12-11), and the crash
+  is avoided by restarting only once the journal shows `minCSN`, which the
+  operator can read. The gate race remains: Ready does not mean the pod
+  survived its peers' reconnect, and a gate has to wait for that.
+- **A machine that works through pods one at a time with a gate between
+  them.** ADR-023 proposes one for rolling volume replacement; it is not built.
+- **On a mesh, an order across sites.** The runbook restarts one pod at a
+  time, per site, and slaptain has no coordination across sites to run that
+  hands-off (ADR-055 defers a mesh-wide writer for the same reason).
+- **A slapd that sets the source live** removes the restart altogether
+  (decision 7).
+
