@@ -71,8 +71,13 @@ the "before designing" questions this issue started with.
 5. **The object layout is read by others.** The platform's backup writer copies
    every object younger than a cut-off into a recovery account, selecting by
    age, not name, so `<prefix>/<cluster>/<database>/<timestamp>.ldif.gz` works
-   for it. A recovery drill restores from that copy; whether it expects
-   particular file names is not yet known.
+   for it. The platform's recovery drill does not read slaptain's layout: it
+   expects `<node>/<stamp>/<database>.ldif.gz` with a `%Y%m%dT%H%M%SZ` stamp
+   directory, and it restores through the previous deployment's own tooling, so
+   it needs a new restore step for slaptain whatever layout slaptain writes
+   (the drill's work, not slaptain's). A configurable key layout that can
+   produce that shape would let the drill reuse its listing logic: a
+   convenience, not a requirement.
 6. **Egress.** With default-deny egress, the Job needs 443 to the store and the
    pod-identity endpoint. Unknown whether the target namespaces deny egress by
    default.
@@ -80,8 +85,7 @@ the "before designing" questions this issue started with.
 Not needed: pruning (the bucket expires objects itself), object tags,
 versioning or object lock handling.
 
-Still unknown: the production dump size per database, and the drill's file
-names.
+Still unknown: the production dump size per database.
 
 Done when: a backup and a restore run against a store with credentials from a
 `credential_process` (or temporary credentials with a session token),
