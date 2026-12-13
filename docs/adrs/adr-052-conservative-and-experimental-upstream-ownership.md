@@ -1,6 +1,6 @@
 # ADR-052: Conservative and experimental — what slaptain owns of upstream's behaviour
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-13 (proposed 2026-12-05, revised 2026-12-06 before acceptance).
 **Date:** 2026-12-05 (revised 2026-12-06, before acceptance: the reference
 point comes first, and the classification has two axes)
 
@@ -28,7 +28,7 @@ reasons and the history.
   lab conditions it creates.
 - **Rejected:** work around upstream wherever possible (owns defects it cannot
   fix); document only (no room for research mitigations).
-- **Status:** classification rule; revised 2026-12-06 before acceptance.
+- **Status:** Accepted 2026-12-13 (proposed 2026-12-05, revised 2026-12-06 before acceptance).
 - **Related:** ADR-002, ADR-024, ADR-030, ADR-034, ADR-036, ADR-037, ADR-039,
   ADR-040, ADR-045, ADR-056.
 

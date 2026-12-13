@@ -1,7 +1,9 @@
 ---
 id: 107
 title: "Eleven ADRs say Proposed (or validated less than they were) for decisions that read as built"
-state: open
+state: closed
+closed: 2026-12-13
+resolution: "Status lines updated with evidence; ADR-052 accepted by the maintainers; ADR-006 partly built (#112)"
 labels: [kind::docs]
 created: 2026-12-13
 source: "the ADR decision blocks, 2026-12-13"
@@ -31,6 +33,6 @@ follow it.
 
 Updated with the evidence named in each Status line: ADR-005, ADR-007, ADR-027,
 ADR-046, ADR-047, ADR-048, ADR-053, ADR-054 and ADR-055 (Accepted), ADR-006
-(Proposed, partly built: #112). Open: ADR-052, a policy record whose acceptance
-is the maintainers' decision, not a fact the code can show.
+(Proposed, partly built: #112). ADR-052, a policy record whose acceptance is the
+maintainers' decision, was accepted the same day.
 

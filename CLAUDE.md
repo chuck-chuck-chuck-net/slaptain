@@ -220,7 +220,7 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-047: images build in CI with BuildKit from one docker-bake.hcl graph on GitHub-hosted runners, so development needs no local hardware
 - ADR-048: a C launcher entrypoint sets slapd's soft open-file limit to min(hard, 65,536); the operator never sets command
 - ADR-049: e2e runs on kind on GitHub runners against a labelled pull request's dev images: smoke tier built, slow tier planned *(Proposed)*
-- ADR-052: slaptain operates unmodified slapd correctly; a feature stands no higher than what it requires, so patched means experimental *(Proposed)*
+- ADR-052: slaptain operates unmodified slapd correctly; a feature stands no higher than what it requires, so patched means experimental
 - ADR-053: cluster-wide by default; watchNamespaces confines the operator per namespace, which is the boundary; Secret verbs cut to those used
 - ADR-054: CI-published images carry an SBOM, max provenance and a keyless cosign signature, and the slapd image ships dpkg records so the SBOM lists OpenLDAP
 - ADR-055: spec.singleWriter publishes <name>-write on one sticky eligible RW pod, moved only when it cannot take writes; per site

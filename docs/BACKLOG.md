@@ -123,7 +123,7 @@ an issue file links to its GitHub number when there is one.
 | [#104](issues/104-the-warm-restart-spec-restarts-every-pod-named-slapd-not.md) | The warm-restart spec restarts every pod named `slapd`, not the fixture's RW pods | open | 2026-12-12 |
 | [#105](issues/105-a-failed-database-spec-can-leave-its-database-on-the-fixture.md) | A failed database spec can leave its database on the fixture | open | 2026-12-12 |
 | [#106](issues/106-a-negative-slotsfromwritetopurge-never-reaches-the-write.md) | A negative `slotsFromWriteToPurge` never reaches the write endpoint's fallback walk | open | 2026-12-13 |
-| [#107](issues/107-eleven-adrs-say-proposed-for-decisions-that-read-as-built.md) | Eleven ADRs say Proposed (or validated less than they were) for decisions that read as built | open | 2026-12-13 |
+| [#107](issues/107-eleven-adrs-say-proposed-for-decisions-that-read-as-built.md) | Eleven ADRs say Proposed (or validated less than they were) for decisions that read as built | closed | 2026-12-13 |
 | [#108](issues/108-four-disagreements-between-adrs-nobody-has-settled.md) | Four disagreements between ADRs, or between an ADR and itself, that nobody has settled | closed | 2026-12-13 |
 | [#109](issues/109-backup-fits-only-static-keys-path-style-and-multipart.md) | Backup and restore fit only static keys, path-style addressing and multipart upload | open | 2026-12-13 |
 | [#110](issues/110-adr-041-volume-format-check-is-accepted-and-not-built.md) | ADR-041's volume-format check is accepted and not built | open | 2026-12-13 |
