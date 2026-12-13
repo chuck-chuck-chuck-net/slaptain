@@ -226,3 +226,4 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-055: spec.singleWriter publishes <name>-write on one sticky eligible RW pod, moved only when it cannot take writes; per site
 - ADR-056: every delta-syncrepl DB's session log is its own journal, set by the init container at pod start; the operator writes neither attribute
 - ADR-057: each pod purges on its own slot of an epoch grid; <name>-write moves a leadTime ahead of the purge (supersedes ADR-037) *(Proposed)*
+- ADR-058: with TLS on, the operator configures its pods over ldaps:// on 1025, verified against the cluster CA; with TLS off it stays plaintext and says so *(Proposed)*

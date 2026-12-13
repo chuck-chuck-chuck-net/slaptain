@@ -66,3 +66,16 @@ and it does not touch the diagnostics leak recorded there (`slctl debug-dump`
 collects stanzas verbatim).
 
 ---
+
+## Decision proposed (2026-12-13)
+
+ADR-058 (Proposed): with `spec.ldap.tls.enabled`, every operator connection to
+its own pods becomes `ldaps://` on 1025, verified against the cluster's CA with
+the pod's headless FQDN, the name the certificate already carries for
+in-cluster replication; `InsecureSkipVerify` goes from the same-cluster call
+sites. With TLS off the channel stays plaintext and a condition says so. A
+NetworkPolicy was rejected as the answer: clients use the same port as the
+operator, and a policy limits who connects, not who reads. Operator-issued
+certificates, which would make the channel always encrypted, remain ADR-029's
+deferred work.
+
