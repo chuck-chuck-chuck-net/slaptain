@@ -29,7 +29,27 @@ One deliberate exception: for a BREAKING change this file still carries the
 single line that keeps today's behaviour, because a release note that makes a
 reader go somewhere else to learn what to set is a release note that failed.
 
-## Unreleased
+## v0.7.0
+
+### One rolling restart, and what to check before it
+
+An upgrade replaces every slapd Pod once, read-write and read-only: the pod
+template loses `<cluster>-startup-config` (ADR-056), and the data-plane images
+move with the operator unless `spec.images` pins them. The roll is a restart,
+so check first that every read-write pod's journal shows `minCSN` (ADR-056,
+below). Nothing else in this release rolls a pod.
+
+**BREAKING** for three setups, each with what keeps it working:
+
+- **A mesh with a site on v0.1.0 or earlier, or an `externalPeers[].bindDN`
+  that pins `cn=replication,<suffix>` of a slaptain peer**: upgrade every site
+  to v0.1.1 or later and remove the pin first (ADR-027 step 4).
+- **A stored `syncprovSessionlogSource: InMemory` or any `syncprovSessionlog`**:
+  clear them before applying the CRDs (ADR-056).
+- **A hand-kept copy of the operator's RBAC**: replace it with the generated
+  role (ADR-053).
+
+The procedure, in order, is in [`docs/UPGRADING.md`](docs/UPGRADING.md).
 
 ### Go 1.27.5
 

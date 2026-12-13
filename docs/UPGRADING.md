@@ -11,7 +11,48 @@ would say the same thing, it belongs here and `CHANGELOG.md` points at it.
 
 ---
 
-## Unreleased — the legacy replication identity is retired (ADR-027 step 4)
+## v0.7.0 — one rolling restart, and a rebuilt pod stays read-only until its writes are back
+
+### One rolling restart
+
+An upgrade replaces every slapd Pod **once**, read-write and read-only: the pod
+template loses the `<cluster>-startup-config` volume (ADR-056), and the
+data-plane images move to 0.7.0 with the operator unless `spec.images` pins
+them. Both land in the same roll (ADR-035). Nothing else in this release rolls
+a pod.
+
+### Before you upgrade any site, in this order
+
+1. **Every site runs v0.1.1 or later, and no `externalPeers[].bindDN` names
+   `cn=replication,<suffix>` of a slaptain peer** (ADR-027 step 4, below).
+2. **Clear a stored `syncprovSessionlogSource: InMemory` and any
+   `syncprovSessionlog`** (ADR-056, below); the new CRD refuses both.
+3. **Check `externalPeers` (or the `SlapdMesh`) for sites that no longer
+   exist.** A declared peer that never answers holds a rebuilt pod (ADR-036,
+   below).
+4. **Apply the CRDs** before upgrading the operator; Helm does not update them
+   (the v0.6.0 entry below explains why, and how a skipped apply looks):
+
+   ```bash
+   kubectl apply --server-side --force-conflicts -f \
+     https://github.com/chuck-chuck-chuck-net/slaptain/releases/download/v0.7.0/slaptain-crds.yaml
+   ```
+
+5. **At every site, check that every read-write pod's journal shows `minCSN`.**
+   The roll is a restart, and a restart before that can crash slapd at every
+   start until a write is logged (ADR-056, below):
+
+   ```bash
+   slctl ldapsearch --as config --pod <ordinal> -b cn=accesslog-<database> -s base minCSN
+   ```
+
+6. **Keep the data-plane images at the operator's version.** The read-only
+   stamps, the refill marker and the session log source all come from the new
+   init image.
+7. **If you keep your own copy of the operator's RBAC**, replace it with the
+   generated role (ADR-053, below).
+
+### The legacy replication identity is retired (ADR-027 step 4)
 
 The operator no longer creates `cn=replication,<suffix>` and no longer grants it
 anything: the data database's `olcAccess` rule, the accesslog's rule and both
@@ -19,7 +60,7 @@ anything: the data database's `olcAccess` rule, the accesslog's rule and both
 `cn=repl-<db>,cn=slaptain-auth`. Nothing rolls; the operator rewrites those
 `cn=config` values live on its next pass over each pod.
 
-### Before you upgrade any site
+#### Before you upgrade any site
 
 **Every site must already run v0.1.1 or later.** v0.1.1 is the first release
 whose stanzas bind as the node-local identity. A peer on v0.1.0 or earlier binds
@@ -38,7 +79,7 @@ To find both, at every site:
 kubectl get slapdcluster -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{": "}{.spec.replication.externalPeers[*].bindDN}{"\n"}{end}'
 ```
 
-### What is left behind
+#### What is left behind
 
 A cluster created before this release still holds `cn=replication,<suffix>` in
 its data tree, at every site, because the entry is replicated data. The operator
@@ -55,7 +96,7 @@ identity not named — so it is inert. Two things about it are still yours:
   slctl ldapdelete -n <ns> --database <db> 'cn=replication,<suffix>'
   ```
 
-### Restores
+#### Restores
 
 The restore preflight no longer compares the cluster's `replication-password`
 with the backup. A restored pod replicates as its node-local identity, converged
@@ -64,7 +105,7 @@ before this release restores into a cluster with a different password without
 complaint. `skipReplicationPasswordCheck` on `bootstrapFrom` and `SlapdRestore`
 is deprecated and has no effect; leave it or remove it, both apply.
 
-## Unreleased — a database with no history on its pod starts read-only (ADR-036)
+### A database with no history on its pod starts read-only (ADR-036)
 
 Nothing changes for a running cluster at the upgrade: every existing database
 is writable and is never gated again.
@@ -86,7 +127,7 @@ refuses writes, and `AuthorshipRecovered` on the `SlapdDatabase` says why.
   `externalPeers` (or the `SlapdMesh`) for sites that no longer exist before
   you upgrade.
 
-## Unreleased — an interrupted refill restarts from empty, and a held pod serves no full refresh (ADR-036)
+### An interrupted refill restarts from empty, and a held pod serves no full refresh (ADR-036)
 
 A pod stopped while it refills from its peers used to come back missing the
 entries it had written, for good, with every CSN check green
@@ -111,13 +152,13 @@ Nothing rolls for it, and nothing changes for a database that is not held.
 - **A backup taken from a held pod** reports `SourceSuffixHealthy=False`
   (`SuffixMissing`). The copy is partial; take the backup from another pod.
 
-## Unreleased — the journal is the session log, set at pod start (ADR-056)
+### The journal is the session log, set at pod start (ADR-056)
 
 The startup-only class goes. Every delta-syncrepl database takes its session
 log from its own journal, set by the init container at every pod start;
 `spec.tuning.writeTimeout` converges live.
 
-### Before you upgrade any site
+#### Before you upgrade any site
 
 **Clear a stored `syncprovSessionlogSource: InMemory` and any
 `syncprovSessionlog`.** The new CRD refuses both. With validation ratcheting
@@ -138,7 +179,7 @@ kubectl get slapddatabase -A -o json | jq -r '.items[]
 Then remove the fields (`kubectl edit`, or your source of truth), and **apply
 the CRDs** (`make operator-crd-apply`).
 
-### What the upgrade does
+#### What the upgrade does
 
 - **One roll per cluster.** The pod template loses the
   `<cluster>-startup-config` volume, so each StatefulSet rolls once (ADR-035).
@@ -149,7 +190,7 @@ the CRDs** (`make operator-crd-apply`).
 - **`spec.tuning.writeTimeout`, if set, is written live** to every pod and
   needs no restart from here on.
 
-### After the upgrade: adding a database needs a restart
+#### After the upgrade: adding a database needs a restart
 
 A database created after a pod started has no session log on that pod until
 the pod restarts, and the operator does not restart it. Whoever adds a
@@ -164,19 +205,19 @@ no further restart. It is itself a restart, so the same check applies before
 it: a site that has taken no write since its initial sync has journals without
 `minCSN`.
 
-### Keep the data-plane images at the operator's version
+#### Keep the data-plane images at the operator's version
 
 A cluster that pins its images (`spec.images`) to a release before this one
 rolls on the operator upgrade with the old init image, which finds no table and
 changes nothing: its databases keep the in-memory log an older operator created
 and get no journal source until the images move, which is a second roll.
 
-### What is left alone
+#### What is left alone
 
 A `deltaSync: false` database may carry an `olcSpSessionlog` an older operator
 wrote. It is live and harmless, and nothing touches it.
 
-## Unreleased — the operator's role grants less, and can be confined (ADR-053)
+### The operator's role grants less, and can be confined (ADR-053)
 
 Nothing changes at the upgrade for a chart install: the operator still watches
 every namespace, and nothing it does needs a verb it lost. `watchNamespaces` is
