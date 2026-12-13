@@ -81,10 +81,17 @@ the "before designing" questions this issue started with.
      truncated object, indistinguishable from a complete one);
    - each part is uploaded and deleted from staging as soon as it is written,
      so the staging volume needs about one part of space, not the whole dump;
-   - a restore still reads today's single-object backups.
-   Open for the design (an ADR-014 amendment): whether the split form becomes
-   the default or stays opt-in, since it changes what other readers of the
-   bucket see.
+   - **the split form is the default**, a dump that fits in one part included:
+     a one-part set costs one manifest object, and it brings what no backup
+     has today. A backup records only its path and `sizeBytes` in its status:
+     no checksum, no manifest, no entry count, so an interrupted backup is one
+     truncated object that looks complete until a restore fails;
+   - **a restore keeps reading today's single-object backups**, as the
+     migration path for every backup taken before the change. A single object
+     carries no manifest, so its restore is as unverified as today's, and the
+     restore says so.
+   The ADR-014 amendment records both, and `docs/UPGRADING.md` says that the
+   object layout changes for anything else reading the bucket.
 5. **The object layout is read by others.** The platform's backup writer copies
    every object younger than a cut-off into a recovery account, selecting by
    age, not name, so `<prefix>/<cluster>/<database>/<timestamp>.ldif.gz` works
@@ -108,6 +115,6 @@ Done when: a backup and a restore run against a store with credentials from a
 `credential_process` (or temporary credentials with a session token),
 virtual-hosted addressing and the split layout with its manifest; a restore
 refuses a set with a missing manifest or a damaged part, red first; a restore of
-a single-object backup still works; e2e covers the addressing switch and the
+a single-object backup still works and reports itself as unverified; e2e covers the addressing switch and the
 split layout against versitygw; `docs/BACKUP.md` describes all of it and the
 layout contract.
