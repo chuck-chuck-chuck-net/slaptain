@@ -85,6 +85,35 @@ see "ITS#9398 storm reproduction" below).
 One context = single-site mode; two or more = multi-site mode with full
 external-peer mesh.
 
+### A full run
+
+No single switch turns on every scenario; each gated class has its own
+variable. A full mesh run, from a `lab.yaml` that carries the sites, the
+registry, the replication network and a `faults:` block (so `POD_ROUTED` and
+`E2E_NODE_ACCESS_IPS` stay off the command line):
+
+```bash
+# e2e.sh deploys images, it does not build them; this pushes every flavour
+make push REGISTRY=<registry>
+
+E2E_SCALEUP=1 E2E_BACKUP=1 E2E_RESILIENCE=1 E2E_SCALE=1 \
+  E2E_SUITE_TIMEOUT=180 \
+  ./tests/e2e.sh all <ctx1> <ctx2> <ctx3>
+```
+
+- `E2E_EXTERNAL_REPL` is set for two or more contexts. With `faults:` and
+  `E2E_BACKUP=1`, the partition spec runs too (see Partition specs below).
+- `E2E_SUITE_TIMEOUT` defaults to 60 minutes, too short with every gate on;
+  180 is a margin, not a measured duration.
+- `E2E_WATCH_NAMESPACES=1` adds the ADR-053 specs, but confines the operator
+  for the whole run, so every other spec then runs against the confined
+  install rather than the default cluster-wide one. Add it deliberately.
+- Each a run of its own:
+  - **Purge rotation** (`E2E_ROTATION=1`) needs the patched slapd pair, so
+    the run adds `SLAPD_TAG_SUFFIX=-ol2.7.2-slaptain` and every spec runs on
+    that build instead of the default.
+  - **Migration** has its own script, `tests/e2e-migration.sh`.
+
 The script provisions NodePort Services for `slapd`, each RW pod, and each RO
 pod, exports `LDAP_ADDR` / `E2E_NODE_IP` / `E2E_POD_NODEPORT_BASE` /
 `E2E_RO_POD_NODEPORT_BASE` for the Go test process, runs `go test ./tests/e2e`,
