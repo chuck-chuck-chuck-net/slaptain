@@ -37,8 +37,10 @@ reasons and the history.
   as `cn=admin,cn=config` is refused with `confidentialityRequired` (13), while
   `ldaps`, `ldapi`, the data databases and anonymous binds are unaffected. The
   init container sets it at every pod start when TLS is on and removes it when
-  TLS is off; the operator never writes it. `slctl` and the e2e suite reach
-  `cn=config` over `ldaps` on TLS clusters.
+  TLS is off; the operator never writes it. On TLS clusters `slctl --as config`
+  reaches `cn=config` over `ldaps`; `slctl inspect`/`debug` and the e2e suite
+  use StartTLS on 1024, required by the cluster's spec and never continued in
+  plaintext when it fails.
 - **Status:** Proposed. M1 built (dial helper, condition, call sites);
   enforcement and e2e pending.
 - **Open:** the plaintext `credentials=` stored in
@@ -269,4 +271,13 @@ in plaintext fails on a TLS cluster after the upgrade; `docs/UPGRADING.md` says
 so. The e2e for this ADR asserts the enforcement (a plaintext admin bind is
 refused with 13) and full convergence on the same cluster, which together show
 the operator uses TLS, without reading slapd's log.
+
+Built (2026-12-13): `slctl --as config` switches to `ldaps` on 1025 when the
+cluster has TLS on. `slctl inspect` and `debug`, which tunnel one port-forward
+to 1024 per pod, and the e2e suite, whose per-pod NodePorts expose 1024 only,
+use StartTLS there instead. Option 4 was rejected for the operator because a
+StartTLS that fails must not continue in clear; these clients decide from the
+cluster's `spec.ldap.tls.enabled`, not from what the server advertises, and a
+failed StartTLS fails the bind. They verify no certificate either way
+(`docs/TLS.md`), so `ldaps` would add nothing over StartTLS for them.
 

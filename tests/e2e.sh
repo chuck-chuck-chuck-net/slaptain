@@ -575,9 +575,10 @@ resolve_cr_names() {
 #
 # The node InternalIP is deliberately NOT a certificate SAN, though the
 # pre-delegation code made it one. Nothing verifies slapd against it: cross-site
-# peers dial POD IPs with tls_reqcert=allow (ADR-007), the operator uses
-# InsecureSkipVerify, slctl sets LDAPTLS_REQCERT=never, and this suite connects
-# over plain ldap:// on the NodePort. The old comment justified the SAN as
+# peers dial POD IPs with tls_reqcert=allow (ADR-007), the operator verifies the
+# client Service name (ADR-058), slctl sets LDAPTLS_REQCERT=never, and this
+# suite connects over ldap:// on the NodePort, negotiating StartTLS unverified
+# before a cn=config admin bind. The old comment justified the SAN as
 # "for cross-site peers' ldaps", which named the wrong address and the wrong
 # verification.
 SCRIPT_LAB_FILE=""

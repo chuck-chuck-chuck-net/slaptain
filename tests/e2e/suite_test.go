@@ -27,6 +27,10 @@ var (
 	rootPW    string
 	readpwPWs map[string]string // username → plaintext; empty when not configured
 	baseDN    string            // discovered from the server's rootDSE at suite start
+	// fixtureTLS is the fixture cluster's spec.ldap.tls.enabled. The mesh
+	// chart applies one values file at every site, so it holds for the
+	// fixture at every site; bindAs needs it for cn=config admin binds.
+	fixtureTLS bool
 
 	// NAMESPACE_TESTING — Kubernetes namespace to test in.
 	namespace = envOrDefault("NAMESPACE_TESTING", "slaptain-testing")
@@ -78,6 +82,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Eventually(ctx, func() bool {
 		return statefulSetReady(k8sClient, namespace, "slapd")
 	}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(BeTrue())
+
+	fixtureTLS = clusterTLS(ctx, "slapd")
 
 	// Wait for SlapdDatabase to reach Running phase (replaces old bootstrap Job wait).
 	By("Waiting for SlapdDatabase " + dbCRName + " to be Running")

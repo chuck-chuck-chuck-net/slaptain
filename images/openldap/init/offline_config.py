@@ -7,8 +7,8 @@ back-ldif's tool modify and never runs the configuration parser, which is what
 makes a write safe for an attribute slapd cannot take on a running server, and
 also what keeps the `# CRC32` header each entry file carries correct.
 
-The steps themselves live beside it: sessionlog_source.py (ADR-056) and
-authorship_stamp.py (ADR-036).
+The steps themselves live beside it: sessionlog_source.py (ADR-056),
+config_security.py (ADR-058) and authorship_stamp.py (ADR-036).
 """
 
 import base64

@@ -11,6 +11,32 @@ would say the same thing, it belongs here and `CHANGELOG.md` points at it.
 
 ---
 
+## Unreleased
+
+### On a TLS cluster, the `cn=config` admin binds over TLS only (ADR-058)
+
+With `spec.ldap.tls.enabled`, slapd refuses a plaintext bind as
+`cn=admin,cn=config` with `confidentialityRequired` (13). The init container
+sets this at pod start, so it takes effect on each pod the first time it starts
+with this release's `slapd-init` image (with the upgrade's roll, unless
+`spec.images` pins the data-plane images). The operator already configures its pods over `ldaps` and is unaffected;
+clusters with TLS off are unaffected.
+
+**Before you upgrade, find what binds as the config admin over `ldap://`** —
+your own scripts, runbooks and tools. After the upgrade they fail with error 13
+on a TLS cluster, and slapd logs each attempt as
+`RESULT tag=97 err=13 … text=confidentiality required`. Move them to
+`ldaps://<host>:636` (the Service) or `:1025` (a pod), to StartTLS (`-ZZ`), or,
+inside the pod, to `ldapi`. `slctl` does this by itself: `--as config` uses
+`ldaps` on a TLS cluster, and `inspect` and `debug` negotiate TLS before their
+`cn=config` reads; a `slctl` older than this release gets error 13 there.
+
+Binds as a data database's rootDN, as the replication identity and anonymous
+binds keep working over `ldap://`. A cluster whose `olcDatabase={0}config` already
+carries other `olcSecurity` factors keeps them.
+
+---
+
 ## v0.7.0 — one rolling restart, and a rebuilt pod stays read-only until its writes are back
 
 ### One rolling restart

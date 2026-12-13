@@ -221,7 +221,7 @@ var _ = Describe("external replication", Label("external-replication"), Ordered,
 			defer c.Close()
 			c.SetTimeout(10 * time.Second)
 
-			if err := c.Bind("cn=admin,cn=config", remoteRootPW); err != nil {
+			if err := bindAs(c, configAdminDN, remoteRootPW, fixtureTLS); err != nil {
 				return fmt.Errorf("bind cn=admin,cn=config on %s: %w", remoteAddr, err)
 			}
 			sr, err := c.Search(ldap.NewSearchRequest(
@@ -653,7 +653,7 @@ func checkRWPodStanzas(replicas int32, check func(pod string, stanzas []string) 
 
 			// Local pod (dialPodLDAP), so the suite-wide rootPW is the right
 			// credential — see the note in BeforeEach.
-			if err := conn.Bind("cn=admin,cn=config", rootPW); err != nil {
+			if err := bindAs(conn, configAdminDN, rootPW, fixtureTLS); err != nil {
 				return fmt.Errorf("%s: bind cn=admin,cn=config: %w", podName, err)
 			}
 			sr, err := conn.Search(ldap.NewSearchRequest(
@@ -730,7 +730,7 @@ func dumpReplDiagnostics(addr, adminPassword, configPassword string) string {
 	defer cfgConn.Close()
 	cfgConn.SetTimeout(10 * time.Second)
 
-	if err := cfgConn.Bind("cn=admin,cn=config", configPassword); err != nil {
+	if err := bindAs(cfgConn, configAdminDN, configPassword, fixtureTLS); err != nil {
 		fmt.Fprintf(&b, "config bind error: %v\n", err)
 		return b.String()
 	}

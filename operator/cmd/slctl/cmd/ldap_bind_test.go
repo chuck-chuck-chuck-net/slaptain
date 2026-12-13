@@ -105,3 +105,30 @@ func TestResolveBindReplicationIsNodeLocal(t *testing.T) {
 		t.Fatalf("got (%q, %q), want (%q, r3pl)", dn, pw, want)
 	}
 }
+
+// On a TLS cluster slapd refuses a plaintext bind as the cn=config admin
+// (ADR-058), so slctl takes ldaps for that identity without being asked. Every
+// other identity keeps the scheme the user chose; --ldaps still forces it.
+func TestUseLDAPS(t *testing.T) {
+	cases := []struct {
+		name     string
+		explicit bool
+		tlsOn    bool
+		bindDN   string
+		want     bool
+	}{
+		{"config admin, TLS cluster", false, true, "cn=admin,cn=config", true},
+		{"config admin, spelled differently", false, true, "CN=Admin, cn=CONFIG", true},
+		{"config admin, plaintext cluster", false, false, "cn=admin,cn=config", false},
+		{"data admin, TLS cluster", false, true, "cn=admin,dc=example,dc=org", false},
+		{"anonymous, TLS cluster", false, true, "", false},
+		{"--ldaps, plaintext cluster", true, false, "cn=admin,dc=example,dc=org", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := useLDAPS(tc.explicit, tc.tlsOn, tc.bindDN); got != tc.want {
+				t.Fatalf("useLDAPS(%v, %v, %q) = %v, want %v", tc.explicit, tc.tlsOn, tc.bindDN, got, tc.want)
+			}
+		})
+	}
+}

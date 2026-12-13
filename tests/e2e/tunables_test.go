@@ -533,7 +533,7 @@ func tryDialAnyPod(pod, bindDN, password string) (*ldap.Conn, error) {
 	}
 	conn.SetTimeout(10 * time.Second)
 	if bindDN != "" {
-		if err := conn.Bind(bindDN, password); err != nil {
+		if err := bindAs(conn, bindDN, password, fixtureTLS); err != nil {
 			_ = conn.Close()
 			return nil, fmt.Errorf("bind %s on %s (%s): %w", bindDN, pod, addr, err)
 		}

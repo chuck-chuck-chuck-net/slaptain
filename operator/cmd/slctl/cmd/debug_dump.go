@@ -134,7 +134,7 @@ func runDebugDump(cmd *cobra.Command, args []string) error {
 		// LDAP queries via port-forward + go-ldap (with timeout to avoid hanging)
 		done := make(chan struct{}, 1)
 		go func() {
-			collectLDAPArtifacts(ctx, coreClient, config, ns, pn, configPW, dir, warnings)
+			collectLDAPArtifacts(ctx, coreClient, config, ns, pn, configPW, sc.Spec.LDAP.TLS.Enabled, dir, warnings)
 			done <- struct{}{}
 		}()
 		select {
@@ -287,7 +287,7 @@ func (d *dumpWarnings) writeErr() error {
 
 func collectLDAPArtifacts(
 	ctx context.Context, coreClient kubernetes.Interface, config *rest.Config, ns, podName string,
-	configPW, dir string, warnings *dumpWarnings,
+	configPW string, tlsEnabled bool, dir string, warnings *dumpWarnings,
 ) {
 	// Per-pod timeout to avoid hanging on unresponsive pods
 	podCtx, podCancel := context.WithTimeout(ctx, 15*time.Second)
@@ -370,42 +370,42 @@ func collectLDAPArtifacts(
 	// The data DB index varies: {1}mdb without accesslog, {2}mdb with accesslog.
 	// Search for all olcMdbConfig entries to find data DBs.
 	if configPW != "" {
-		configConn, err := ldap.DialURL("ldap://" + addr)
-		if err == nil {
-			if err := configConn.Bind("cn=admin,cn=config", configPW); err == nil {
-				// Find all data DB entries (non-internal suffixes)
-				dbResult, err := configConn.Search(ldap.NewSearchRequest(
-					"cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
-					"(objectClass=olcMdbConfig)", []string{"olcSuffix", "olcSyncRepl", "olcMultiProvider", "olcAccess"}, nil,
-				))
-				if err == nil {
-					// EVERY data database, not the first one. A bundle is
-					// handed to someone who cannot re-run the query, so a dump
-					// that silently covers db1 and omits db2 sends them looking
-					// in the wrong place — the same first-data-DB blind spot
-					// `inspect` carried until 2026-09-28. os.WriteFile
-					// truncates, so the entries are concatenated into one file
-					// per pod rather than written per database.
-					var dump strings.Builder
-					for _, entry := range dbResult.Entries {
-						suffix := ""
-						if vals := entry.GetEqualFoldAttributeValues("olcSuffix"); len(vals) > 0 {
-							suffix = vals[0]
-						}
-						if strings.HasPrefix(suffix, "cn=") {
-							continue
-						}
-						if dump.Len() > 0 {
-							dump.WriteString("\n")
-						}
-						dump.WriteString(formatLDAPEntry(entry))
+		configConn, err := bindConfigAdmin(addr, tlsEnabled, configPW)
+		if err != nil {
+			warnings.warnf("cn=config bind to %s: %v", podName, err)
+		} else {
+			// Find all data DB entries (non-internal suffixes)
+			dbResult, err := configConn.Search(ldap.NewSearchRequest(
+				"cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
+				"(objectClass=olcMdbConfig)", []string{"olcSuffix", "olcSyncRepl", "olcMultiProvider", "olcAccess"}, nil,
+			))
+			if err == nil {
+				// EVERY data database, not the first one. A bundle is
+				// handed to someone who cannot re-run the query, so a dump
+				// that silently covers db1 and omits db2 sends them looking
+				// in the wrong place — the same first-data-DB blind spot
+				// `inspect` carried until 2026-09-28. os.WriteFile
+				// truncates, so the entries are concatenated into one file
+				// per pod rather than written per database.
+				var dump strings.Builder
+				for _, entry := range dbResult.Entries {
+					suffix := ""
+					if vals := entry.GetEqualFoldAttributeValues("olcSuffix"); len(vals) > 0 {
+						suffix = vals[0]
 					}
-					// One entry carries both olcSyncRepl and olcAccess, so the
-					// two files are the same dump under the two names a reader
-					// would look for.
-					write(fmt.Sprintf("syncrepl-%s.txt", podName), dump.String())
-					write(fmt.Sprintf("acls-%s.txt", podName), dump.String())
+					if strings.HasPrefix(suffix, "cn=") {
+						continue
+					}
+					if dump.Len() > 0 {
+						dump.WriteString("\n")
+					}
+					dump.WriteString(formatLDAPEntry(entry))
 				}
+				// One entry carries both olcSyncRepl and olcAccess, so the
+				// two files are the same dump under the two names a reader
+				// would look for.
+				write(fmt.Sprintf("syncrepl-%s.txt", podName), dump.String())
+				write(fmt.Sprintf("acls-%s.txt", podName), dump.String())
 			}
 			if err := configConn.Close(); err != nil {
 				warnings.warnf("close cn=config connection to %s: %v", podName, err)

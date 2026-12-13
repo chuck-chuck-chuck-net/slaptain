@@ -173,8 +173,8 @@ spend an afternoon on a SAN list.
 | the operator → cross-site peers (CSN monitoring, authorship witnesses, connectivity check) | encrypted, not verified (ADR-007) |
 | cross-site syncrepl (IP-addressed peers) | `tls_reqcert=allow` (ADR-007) — a certificate cannot carry an address assigned after it was issued |
 | cross-site syncrepl (DNS-addressed `uri` peers) | `demand` — verifies, against the peer's distributed CA |
-| `slctl` | sets `LDAPTLS_REQCERT=never` whenever it uses TLS |
-| the e2e suite | connects over plain `ldap://` |
+| `slctl` | sets `LDAPTLS_REQCERT=never` whenever it uses TLS; binds as the `cn=config` admin over TLS on its own when the cluster has it (`ldaps` for `--as config`, StartTLS on its tunnel for `inspect` and `debug`) |
+| the e2e suite | connects over plain `ldap://`; binds as the `cn=config` admin after StartTLS, unverified, when the pod offers it |
 
 With `spec.ldap.tls.enabled: false` the operator configures the pods over
 `ldap://` on 1024, and the SlapdCluster says so:
@@ -185,6 +185,15 @@ cluster already does. That posture assumes a pod network only trusted workloads
 can read; a CNI that encrypts pod-to-pod traffic (WireGuard or IPsec modes)
 provides that. With TLS on the condition reads
 `ControlChannelEncrypted=True/VerifiedTLS`.
+
+With TLS on, slapd also **refuses a plaintext bind as `cn=admin,cn=config`**,
+with `confidentialityRequired` (13): the init container sets
+`olcSecurity: simple_bind=1` on `olcDatabase={0}config` at every pod start, and
+removes it at the next start once TLS is off. `ldaps` on 1025, StartTLS on
+1024 and `ldapi` inside the pod are accepted; binds to the data databases and
+anonymous binds are unaffected. A client that sends the admin password in clear
+therefore fails and is logged, instead of working. Any other security factor
+set on that entry is kept.
 
 So **IP SANs exist for your clients, not for slaptain**. The only address
 slaptain itself validates is a DNS name. A SAN list that grows "just in case"

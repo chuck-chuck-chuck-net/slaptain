@@ -278,7 +278,7 @@ func forEachPodConfigConn(ctx context.Context, fn func(pod string, conn *ldap.Co
 	for i := int32(0); i < replicas; i++ {
 		pod := fmt.Sprintf("slapd-%d", i)
 		conn, cancel := dialPodLDAP(namespace, pod, "")
-		Expect(conn.Bind("cn=admin,cn=config", rootPW)).To(Succeed(),
+		Expect(bindAs(conn, configAdminDN, rootPW, sc.Spec.LDAP.TLS.Enabled)).To(Succeed(),
 			"bind cn=admin,cn=config on %s", pod)
 		fn(pod, conn)
 		conn.Close()
@@ -287,7 +287,7 @@ func forEachPodConfigConn(ctx context.Context, fn func(pod string, conn *ldap.Co
 	for i := int32(0); i < sc.Spec.ReadReplicas; i++ {
 		pod := fmt.Sprintf("slapd-readonly-%d", i)
 		conn, cancel := dialReadOnlyPodLDAP(namespace, pod, "")
-		Expect(conn.Bind("cn=admin,cn=config", rootPW)).To(Succeed(),
+		Expect(bindAs(conn, configAdminDN, rootPW, sc.Spec.LDAP.TLS.Enabled)).To(Succeed(),
 			"bind cn=admin,cn=config on %s", pod)
 		fn(pod, conn)
 		conn.Close()

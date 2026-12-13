@@ -267,6 +267,17 @@ fi
 # made does not read back.
 python3 /usr/local/bin/sessionlog_source.py "$CONFIG_DIR/slapd.d"
 
+# ── The cn=config admin binds over TLS on a TLS cluster (ADR-058) ────────────
+# Runs on EVERY pod start, read-write and read-only, fresh config or not. With
+# LDAP_TLS_ENABLED=true, olcDatabase={0}config carries olcSecurity
+# simple_bind=1, so slapd refuses a plaintext bind as cn=admin,cn=config with
+# confidentialityRequired (13); ldaps and ldapi are unaffected. With TLS off the
+# factor is removed. TLS on or off changes the pod template, so this runs
+# whenever the state changes; the operator never writes the attribute. Other
+# security factors on the entry are kept. A write that does not read back fails
+# the pod.
+python3 /usr/local/bin/config_security.py "$CONFIG_DIR/slapd.d"
+
 # ── Restart an interrupted refill from empty (ADR-036) ────────────────────────
 # slapd generates a contextCSN at startup for a database that has entries and
 # stores none, ahead of all its content, so a refill stopped half-way would

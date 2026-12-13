@@ -511,80 +511,76 @@ func gatherPodState(
 			ps.configError = "config password not available"
 		}
 	} else {
-		configConn, err := ldap.DialURL("ldap://" + addr)
+		configConn, err := bindConfigAdmin(addr, sc.Spec.LDAP.TLS.Enabled, configPW)
 		if err != nil {
-			ps.configError = fmt.Sprintf("dial for cn=config: %v", err)
+			ps.configError = fmt.Sprintf("cn=config bind failed: %v", err)
 		} else {
 			defer closeLDAP(configConn, "cn=config session to "+podName)
-			if err := configConn.Bind("cn=admin,cn=config", configPW); err != nil {
-				ps.configError = fmt.Sprintf("cn=config bind failed: %v", err)
-			} else {
-				// minCSN/contextCSN of every accesslog database (ITS#9398).
-				// The log DBs grant read to the replication identity alone
-				// and have the config admin as rootDN (ADR-020), so this is
-				// the bind that can see them.
-				for _, nc := range ps.namingContexts {
-					if !isAnyAccesslogSuffix(nc) {
-						continue
-					}
-					r := logCSNReading{Pod: ps.name, Log: nc}
-					res, err := configConn.Search(ldap.NewSearchRequest(
-						nc, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 5, false,
-						"(objectClass=*)", []string{"minCSN", attrContextCSN}, nil,
-					))
-					switch {
-					case err != nil:
-						r.Err = err.Error()
-					case len(res.Entries) == 0:
-						r.Err = "no entry"
-					default:
-						r.MinCSN = res.Entries[0].GetEqualFoldAttributeValues("minCSN")
-						r.ContextCSN = res.Entries[0].GetEqualFoldAttributeValues(attrContextCSN)
-					}
-					ps.logCSN = append(ps.logCSN, r)
+			// minCSN/contextCSN of every accesslog database (ITS#9398).
+			// The log DBs grant read to the replication identity alone
+			// and have the config admin as rootDN (ADR-020), so this is
+			// the bind that can see them.
+			for _, nc := range ps.namingContexts {
+				if !isAnyAccesslogSuffix(nc) {
+					continue
 				}
+				r := logCSNReading{Pod: ps.name, Log: nc}
+				res, err := configConn.Search(ldap.NewSearchRequest(
+					nc, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 5, false,
+					"(objectClass=*)", []string{"minCSN", attrContextCSN}, nil,
+				))
+				switch {
+				case err != nil:
+					r.Err = err.Error()
+				case len(res.Entries) == 0:
+					r.Err = "no entry"
+				default:
+					r.MinCSN = res.Entries[0].GetEqualFoldAttributeValues("minCSN")
+					r.ContextCSN = res.Entries[0].GetEqualFoldAttributeValues(attrContextCSN)
+				}
+				ps.logCSN = append(ps.logCSN, r)
+			}
 
-				// Search for all olcMdbConfig entries to find syncRepl/multiProvider
-				dbResult, err := configConn.Search(ldap.NewSearchRequest(
-					"cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
-					"(objectClass=olcMdbConfig)",
-					[]string{"olcSuffix", "olcSyncRepl", "olcMultiProvider", "olcDbDirectory"}, nil,
+			// Search for all olcMdbConfig entries to find syncRepl/multiProvider
+			dbResult, err := configConn.Search(ldap.NewSearchRequest(
+				"cn=config", ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
+				"(objectClass=olcMdbConfig)",
+				[]string{"olcSuffix", "olcSyncRepl", "olcMultiProvider", "olcDbDirectory"}, nil,
+			))
+			if err != nil {
+				ps.configError = fmt.Sprintf("cn=config search: %v", err)
+			} else {
+				for _, entry := range dbResult.Entries {
+					suffix := ""
+					if vals := entry.GetEqualFoldAttributeValues("olcSuffix"); len(vals) > 0 {
+						suffix = vals[0]
+					}
+					ps.dbs = append(ps.dbs, observedDB{
+						DN:            entry.DN,
+						Suffix:        suffix,
+						Dir:           entry.GetEqualFoldAttributeValue("olcDbDirectory"),
+						SyncRepl:      redactCredentialsAll(entry.GetEqualFoldAttributeValues("olcSyncRepl")),
+						MultiProvider: entry.GetEqualFoldAttributeValue("olcMultiProvider"),
+					})
+				}
+				// Resolve each data DB's accesslog overlay onto it. The
+				// overlay hangs under the database it logs, and slapd's {N}
+				// ordering prefix makes its own RDN unpredictable, so it is
+				// attributed by parent DN (ADR-019 R5: olcAccessLogDB must
+				// agree with logbase and the log's olcSuffix).
+				ovResult, err := configConn.Search(ldap.NewSearchRequest(
+					"cn=config", ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
+					"(objectClass=olcAccessLogConfig)", []string{"olcAccessLogDB"}, nil,
 				))
 				if err != nil {
-					ps.configError = fmt.Sprintf("cn=config search: %v", err)
+					ps.configError = fmt.Sprintf("cn=config accesslog overlay search: %v", err)
 				} else {
-					for _, entry := range dbResult.Entries {
-						suffix := ""
-						if vals := entry.GetEqualFoldAttributeValues("olcSuffix"); len(vals) > 0 {
-							suffix = vals[0]
-						}
-						ps.dbs = append(ps.dbs, observedDB{
-							DN:            entry.DN,
-							Suffix:        suffix,
-							Dir:           entry.GetEqualFoldAttributeValue("olcDbDirectory"),
-							SyncRepl:      redactCredentialsAll(entry.GetEqualFoldAttributeValues("olcSyncRepl")),
-							MultiProvider: entry.GetEqualFoldAttributeValue("olcMultiProvider"),
-						})
-					}
-					// Resolve each data DB's accesslog overlay onto it. The
-					// overlay hangs under the database it logs, and slapd's {N}
-					// ordering prefix makes its own RDN unpredictable, so it is
-					// attributed by parent DN (ADR-019 R5: olcAccessLogDB must
-					// agree with logbase and the log's olcSuffix).
-					ovResult, err := configConn.Search(ldap.NewSearchRequest(
-						"cn=config", ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-						"(objectClass=olcAccessLogConfig)", []string{"olcAccessLogDB"}, nil,
-					))
-					if err != nil {
-						ps.configError = fmt.Sprintf("cn=config accesslog overlay search: %v", err)
-					} else {
-						for _, ov := range ovResult.Entries {
-							logDB := ov.GetEqualFoldAttributeValue("olcAccessLogDB")
-							for i := range ps.dbs {
-								if dnHasParent(ov.DN, ps.dbs[i].DN) {
-									ps.dbs[i].AccessLogDB = logDB
-									break
-								}
+					for _, ov := range ovResult.Entries {
+						logDB := ov.GetEqualFoldAttributeValue("olcAccessLogDB")
+						for i := range ps.dbs {
+							if dnHasParent(ov.DN, ps.dbs[i].DN) {
+								ps.dbs[i].AccessLogDB = logDB
+								break
 							}
 						}
 					}

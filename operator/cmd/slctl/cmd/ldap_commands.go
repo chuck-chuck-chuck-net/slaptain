@@ -261,7 +261,8 @@ const ldapLongCommon = `slctl flags (long-form only; short flags pass through to
                        with no SlapdDatabase at all is still readable
   --as <ident>         'admin' (default), 'config', 'replication', or a literal DN.
                        'config' needs no database — it binds cn=admin,cn=config
-                       from the cluster's own Secret
+                       from the cluster's own Secret, over ldaps when the
+                       cluster has TLS on (slapd refuses it in plaintext there)
   --anonymous          bind anonymously (needs no database either)
   --password <pw>      bind password (only with a literal --as DN)
   --pod <ord|name>     bypass the Service, talk to one pod (direct pod IP when

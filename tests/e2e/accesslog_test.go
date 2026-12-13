@@ -576,7 +576,7 @@ func tryDialPodConfig(pod string) (*ldap.Conn, error) {
 		return nil, fmt.Errorf("dial %s (%s): %w", pod, addr, err)
 	}
 	conn.SetTimeout(10 * time.Second)
-	if err := conn.Bind("cn=admin,cn=config", rootPW); err != nil {
+	if err := bindAs(conn, configAdminDN, rootPW, fixtureTLS); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("config bind on %s (%s): %w", pod, addr, err)
 	}
@@ -611,7 +611,7 @@ func dialPodAs(pod, bindDN, password string) *ldap.Conn {
 		if err != nil {
 			return false
 		}
-		if err := c.Bind(bindDN, password); err != nil {
+		if err := bindAs(c, bindDN, password, fixtureTLS); err != nil {
 			c.Close()
 			return false
 		}

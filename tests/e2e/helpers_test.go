@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -304,6 +305,37 @@ func refreshLDAPConn() {
 		ldapConn.Close()
 		ldapConn = retryConnectLDAP(context.Background(), localLDAPAddr, baseDN, adminPW)
 	}
+}
+
+// configAdminDN is the cn=config rootDN.
+const configAdminDN = "cn=admin,cn=config"
+
+// bindAs binds c as dn. Every bind in this suite as the cn=config admin goes
+// through here, because on a TLS cluster slapd refuses that bind in plaintext
+// (ADR-058: olcSecurity simple_bind=1 on the config database). The per-pod
+// NodePorts carry only the plaintext port, so TLS is negotiated on the same
+// connection with StartTLS, unverified as everywhere else in this suite.
+//
+// tlsOn is the target cluster's spec.ldap.tls.enabled (fixtureTLS for the
+// fixture, clusterTLS for any other): when it is set, a failed StartTLS fails
+// the bind and the password is never sent in clear. Other DNs bind as given.
+func bindAs(c *ldap.Conn, dn, password string, tlsOn bool) error {
+	if tlsOn && strings.EqualFold(dn, configAdminDN) {
+		//nolint:gosec // G402: confidentiality on the wire, not server identity
+		if err := c.StartTLS(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}); err != nil {
+			return fmt.Errorf("StartTLS before the cn=config admin bind: %w", err)
+		}
+	}
+	return c.Bind(dn, password)
+}
+
+// clusterTLS reads spec.ldap.tls.enabled of a SlapdCluster in the suite's
+// namespace.
+func clusterTLS(ctx context.Context, name string) bool {
+	sc := &ldapv1alpha1.SlapdCluster{}
+	Expect(crdClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, sc)).To(Succeed(),
+		"read SlapdCluster %s for its TLS setting", name)
+	return sc.Spec.LDAP.TLS.Enabled
 }
 
 // retryConnectLDAP retries dialing + binding as admin until success or the

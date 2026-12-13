@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"strconv"
 	"strings"
 
+	ldap "github.com/go-ldap/ldap/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -25,6 +27,53 @@ const (
 
 // configAdminDN is the cn=config rootDN the config identity binds as.
 const configAdminDN = "cn=admin,cn=config"
+
+// useLDAPS decides the scheme. --ldaps forces it; otherwise a bind as the
+// cn=config admin on a TLS cluster takes it, because slapd refuses that bind in
+// plaintext there (ADR-058: olcSecurity simple_bind=1 on the config database).
+// Every other identity keeps plaintext unless asked: this is about not sending
+// the config password in the clear, not about verifying the server.
+func useLDAPS(explicit, tlsEnabled bool, bindDN string) bool {
+	if explicit {
+		return true
+	}
+	return tlsEnabled && isConfigAdmin(bindDN)
+}
+
+// bindConfigAdmin opens a session as the cn=config admin over an existing
+// tunnel to a pod's plaintext port. With overTLS (the cluster has TLS on) it
+// negotiates StartTLS before the bind, because slapd refuses the config admin's
+// plaintext bind there (ADR-058) — and so the password never crosses in the
+// clear. The certificate is not verified: the tunnel ends at localhost, which
+// no certificate names, the same posture as LDAPTLS_REQCERT=never elsewhere in
+// slctl.
+func bindConfigAdmin(addr string, overTLS bool, password string) (*ldap.Conn, error) {
+	conn, err := ldap.DialURL("ldap://" + addr)
+	if err != nil {
+		return nil, err
+	}
+	if overTLS {
+		//nolint:gosec // G402: see above; confidentiality, not server identity
+		if err := conn.StartTLS(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("StartTLS: %w", err)
+		}
+	}
+	if err := conn.Bind(configAdminDN, password); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func isConfigAdmin(bindDN string) bool {
+	dn, err := ldap.ParseDN(bindDN)
+	if err != nil || bindDN == "" {
+		return false
+	}
+	want, _ := ldap.ParseDN(configAdminDN)
+	return dn.EqualFold(want)
+}
 
 // ldapTargetFlags holds the flags shared by `slctl ldap*` wrappers.
 type ldapTargetFlags struct {
@@ -133,7 +182,9 @@ func resolveLDAPTarget(
 		return nil, err
 	}
 
-	ep, err := resolveEndpoint(ctx, coreClient, restCfg, ns, sc, f)
+	ef := *f
+	ef.useTLS = useLDAPS(f.useTLS, sc.Spec.LDAP.TLS.Enabled, bindDN)
+	ep, err := resolveEndpoint(ctx, coreClient, restCfg, ns, sc, &ef)
 	if err != nil {
 		return nil, err
 	}

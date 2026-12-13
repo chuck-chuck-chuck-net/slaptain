@@ -51,6 +51,7 @@ type bootstrapSite struct {
 	k8s      kubernetes.Interface
 	podAddr  func(pod string) string // host:port of one pod's LDAP listener
 	configPW string                  // cn=admin,cn=config on this site's pods
+	tls      bool                    // the cluster's spec.ldap.tls.enabled (bindAs)
 }
 
 // bootstrapDB is one journal-backed database. Its journal is
@@ -158,7 +159,7 @@ func bootstrapWrite(ctx SpecContext, t bootstrapTarget, db bootstrapDB, dn strin
 	Eventually(ctx, func() error {
 		var errs []error
 		for _, pod := range rwPodsAt(ctx, site, t.namespace, t.cluster) {
-			c, err := dialBound(site.podAddr(pod), db.adminDN, db.adminPW)
+			c, err := dialBound(site.podAddr(pod), db.adminDN, db.adminPW, site.tls)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", pod, err))
 				continue
@@ -183,7 +184,7 @@ func bootstrapWrite(ctx SpecContext, t bootstrapTarget, db bootstrapDB, dn strin
 func bootstrapDelete(t bootstrapTarget, db bootstrapDB, dn string) {
 	site := t.sites[0]
 	for _, pod := range rwPodsAt(context.Background(), site, t.namespace, t.cluster) {
-		c, err := dialBound(site.podAddr(pod), db.adminDN, db.adminPW)
+		c, err := dialBound(site.podAddr(pod), db.adminDN, db.adminPW, site.tls)
 		if err != nil {
 			continue
 		}
@@ -198,7 +199,7 @@ func bootstrapDelete(t bootstrapTarget, db bootstrapDB, dn string) {
 // journalHasMinCSN reads the journal's root entry on one pod as the config
 // admin. A missing root entry and an empty minCSN are both "not yet".
 func journalHasMinCSN(site bootstrapSite, pod string, db bootstrapDB) error {
-	c, err := dialBound(site.podAddr(pod), "cn=admin,cn=config", site.configPW)
+	c, err := dialBound(site.podAddr(pod), configAdminDN, site.configPW, site.tls)
 	if err != nil {
 		return err
 	}
@@ -264,7 +265,7 @@ func expectJournalSessionlog(ctx SpecContext, site bootstrapSite, pod string, db
 	var dn string
 	var source, inMemory []string
 	Eventually(ctx, func() error {
-		c, err := dialBound(site.podAddr(pod), "cn=admin,cn=config", site.configPW)
+		c, err := dialBound(site.podAddr(pod), configAdminDN, site.configPW, site.tls)
 		if err != nil {
 			return err
 		}
@@ -343,7 +344,7 @@ func podIsReady(p *corev1.Pod) bool {
 	return false
 }
 
-func dialBound(addr, dn, pw string) (*ldap.Conn, error) {
+func dialBound(addr, dn, pw string, tlsOn bool) (*ldap.Conn, error) {
 	if addr == "" {
 		return nil, errors.New("no address")
 	}
@@ -352,7 +353,7 @@ func dialBound(addr, dn, pw string) (*ldap.Conn, error) {
 		return nil, err
 	}
 	c.SetTimeout(10 * time.Second)
-	if err := c.Bind(dn, pw); err != nil {
+	if err := bindAs(c, dn, pw, tlsOn); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -367,6 +368,7 @@ func fixtureLocalSite() bootstrapSite {
 		k8s:      k8sClient,
 		podAddr:  func(pod string) string { return podNodePortAddr(pod, "E2E_POD_NODEPORT_BASE") },
 		configPW: rootPW,
+		tls:      fixtureTLS,
 	}
 }
 
@@ -433,7 +435,7 @@ func fixtureSites(ctx context.Context) []bootstrapSite {
 		Expect(err).NotTo(HaveOccurred(), "config password at %s", f[0])
 		nodeIP := f[2]
 		sites = append(sites, bootstrapSite{
-			name: f[0], k8s: k8s, configPW: string(sec.Data["root-password"]),
+			name: f[0], k8s: k8s, configPW: string(sec.Data["root-password"]), tls: fixtureTLS,
 			podAddr: func(pod string) string {
 				parts := strings.Split(pod, "-")
 				var ord, b int

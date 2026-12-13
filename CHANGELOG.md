@@ -29,6 +29,34 @@ One deliberate exception: for a BREAKING change this file still carries the
 single line that keeps today's behaviour, because a release note that makes a
 reader go somewhere else to learn what to set is a release note that failed.
 
+## Unreleased
+
+### The operator configures its pods over verified TLS, and slapd insists (ADR-058)
+
+With `spec.ldap.tls.enabled`, every operator connection to its own pods is
+`ldaps://` on 1025, verified against the cluster's certificate by the client
+Service name `<name>.<ns>.svc.<domain>`: `cn=config` convergence, seeding,
+schemas, CSN monitoring of own pods, local authorship witnesses and the backup
+source read. A failed verification fails that step; nothing falls back to
+`ldap://`. With TLS off the operator stays on plaintext `ldap://` on 1024, and a
+new condition says which it is: `ControlChannelEncrypted=True/VerifiedTLS` or
+`False/TLSDisabled`.
+
+On a TLS cluster slapd now refuses a plaintext bind as `cn=admin,cn=config`
+with `confidentialityRequired` (13). The init container sets
+`olcSecurity: simple_bind=1` on `olcDatabase={0}config` at every pod start when
+TLS is on and removes it when TLS is off; the operator never writes it, and any
+other security factor on that entry is kept. `ldaps`, StartTLS and `ldapi` are
+accepted; data-database, replication and anonymous binds are unaffected. It
+catches a client sending the admin password in clear; it does not stop that
+password from being sent. `slctl --as config` switches to `ldaps` by itself on a
+TLS cluster, and `slctl inspect` and `debug` negotiate StartTLS before their
+`cn=config` reads.
+
+**BREAKING** for scripts that bind as the config admin over `ldap://` on a TLS
+cluster: move them to `ldaps`, StartTLS (`-ZZ`) or `ldapi`. Procedure in
+[`docs/UPGRADING.md`](docs/UPGRADING.md).
+
 ## v0.7.0
 
 ### One rolling restart, and what to check before it

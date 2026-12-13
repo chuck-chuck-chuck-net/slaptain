@@ -342,7 +342,7 @@ func expectBindEventually(ctx SpecContext, pod, bindDN, password string) {
 		}
 		defer c.Close()
 		c.SetTimeout(10 * time.Second)
-		return c.Bind(bindDN, password)
+		return bindAs(c, bindDN, password, fixtureTLS)
 	}).WithTimeout(authConvergenceBudget).WithPolling(5*time.Second).Should(Succeed(),
 		"pod %s must accept a bind as %s with the Secret's current password", pod, bindDN)
 }

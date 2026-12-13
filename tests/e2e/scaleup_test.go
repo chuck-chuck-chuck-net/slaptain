@@ -294,7 +294,7 @@ var _ = Describe("scale-up", Label("scaleup"), Ordered, func() {
 		bootstrapSessionlog(ctx, bootstrapTarget{
 			namespace: namespace, cluster: scaleCluster,
 			sites: []bootstrapSite{{
-				name: "local", k8s: k8sClient, configPW: configPW,
+				name: "local", k8s: k8sClient, configPW: configPW, tls: clusterTLS(ctx, scaleCluster),
 				podAddr: func(pod string) string {
 					svc, err := k8sClient.CoreV1().Services(namespace).Get(ctx,
 						strings.Replace(pod, scaleCluster+"-", scaleCluster+"-np-", 1), metav1.GetOptions{})
@@ -328,7 +328,11 @@ func readServerIDSids(ctx SpecContext, nodeIP, cluster string, ordinal int, conf
 		return nil
 	}
 	defer conn.Close()
-	if err := conn.Bind("cn=admin,cn=config", configPW); err != nil {
+	sc := &ldapv1alpha1.SlapdCluster{}
+	if err := crdClient.Get(ctx, client.ObjectKey{Name: cluster, Namespace: namespace}, sc); err != nil {
+		return nil
+	}
+	if err := bindAs(conn, configAdminDN, configPW, sc.Spec.LDAP.TLS.Enabled); err != nil {
 		return nil
 	}
 	sr, err := conn.Search(ldap.NewSearchRequest(

@@ -32,7 +32,7 @@ var _ = Describe("config access", func() {
 		Expect(err).NotTo(HaveOccurred())
 		defer conn.Close()
 
-		Expect(conn.Bind("cn=admin,cn=config", rootPW)).To(Succeed(),
+		Expect(bindAs(conn, configAdminDN, rootPW, fixtureTLS)).To(Succeed(),
 			"bind as cn=admin,cn=config should succeed")
 
 		// olcSuffix and olcRootDN live on the database entry, not on cn=config itself.
