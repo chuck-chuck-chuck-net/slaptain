@@ -278,6 +278,16 @@ gone, again with no restart. It restarts nothing and leaves the field as it foun
 it; run it alone with `E2E_LABEL_FILTER=write-timeout`. Red against the previous
 operator, which set the value only at a pod's next start.
 
+**The control channel over TLS (ADR-058).** `tests/e2e/control_channel_test.go`
+(standard suite, label `control-channel`) needs the fixture's TLS, which is on by
+default. It asserts `ControlChannelEncrypted=True/VerifiedTLS` on `slapd`. Then,
+on every pod, read-write and read-only, it asserts that a plaintext bind as
+`cn=admin,cn=config` is refused with `confidentialityRequired` (13), while the
+same bind after StartTLS succeeds. It restarts and writes nothing; run it alone
+with `E2E_LABEL_FILTER=control-channel`. Red against images from before
+ADR-058: the old init container leaves the plaintext bind working, and the old
+operator publishes no such condition.
+
 **ITS#9398 no-storm assertion.** `dataloss_recovery_test.go` also
 asserts that fewer than 50 `sync cookie is stale` lines follow the PVC-loss
 recovery across all RW pods (needs the `stats` log bit, 256 — the fixture's
