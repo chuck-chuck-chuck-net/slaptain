@@ -40,7 +40,7 @@ the ADR only when the reasoning or history matters.
   `WRITE-ENDPOINT`, `PURGE-ROTATION`, `MONITORING`, `SLAPD-BEHAVIOUR`, `OPENLDAP-VERSIONS`,
   `VERIFYING-IMAGES`, `DEBUG-IMAGES`, `UPGRADING`, `VERSIONING`, `slctl`. Internals:
   `BOOTSTRAP`, `REPLICATION`, `ONBOARDING`, `DEVELOPMENT` (dev guide, all Makefile targets).
-  Plans: `*-PLAN.md`. Debt: `BACKLOG.md`. Bug log: `reconcile-loop-fixes.md`. Upstream
+  Plans: `*-PLAN.md`. Issues: `issues/`, indexed by `BACKLOG.md`. Bug log: `reconcile-loop-fixes.md`. Upstream
   write-ups: `ITS-9398-*`, `its9398/`, `adr036-refill/`.
 
 ## Images, in brief
@@ -164,7 +164,9 @@ ADRs in `docs/adrs/` are first-class, like code.
 ## Backlog
 
 Active work: `docs/MIGRATION-PLAN.md` (start at "Resuming this work"), the `*-PLAN.md`
-files, and `docs/BACKLOG.md` for cross-cutting debt.
+files, and the engineering issues in `docs/issues/`, one file each, indexed by
+`docs/BACKLOG.md` (its rules are at its top). Reports from outside the project live in GitHub
+Issues. A new issue takes the next free number and its index row in the same commit.
 
 ## ADR index
 
