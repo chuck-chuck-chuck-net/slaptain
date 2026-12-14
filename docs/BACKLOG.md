@@ -129,3 +129,4 @@ an issue file links to its GitHub number when there is one.
 | [#110](issues/110-adr-041-volume-format-check-is-accepted-and-not-built.md) | ADR-041's volume-format check is accepted and not built | open | 2026-12-13 |
 | [#111](issues/111-service-accounts-are-not-managed.md) | Service accounts are not managed: no SlapdUser, no rotation from a Secret | open | 2026-12-13 |
 | [#112](issues/112-schemas-are-created-once-by-name-and-never-compared.md) | A SlapdSchema is created once by name and never compared again | open | 2026-12-13 |
+| [#113](issues/113-adding-a-replicated-database-with-one-rw-pod-and-read-replicas-wedges.md) | Adding a replicated database to a cluster with one read-write pod and read replicas wedges | open | 2026-12-14 |
