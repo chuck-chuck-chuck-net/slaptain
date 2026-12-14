@@ -3,7 +3,7 @@ id: 64
 title: "The operator's control channel has no stated TLS posture"
 state: closed
 closed: 2026-12-14
-resolution: "see commit"
+resolution: "built: ADR-058 and its amendments of 2026-12-13 and 2026-12-14"
 labels: []
 milestone: "first production deployment"
 created: 2026-09-28
