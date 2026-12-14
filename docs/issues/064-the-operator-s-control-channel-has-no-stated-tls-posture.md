@@ -1,7 +1,9 @@
 ---
 id: 64
 title: "The operator's control channel has no stated TLS posture"
-state: open
+state: closed
+closed: 2026-12-14
+resolution: "see commit"
 labels: []
 milestone: "first production deployment"
 created: 2026-09-28
@@ -91,3 +93,15 @@ config-admin binds; slctl and the e2e suite follow) and the e2e spec
   bring-up), and first a decision on which condition carries the operator's TLS
   verification error: today it surfaces wherever the step that dialled reports.
   The unit handshake test covers the verification meanwhile.
+
+## Closed (2026-12-14)
+
+The operator's TLS verification error has one home: the SlapdCluster
+controller's own dials to every pod feed `ControlChannelEncrypted`, which reads
+`False/CertificateRejected` with the pod, the name verified and the x509 reason,
+and returns to `True/VerifiedTLS` on the first pass whose connection verifies.
+The e2e spec `tests/e2e/control_channel_cert_test.go` gives a second cluster a
+certificate without its client Service name, asserts the condition, that the
+status is not rewritten while nothing changes and that slapd logged no
+plaintext `cn=config` admin bind, then replaces the certificate, restarts the
+pod and asserts the return to `True/VerifiedTLS`.

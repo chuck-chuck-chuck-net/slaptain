@@ -42,6 +42,14 @@ source read. A failed verification fails that step; nothing falls back to
 new condition says which it is: `ControlChannelEncrypted=True/VerifiedTLS` or
 `False/TLSDisabled`.
 
+A certificate the operator rejects is reported on the same condition:
+`False/CertificateRejected`, naming the first pod that failed, the name
+verified and the x509 reason (a certificate that does not name the client
+Service, one that does not chain to `ca.crt`, or one that has expired). The
+operator retries at least once a minute while it stands, and the condition
+returns to `True/VerifiedTLS` on the first connection that verifies. What to
+do about each cause: [`docs/TLS.md`](docs/TLS.md).
+
 On a TLS cluster slapd now refuses a plaintext bind as `cn=admin,cn=config`
 with `confidentialityRequired` (13). The init container sets
 `olcSecurity: simple_bind=1` on `olcDatabase={0}config` at every pod start when
