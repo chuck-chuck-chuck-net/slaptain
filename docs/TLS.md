@@ -169,7 +169,7 @@ spend an afternoon on a SAN list.
 | client | posture |
 |---|---|
 | in-cluster syncrepl (pod → pod, headless DNS) | `tls_reqcert=demand` — **verifies**; this is what the per-pod wildcard SAN is for |
-| the operator → its own cluster's pods (`cn=config` configuration, seed, schemas, CSN monitoring, authorship witnesses, backup source) | dials `ldaps://<pod>.<headless>.<ns>.svc.<domain>:1025`, read-write and read-only pods alike, and **verifies** the client Service name `<cluster>.<ns>.svc.<domain>` on every connection, against the Secret's `ca.crt` or the system trust store when there is none (ADR-058). Every pod serves the same certificate, so this establishes the cluster's identity, not which pod answered. A failed verification is an error at the step that dialled, never a fallback to `ldap://` |
+| the operator → its own cluster's pods (`cn=config` configuration, seed, schemas, CSN monitoring, authorship witnesses, backup source) | dials `ldaps://<pod>.<headless>.<ns>.svc.<domain>:1025`, read-write and read-only pods alike, and **verifies** the client Service name `<cluster>.<ns>.svc.<domain>` on every connection, against the Secret's `ca.crt` or the system trust store when there is none (ADR-058). Every pod serves the same certificate, so this establishes the cluster's identity, not which pod answered. A failed verification sets `ControlChannelEncrypted=False/CertificateRejected` (below) and is never answered by a fallback to `ldap://` |
 | the operator → cross-site peers (CSN monitoring, authorship witnesses, connectivity check) | encrypted, not verified (ADR-007) |
 | cross-site syncrepl (IP-addressed peers) | `tls_reqcert=allow` (ADR-007) — a certificate cannot carry an address assigned after it was issued |
 | cross-site syncrepl (DNS-addressed `uri` peers) | `demand` — verifies, against the peer's distributed CA |
@@ -185,6 +185,43 @@ cluster already does. That posture assumes a pod network only trusted workloads
 can read; a CNI that encrypts pod-to-pod traffic (WireGuard or IPsec modes)
 provides that. With TLS on the condition reads
 `ControlChannelEncrypted=True/VerifiedTLS`.
+
+### When the operator rejects the certificate
+
+If a pod's certificate fails verification, the operator configures nothing on
+that pod and says why on the SlapdCluster:
+
+```
+$ kubectl describe slapdcluster <cluster> | grep -B4 -A2 'Type:.*ControlChannelEncrypted'
+  Message:  pod <cluster>-0: the certificate failed verification for <cluster>.<ns>.svc.<domain>:
+            x509: certificate is valid for <cluster>-headless.<ns>.svc.<domain>,
+            *.<cluster>-headless.<ns>.svc.<domain>, not <cluster>.<ns>.svc.<domain>.
+            The certificate must name the client Service <cluster>.<ns>.svc.<domain>, …
+  Reason:   CertificateRejected
+  Status:   False
+  Type:     ControlChannelEncrypted
+```
+
+The message names the first pod that failed, the name verified and the x509
+reason. Three causes, three fixes:
+
+- **The certificate does not name the client Service** (`certificate is valid
+  for …, not …`). Reissue it with `<cluster>.<ns>.svc.<domain>` among its SANs
+  (the table below). A certificate minted for another cluster fails this way.
+- **It does not chain to the Secret's `ca.crt`** (`certificate signed by
+  unknown authority`), or to the system trust store when the Secret has no
+  `ca.crt`. Put the issuing CA in `ca.crt`.
+- **It has expired or is not yet valid.** The message states its validity
+  window.
+
+slapd reads its certificate when it starts, so after replacing the Secret,
+restart the pods: delete them one at a time, each once the one before is
+Ready again. When only `ca.crt` was wrong, the operator needs no restart of
+anything: it reads `ca.crt` on every connection.
+The operator retries at least once a minute while the condition stands, and
+returns it to `True/VerifiedTLS` on the first pass whose connection verifies;
+nothing on the CR or the operator needs touching. Until then the pods keep
+serving their clients, but the operator cannot converge their `cn=config`.
 
 With TLS on, slapd also **refuses a plaintext bind as `cn=admin,cn=config`**,
 with `confidentialityRequired` (13): the init container sets
