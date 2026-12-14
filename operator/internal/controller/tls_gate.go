@@ -138,16 +138,9 @@ func (r *SlapdClusterReconciler) reconcileTLSGate(ctx context.Context, sc *ldapv
 	})
 
 	// ADR-058: what the operator's own connections to the pods carry. Set here
-	// because it follows the same spec field, on every pass the gate runs.
-	ccStatus, ccReason, ccMessage := controlChannelVerdict(sc.Spec.LDAP.TLS.Enabled)
-	setCondition(&sc.Status.Conditions, metav1.Condition{
-		Type:               controlChannelCondition,
-		Status:             ccStatus,
-		Reason:             ccReason,
-		Message:            ccMessage,
-		LastTransitionTime: metav1.Now(),
-		ObservedGeneration: sc.Generation,
-	})
+	// because it follows the same spec field, on every pass the gate runs. A
+	// standing certificate rejection is kept until a dial shows otherwise.
+	setControlChannelCondition(sc, controlChannelObservation{})
 
 	// No Kubernetes Event: no controller in this operator emits one, and the
 	// condition plus the withholding log line is how every other gate here

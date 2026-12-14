@@ -377,8 +377,9 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Only attempted once at least one pod is ready: during bootstrap there is
 	// nothing to bind to, and the reconcile is requeued every 10s until Running
 	// anyway.
+	// Those dials are also what ControlChannelEncrypted reports (ADR-058).
 	if ready > 0 {
-		r.reconcileTunables(ctx, sc)
+		setControlChannelCondition(sc, r.reconcileTunables(ctx, sc))
 	}
 	// Retired with the startup-only class (ADR-056 decision 6).
 	meta.RemoveStatusCondition(&sc.Status.Conditions, retiredStartupConfigCondition)
