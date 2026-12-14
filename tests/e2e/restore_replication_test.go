@@ -42,6 +42,7 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 		srcCluster     = "slapd"
 		srcBackup      = "rrestore-src"
 		restoreCluster = "slapd-rr"
+		restoreTLS     = restoreCluster + "-tls"
 		restoreDB      = "rrestore-db"
 		credSecret     = "versitygw-creds"
 		bucket         = "slaptain-backups"
@@ -56,7 +57,6 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 	var (
 		srcImages      ldapv1alpha1.SlapdImages
 		srcPullSecrets []corev1.LocalObjectReference
-		tlsSecretName  string
 		restoreSuffix  string
 		sourceCount    int
 		nodeIP         string
@@ -74,13 +74,15 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 			return deploymentReady(k8sClient, namespace, "versitygw")
 		}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(BeTrue())
 
-		By("cloning images, pull secrets, and TLS secret from the source cluster")
+		By("cloning images and pull secrets from the source cluster; the TLS certificate is its own")
 		src := &ldapv1alpha1.SlapdCluster{}
 		Expect(crdClient.Get(ctx, client.ObjectKey{Name: srcCluster, Namespace: namespace}, src)).To(Succeed())
 		srcImages = src.Spec.Images
 		srcPullSecrets = src.Spec.ImagePullSecrets
-		tlsSecretName = src.Spec.LDAP.TLS.SecretName
-		Expect(tlsSecretName).NotTo(BeEmpty(), "source cluster must have TLS enabled for a replicated restore target")
+		// Not the fixture's slapd-tls: that certificate names `slapd`, and the
+		// operator verifies every slapd-rr pod against slapd-rr's own Service
+		// name (ADR-058), so a certificate issued for another cluster leaves the pods unconfigured.
+		createClusterTLSSecret(ctx, restoreCluster, restoreTLS)
 
 		sd := &ldapv1alpha1.SlapdDatabase{}
 		Expect(crdClient.Get(ctx, client.ObjectKey{Name: dbCRName, Namespace: namespace}, sd)).To(Succeed())
@@ -138,7 +140,7 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 					ServerIDBase: 10,
 				},
 				LDAP: ldapv1alpha1.SlapdLDAPConfig{
-					TLS: ldapv1alpha1.SlapdTLSConfig{Enabled: true, SecretName: tlsSecretName},
+					TLS: ldapv1alpha1.SlapdTLSConfig{Enabled: true, SecretName: restoreTLS},
 				},
 				Persistence: ldapv1alpha1.SlapdPersistenceConfig{
 					Config:    ldapv1alpha1.SlapdPVCConfig{Size: "1Gi"},
@@ -173,6 +175,7 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 		_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdCluster{ObjectMeta: metav1.ObjectMeta{Name: restoreCluster, Namespace: namespace}})
 		_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdBackup{ObjectMeta: metav1.ObjectMeta{Name: srcBackup, Namespace: namespace}})
 		_ = k8sClient.CoreV1().Secrets(namespace).Delete(ctx, restoreDB+"-credentials", metav1.DeleteOptions{})
+		_ = k8sClient.CoreV1().Secrets(namespace).Delete(ctx, restoreTLS, metav1.DeleteOptions{})
 		// volumeClaimTemplates PVCs are not garbage-collected with the StatefulSet.
 		_ = k8sClient.CoreV1().PersistentVolumeClaims(namespace).DeleteCollection(ctx, metav1.DeleteOptions{},
 			metav1.ListOptions{LabelSelector: "app.kubernetes.io/instance=" + restoreCluster})

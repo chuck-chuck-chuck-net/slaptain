@@ -31,6 +31,18 @@ inside the pod, to `ldapi`. `slctl` does this by itself: `--as config` uses
 `ldaps` on a TLS cluster, and `inspect` and `debug` negotiate TLS before their
 `cn=config` reads; a `slctl` older than this release gets error 13 there.
 
+**Check that each TLS cluster's certificate names that cluster.** The operator
+verifies every pod against the cluster's client Service name
+`<name>.<ns>.svc.<domain>` (it is a required SAN, `docs/TLS.md`). One
+certificate shared by clusters of different names now stops the operator from
+configuring the clusters it does not name: the operator log shows
+`x509: certificate is valid for …, not <name>.<ns>.svc.<domain>`, and those
+clusters' pods stay unconfigured (databases, schemas and replication are not
+written). Before this release the operator configured its pods in plaintext,
+so the mismatch went unnoticed. Give each cluster a certificate for its own
+names: the Service name, and `*.<name>-headless.<ns>.svc.<domain>` for
+in-cluster replication.
+
 Binds as a data database's rootDN, as the replication identity and anonymous
 binds keep working over `ldap://`. A cluster whose `olcDatabase={0}config` already
 carries other `olcSecurity` factors keeps them.
