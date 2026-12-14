@@ -66,3 +66,14 @@ Whichever wins, the demo and `docs/DEVELOPMENT.md` should stop implying that
 `make operator-helm-install` is a control-plane-only operation.
 
 ---
+
+## Decision proposed (2026-12-14)
+
+ADR-059 (Proposed): an operator upgrade restarts no slapd pod. With
+`spec.images` unset the operator keeps the images a cluster's StatefulSet
+already runs, and Jobs and later StatefulSets take the same. A release that
+needs new data-plane images or a different pod template raises a data-plane
+epoch, recorded as an annotation on each StatefulSet, and rolls each cluster
+once, with an `UPGRADING.md` entry; every other release renders byte-identical
+templates, guarded by a golden test. ADR-058's release is the first raise.
+

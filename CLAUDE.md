@@ -206,7 +206,7 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-032: cross-site links are R per site pair, placed on distinct pods by a pure function; R supersedes replicasPerPeer; not built *(Proposed)*
 - ADR-033: a metric is exported only from the vantage point that observes it directly: CR state via ksm, cross-pod judgments by the operator, slapd counters by an opt-in sidecar
 - ADR-034: startup-only attributes were converged offline at pod start from a table, never written live; retired by ADR-056 *(Superseded by ADR-056)*
-- ADR-035: no ADR outranks another; before 1.0 the clean design wins, and an operator upgrade may change the pod template once
+- ADR-035: no ADR outranks another; before 1.0 the clean design wins, and an operator upgrade may change the pod template once, only in a release that raises the data-plane epoch
 - ADR-036: a rebuilt pod's database is born read-only and released only once every witness answers and none is ahead on its serverID
 - ADR-037: the accesslog purge runs where the writes are not: per-pod purge phases plus a rotating write endpoint; history and measurements *(Superseded by ADR-057)*
 - ADR-038: slaptain replicates with delta-syncrepl everywhere; deltaSync false is only a migration escape hatch; plain syncrepl stays at the boundary
@@ -227,3 +227,4 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-056: every delta-syncrepl DB's session log is its own journal, set by the init container at pod start; the operator writes neither attribute
 - ADR-057: each pod purges on its own slot of an epoch grid; <name>-write moves a leadTime ahead of the purge (supersedes ADR-037) *(Proposed)*
 - ADR-058: with TLS on, the operator configures its pods over ldaps:// on 1025, verifying the client Service name, and slapd refuses plaintext cn=config admin binds; with TLS off it stays plaintext and says so *(Proposed)*
+- ADR-059: an operator upgrade restarts no slapd pod: default images are kept from the StatefulSet; a release that needs a roll raises the data-plane epoch *(Proposed)*

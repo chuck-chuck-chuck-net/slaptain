@@ -14,7 +14,8 @@ reasons and the history.
   apart; this inverts at 1.0. The ADR taking the exemption still states what it
   costs whom.
 - **R3: ADR-013 governs the SlapdCluster's life, not the operator's version.**
-  An operator upgrade may change the pod template once; a roll because a
+  An operator upgrade may change the pod template once, and only in a release
+  that raises the data-plane epoch (ADR-059, amendment 2026-12-14); a roll because a
   database was added, a replica count moved or a value was derived stays
   forbidden. ADR-013's 2026-10-08 rule still binds a spec field the user flips.
 - **R4: the first case.** ADR-034 got its own `<cluster>-startup-config`
@@ -25,7 +26,7 @@ reasons and the history.
 - **Status:** Accepted; a rule for deciding, nothing to build.
 - **Open:** a consistency pass over ADRs phrased as absolutes; this ADR is the
   first to revisit at 1.0.
-- **Related:** ADR-013, ADR-033, ADR-034, ADR-056.
+- **Related:** ADR-013, ADR-033, ADR-034, ADR-056, ADR-059.
 
 ## Context
 
@@ -110,3 +111,13 @@ when the two features meet, citing this ADR.
 - ADR-033 — the amendment that phrased the byte-identical requirement, and the
   goldens R4 regenerates.
 - ADR-034 — the feature that collided, and the case R4 decides.
+
+## Amendment 2026-12-14: an upgrade changes the template only when it says so
+
+R3 let any operator upgrade change the pod template once. ADR-059 narrows it:
+the template changes only in a release that raises the data-plane epoch, and
+every other release renders byte-identical templates, guarded by a golden
+test. The reason is the one ADR-013 gives for side effects: a slapd restart has
+a cost and must have a reason, and "the operator was upgraded" is not one. R2
+still applies to what a raise may break before 1.0.
+
