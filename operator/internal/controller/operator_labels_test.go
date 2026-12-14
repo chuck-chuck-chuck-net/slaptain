@@ -153,7 +153,7 @@ func TestDatabaseControllerLabelsEverythingItWrites(t *testing.T) {
 	}
 	assertOperatorLabels(t, "Secret db-credentials", sec.Labels)
 
-	job, err := r.buildDirJob(sc, sc.Name+"-0", "slapd-0-mkdir-x", []string{"/data/db"}, false)
+	job, err := r.buildDirJob(ctx, sc, sc.Name+"-0", "slapd-0-mkdir-x", []string{"/data/db"}, false)
 	if err != nil {
 		t.Fatalf("buildDirJob: %v", err)
 	}

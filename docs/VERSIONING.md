@@ -274,6 +274,8 @@ a compiled-in exporter release (`exporterDefaultVersion` in
 like `slapd` and `slapd-init`. That constant moves only when the operator adopts a newer
 exporter, and it must name a **released** exporter, because the image has to exist
 (checklist above). An operator upgrade therefore leaves monitored pods alone unless that
-constant moved. `spec.images.exporter` overrides it. A local or e2e build of an unreleased
+constant moved. Moving it changes the pod template, so it ships only with a raise of the
+data-plane epoch (ADR-059), which the pod-template goldens enforce. `spec.images.exporter`
+overrides it. A local or e2e build of an unreleased
 exporter has to be pinned there, since the default names a published release and not the
 working tree (`tests/e2e.sh` does this).

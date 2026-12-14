@@ -68,6 +68,7 @@ func clusterLabelValue(name string) string {
 // its PVCs (ADR-018), which must use the same volume names and mount paths.
 const (
 	slapdContainerName = "slapd"
+	initContainerName  = "init"
 
 	portNameLDAP  = "ldap"
 	portNameLDAPS = "ldaps"

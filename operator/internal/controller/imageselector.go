@@ -107,29 +107,3 @@ const (
 	componentSlapd     = "slapd"
 	componentSlapdInit = "slapd-init"
 )
-
-// dataPlaneImage resolves the full "repository:tag" for one of the cluster's
-// two data-plane images, applying the cluster's selector.
-//
-// Every call site that needs a slapd or slapd-init image goes through here —
-// the StatefulSet's two containers, the mkdir Jobs, the backup Job and the
-// restore Job. That is deliberate and is the mechanism behind ADR-021's "pin
-// both or neither": there is no way to resolve one of the pair without the
-// selector that governs both, so the two cannot drift by someone adding a
-// sixth call site that forgets.
-func dataPlaneImage(sc *ldapv1alpha1.SlapdCluster, component, operatorImage, defaultTag string) (string, error) {
-	suffix, err := imageTagSuffixForSelector(sc.Spec.Images.Select)
-	if err != nil {
-		return "", err
-	}
-	var img ldapv1alpha1.SlapdImageConfig
-	switch component {
-	case componentSlapd:
-		img = sc.Spec.Images.Slapd
-	case componentSlapdInit:
-		img = sc.Spec.Images.Init
-	default:
-		return "", fmt.Errorf("not a data-plane image component: %q", component)
-	}
-	return resolveImageRefSelected(img, defaultDataPlaneRepo(operatorImage, component), defaultTag, suffix), nil
-}

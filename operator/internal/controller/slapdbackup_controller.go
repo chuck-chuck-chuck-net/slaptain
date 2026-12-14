@@ -199,12 +199,13 @@ func (r *SlapdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// Create the Job if it doesn't exist yet.
 	if !jobExists {
 		// slapcat has to be able to open the volume it is dumping, so the
-		// backup Job takes the cluster's image selector rather than the
-		// unsuffixed default (ADR-040).
-		initImage, err := dataPlaneImage(sc, componentSlapdInit, r.OperatorImage, r.DefaultImageTag)
+		// backup Job takes the image the cluster runs (ADR-040, ADR-059),
+		// not the operator's current default.
+		images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		initImage := images.Images.Init
 		job = buildBackupJob(sb, sd, sc, initImage, r.OperatorImage, objectKey)
 		if err := controllerutil.SetControllerReference(sb, job, r.Scheme); err != nil {
 			return ctrl.Result{}, err

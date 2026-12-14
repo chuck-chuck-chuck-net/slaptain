@@ -417,11 +417,12 @@ func (r *SlapdClusterReconciler) runRestoreJobs(ctx context.Context, sc *ldapv1a
 
 		// slapadd writes into the volume, so the restore Job must be the same
 		// side of the LMDB format break as the cluster it restores into
-		// (ADR-040).
-		initImage, err := dataPlaneImage(sc, componentSlapdInit, r.OperatorImage, r.DefaultImageTag)
+		// (ADR-040): it takes the image the cluster runs (ADR-059).
+		images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
 		if err != nil {
 			return false, "", err
 		}
+		initImage := images.Images.Init
 		for _, t := range restorePodTargets(sc, sd, rwN, roN) {
 			job := &batchv1.Job{}
 			getErr := r.Get(ctx, client.ObjectKey{Name: t.jobName, Namespace: sc.Namespace}, job)

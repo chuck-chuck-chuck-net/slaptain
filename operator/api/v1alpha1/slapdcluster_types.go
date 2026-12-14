@@ -65,12 +65,19 @@ type SlapdImageConfig struct {
 	// (OPERATOR_IMAGE) by swapping the trailing path segment for "slapd"/"slapd-init",
 	// so unpinned operand images live in the same registry/path as the operator.
 	// Falls back to the canonical upstream location when OPERATOR_IMAGE is unset.
+	// For slapd and init, a repository without a tag (a mirror registry) does
+	// not pin the image: the tag is defaulted as described under tag.
 	// +optional
 	Repository string `json:"repository,omitempty"`
-	// tag is the image tag. When empty, the operator substitutes its own image
-	// tag at reconcile time — so "I want slapd/init at the version that shipped
-	// with this operator" is the implicit default. Set this explicitly only when
-	// you need to pin slapd/init to a different version than the operator.
+	// tag is the image tag. For slapd and init, when both tags are empty the
+	// operator resolves its own image tag (plus the suffix spec.images.select
+	// names) when it creates the cluster's StatefulSet, and from then on keeps
+	// the images that StatefulSet runs: an operator upgrade does not change them.
+	// They are resolved again, at the running operator's tag, when you change
+	// spec.images (select or a repository) or when an operator release raises
+	// its data-plane epoch, which rolls each such cluster once (ADR-059). A tag
+	// set on either image pins it: it is used as written, and the operator
+	// never changes it.
 	// +optional
 	Tag string `json:"tag,omitempty"`
 	// pullPolicy is the image pull policy.
@@ -81,10 +88,11 @@ type SlapdImageConfig struct {
 // SlapdImages defines the images used by the slapd cluster.
 //
 // The whole block is optional: when omitted, the operator defaults both images
-// to its own registry/path at its own tag (see SlapdImageConfig.repository and
-// SlapdImageConfig.tag). This mirrors CloudNativePG-style operator-side image
-// defaulting — the operand image tracks the operator release, and a fork/mirror
-// only needs to set the operator's own image. Set fields here to override.
+// to its own registry/path at its own tag when it creates the cluster's
+// StatefulSet, and keeps them across operator upgrades until a release raises
+// the data-plane epoch (see SlapdImageConfig.repository and
+// SlapdImageConfig.tag; ADR-059). A fork/mirror only needs to set the
+// operator's own image. Set fields here to override.
 type SlapdImages struct {
 	// slapd is the main slapd runtime image.
 	// +optional
