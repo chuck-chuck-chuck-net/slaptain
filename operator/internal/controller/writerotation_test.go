@@ -142,6 +142,13 @@ func TestRequeueAfterFor(t *testing.T) {
 		return sc
 	}
 
+	rejected := func() *ldapv1alpha1.SlapdCluster {
+		sc := running(false)
+		sc.Status.Conditions = []metav1.Condition{{Type: controlChannelCondition,
+			Status: metav1.ConditionFalse, Reason: reasonControlChannelRejected}}
+		return sc
+	}
+
 	for _, tc := range []struct {
 		name     string
 		sc       *ldapv1alpha1.SlapdCluster
@@ -149,6 +156,11 @@ func TestRequeueAfterFor(t *testing.T) {
 		want     time.Duration
 		because  string
 	}{
+		{
+			name: "a standalone cluster whose certificate the operator rejected is retried",
+			sc:   rejected(), rotation: 0, want: csnCheckInterval,
+			because: "the TLS Secret is not watched: a corrected ca.crt would otherwise wait for an unrelated event, with the rejection standing",
+		},
 		{
 			name: "a Running cluster WITHOUT replication still gets the rotation requeue",
 			sc:   running(false), rotation: 5 * time.Minute, want: 5 * time.Minute,

@@ -114,6 +114,10 @@ func requeueAfterFor(sc *ldapv1alpha1.SlapdCluster, rotation time.Duration) time
 		base = 10 * time.Second
 	case sc.Spec.Replication.Enabled:
 		base = csnCheckInterval
+	case certificateRejected(sc):
+		// The TLS Secret is not watched; retry the dial that would clear it
+		// (ADR-058).
+		base = csnCheckInterval
 	}
 	return mergeRequeue(base, rotation)
 }

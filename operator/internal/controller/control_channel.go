@@ -22,6 +22,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -45,6 +46,7 @@ const (
 	controlChannelCondition       = "ControlChannelEncrypted"
 	reasonControlChannelVerified  = "VerifiedTLS"
 	reasonControlChannelPlaintext = "TLSDisabled"
+	reasonControlChannelRejected  = "CertificateRejected"
 )
 
 // podConnection decides how the operator reaches one pod of sc: the URL, and
@@ -75,17 +77,79 @@ func podConnection(sc *ldapv1alpha1.SlapdCluster, clusterDomain, host string, ca
 	return fmt.Sprintf("%s://%s:%d", schemeLDAPS, host, ldapsContainerPort), cfg, nil
 }
 
-// controlChannelVerdict is the ControlChannelEncrypted condition for sc. It
-// states the posture podConnection implements; a verification failure is
-// reported by the call site that hit it, not here.
-func controlChannelVerdict(tlsEnabled bool) (status metav1.ConditionStatus, reason, message string) {
-	if tlsEnabled {
-		return metav1.ConditionTrue, reasonControlChannelVerified,
-			"the operator connects to every pod over ldaps on 1025 and verifies it holds this cluster's certificate, by the client Service name"
+// controlChannelObservation is what one pass's own dials showed: the message
+// of the first certificate rejection ("" for none), and whether any pod's
+// certificate passed verification. The zero value is "nothing dialled".
+type controlChannelObservation struct {
+	rejection string
+	verified  bool
+}
+
+// certificateRejection classifies a dialPod error. ok is false for anything
+// that is not the pod's certificate failing verification (a refused
+// connection, a missing Secret, a failed bind). The message names the pod
+// and the server name verified, and must be the same on every pass for the
+// same certificate, or the condition is rewritten on every reconcile.
+func certificateRejection(pod, serverName string, err error) (message string, ok bool) {
+	var cve *tls.CertificateVerificationError
+	if !errors.As(err, &cve) {
+		return "", false
 	}
-	return metav1.ConditionFalse, reasonControlChannelPlaintext,
-		"spec.ldap.tls.enabled is false: the operator's configuration traffic to the pods " +
-			"(the cn=config admin bind and the replication credentials it writes) is plaintext on the pod network"
+	detail := cve.Err.Error()
+	// An expiry's x509 text carries the current time; state the certificate's
+	// validity window instead, which does not move.
+	var invalid x509.CertificateInvalidError
+	if errors.As(cve.Err, &invalid) && invalid.Reason == x509.Expired && invalid.Cert != nil {
+		detail = fmt.Sprintf("x509: certificate has expired or is not yet valid: valid from %s to %s",
+			invalid.Cert.NotBefore.UTC().Format(time.RFC3339), invalid.Cert.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("pod %s: the certificate failed verification for %s: %s. "+
+		"The certificate must name the client Service %s, chain to the TLS Secret's ca.crt "+
+		"(or the system trust store without one) and be valid now; the operator does not fall back to plaintext",
+		pod, serverName, detail, serverName), true
+}
+
+// controlChannelVerdict is the ControlChannelEncrypted condition for sc. With
+// TLS off it is the plaintext posture. With TLS on, a rejection seen this pass
+// is reported; a verified dial is VerifiedTLS; a pass that dialled nothing
+// keeps a standing rejection (prev), and otherwise states the posture.
+func controlChannelVerdict(tlsEnabled bool, prev *metav1.Condition, obs controlChannelObservation) (status metav1.ConditionStatus, reason, message string) {
+	if !tlsEnabled {
+		return metav1.ConditionFalse, reasonControlChannelPlaintext,
+			"spec.ldap.tls.enabled is false: the operator's configuration traffic to the pods " +
+				"(the cn=config admin bind and the replication credentials it writes) is plaintext on the pod network"
+	}
+	switch {
+	case obs.rejection != "":
+		return metav1.ConditionFalse, reasonControlChannelRejected, obs.rejection
+	case !obs.verified && prev != nil && prev.Reason == reasonControlChannelRejected:
+		return prev.Status, prev.Reason, prev.Message
+	}
+	return metav1.ConditionTrue, reasonControlChannelVerified,
+		"the operator connects to every pod over ldaps on 1025 and verifies it holds this cluster's certificate, by the client Service name"
+}
+
+// setControlChannelCondition writes the verdict onto sc's conditions. The
+// certificate gate calls it on every pass with nothing observed; the pass's
+// own dials (reconcileTunables) call it again with what they saw. Both write
+// the same value when nothing changed, so the status is not rewritten.
+func setControlChannelCondition(sc *ldapv1alpha1.SlapdCluster, obs controlChannelObservation) {
+	status, reason, message := controlChannelVerdict(sc.Spec.LDAP.TLS.Enabled,
+		meta.FindStatusCondition(sc.Status.Conditions, controlChannelCondition), obs)
+	setCondition(&sc.Status.Conditions, metav1.Condition{
+		Type:               controlChannelCondition,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		LastTransitionTime: metav1.Now(),
+		ObservedGeneration: sc.Generation,
+	})
+}
+
+// certificateRejected reports whether sc's control channel stands rejected.
+func certificateRejected(sc *ldapv1alpha1.SlapdCluster) bool {
+	c := meta.FindStatusCondition(sc.Status.Conditions, controlChannelCondition)
+	return c != nil && c.Reason == reasonControlChannelRejected
 }
 
 // readTLSSecret reads the Secret spec.ldap.tls.secretName names. found=false

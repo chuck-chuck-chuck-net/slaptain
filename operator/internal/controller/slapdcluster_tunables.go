@@ -35,13 +35,13 @@ import (
 func (r *SlapdClusterReconciler) reconcileTunables(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
-) {
+) (obs controlChannelObservation) {
 	log := logf.FromContext(ctx)
 
 	configPW, err := r.getConfigPassword(ctx, sc)
 	if err != nil {
 		log.Info("tunable convergence skipped: cannot read the cn=config password", "err", err)
-		return
+		return obs
 	}
 
 	replicas := sc.Spec.Replicas
@@ -64,13 +64,24 @@ func (r *SlapdClusterReconciler) reconcileTunables(
 		})
 	}
 
+	// These are the cluster controller's own connections to every pod, so they
+	// are what ControlChannelEncrypted reports (ADR-058): the first certificate
+	// rejection, in pod order, or that a certificate passed verification.
+	serverName := fmt.Sprintf("%s.%s.svc.%s", sc.Name, sc.Namespace, r.ClusterDomain)
 	for _, t := range targets {
 		host := fmt.Sprintf("%s.%s.%s.svc.%s", t.name, t.headless, sc.Namespace, r.ClusterDomain)
-		if err := r.reconcilePodTunables(ctx, host, configPW, sc); err != nil {
-			log.Info("per-pod infrastructure convergence skipped for pod (will retry)",
-				"pod", t.name, "err", err)
+		dialed, err := r.reconcilePodTunables(ctx, host, configPW, sc)
+		obs.verified = obs.verified || dialed
+		if err == nil {
+			continue
 		}
+		if msg, rejected := certificateRejection(t.name, serverName, err); rejected && obs.rejection == "" {
+			obs.rejection = msg
+		}
+		log.Info("per-pod infrastructure convergence skipped for pod (will retry)",
+			"pod", t.name, "err", err)
 	}
+	return obs
 }
 
 // reconcilePodInfrastructure is the per-pod work this controller owns on an
@@ -117,22 +128,23 @@ func (r *SlapdClusterReconciler) reconcilePodInfrastructure(
 }
 
 // reconcilePodTunables dials one pod, binds as cn=admin,cn=config, and runs the
-// per-pod infrastructure convergence this controller owns.
+// per-pod infrastructure convergence this controller owns. dialed reports that
+// the connection was established, its certificate verified when TLS is on.
 func (r *SlapdClusterReconciler) reconcilePodTunables(
 	ctx context.Context,
 	host, configPW string,
 	sc *ldapv1alpha1.SlapdCluster,
-) error {
+) (dialed bool, err error) {
 	conn, err := dialPod(ctx, r.Client, sc, r.ClusterDomain, host)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer closeConn(ctx, conn)
 
 	if err := conn.Bind(configAdminDN, configPW); err != nil {
-		return fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
+		return true, fmt.Errorf("bind cn=admin,cn=config at %s: %w", host, err)
 	}
-	return r.reconcilePodInfrastructure(ctx, conn, host, sc)
+	return true, r.reconcilePodInfrastructure(ctx, conn, host, sc)
 }
 
 // ensureGlobalTunables read-compare-writes the cn=config entry's own attributes:
