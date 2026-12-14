@@ -29,6 +29,23 @@ import (
 
 // newClusterCert returns tls.crt, tls.key and ca.crt for cluster in ns.
 func newClusterCert(cluster, ns, domain string) (certPEM, keyPEM, caPEM []byte, err error) {
+	return newCert(cluster, clusterSANs(cluster, ns, domain))
+}
+
+// clusterSANs is the SAN set tests/gencert.sh writes for cluster: its client
+// and read-only Services, short and qualified, and every pod's headless name.
+func clusterSANs(cluster, ns, domain string) []string {
+	var sans []string
+	for _, svc := range []string{cluster, cluster + "-readonly"} {
+		headless := svc + "-headless." + ns + ".svc." + domain
+		sans = append(sans, svc, svc+"."+ns, svc+"."+ns+".svc", svc+"."+ns+".svc."+domain,
+			headless, "*."+headless)
+	}
+	return sans
+}
+
+// newCert returns a fresh CA and a leaf it signed for sans, all PEM.
+func newCert(cn string, sans []string) (certPEM, keyPEM, caPEM []byte, err error) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, nil, err
@@ -36,7 +53,7 @@ func newClusterCert(cluster, ns, domain string) (certPEM, keyPEM, caPEM []byte, 
 	now := time.Now()
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: cluster + "-test-ca"},
+		Subject:               pkix.Name{CommonName: cn + "-test-ca"},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(7 * 24 * time.Hour),
 		IsCA:                  true,
@@ -56,15 +73,9 @@ func newClusterCert(cluster, ns, domain string) (certPEM, keyPEM, caPEM []byte, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var sans []string
-	for _, svc := range []string{cluster, cluster + "-readonly"} {
-		headless := svc + "-headless." + ns + ".svc." + domain
-		sans = append(sans, svc, svc+"."+ns, svc+"."+ns+".svc", svc+"."+ns+".svc."+domain,
-			headless, "*."+headless)
-	}
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: cluster},
+		Subject:      pkix.Name{CommonName: cn},
 		DNSNames:     sans,
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(7 * 24 * time.Hour),
@@ -118,16 +129,26 @@ func fixtureClusterDomain(ctx context.Context) string {
 func createClusterTLSSecret(ctx context.Context, cluster, secretName string) {
 	certPEM, keyPEM, caPEM, err := newClusterCert(cluster, namespace, fixtureClusterDomain(ctx))
 	Expect(err).NotTo(HaveOccurred())
+	createTLSSecret(ctx, secretName, certPEM, keyPEM, caPEM)
+}
+
+// createTLSSecret writes a kubernetes.io/tls Secret secretName holding the
+// given material, replacing any previous Secret of that name.
+func createTLSSecret(ctx context.Context, secretName string, certPEM, keyPEM, caPEM []byte) {
 	// a run that failed and kept its evidence may have left the previous one
 	_ = k8sClient.CoreV1().Secrets(namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
-	_, err = k8sClient.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
+	_, err := k8sClient.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
 		Type:       corev1.SecretTypeTLS,
-		Data: map[string][]byte{
-			corev1.TLSCertKey:              certPEM,
-			corev1.TLSPrivateKeyKey:        keyPEM,
-			corev1.ServiceAccountRootCAKey: caPEM,
-		},
+		Data:       tlsSecretData(certPEM, keyPEM, caPEM),
 	}, metav1.CreateOptions{})
-	Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("create TLS Secret %s for %s", secretName, cluster))
+	Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("create TLS Secret %s", secretName))
+}
+
+func tlsSecretData(certPEM, keyPEM, caPEM []byte) map[string][]byte {
+	return map[string][]byte{
+		corev1.TLSCertKey:              certPEM,
+		corev1.TLSPrivateKeyKey:        keyPEM,
+		corev1.ServiceAccountRootCAKey: caPEM,
+	}
 }
