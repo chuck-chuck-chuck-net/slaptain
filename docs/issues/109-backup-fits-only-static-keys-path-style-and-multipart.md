@@ -67,16 +67,20 @@ the "before designing" questions this issue started with.
    The single-PUT limit is 5 GB (decimal). Multipart is allowed but needs an
    extra KMS permission per part, and does not remove the limit end to end: the
    platform's copier writes every object into the recovery account as one
-   request of at most 5 GB. A comparable directory measured 3.58 GB of LDIF and
-   0.8 GB gzipped, so one object would fit today, with no guarantee for the
-   largest directory after growth, and the failure would show only there.
+   request of at most 5 GB. Two comparable production directories measured
+   3.58 GB of LDIF / 0.79 GB gzipped, and 4.79 GB of LDIF / 1.03 GB gzipped for
+   about 6.0 million entries (about 800 bytes of LDIF per entry, gzip 4.5-4.7:1).
+   One object would fit today, with no guarantee for the largest directory after
+   growth, and the failure would show only there.
    Decided 2026-12-13:
    - the backup writes `…/<timestamp>/part-NNNN.ldif.gz`, each part at most a
      configurable size (default about 1 GiB), each uploaded as one request;
    - each part is a complete gzip stream, so the concatenated parts are a valid
      gzip file of the whole LDIF (`cat part-* | gunzip`) with no special tools;
    - a manifest is written last: part count, sizes, sha256 per part, entry
-     count. A restore refuses a set with no manifest or a checksum mismatch,
+     count, and the databases the cluster had when the backup ran, so a
+     database left out of a backup shows in the backup record itself, not only
+     when someone counts suffixes in a dump. A restore refuses a set with no manifest or a checksum mismatch,
      which also catches a backup interrupted halfway (today that is one
      truncated object, indistinguishable from a complete one);
    - each part is uploaded and deleted from staging as soon as it is written,
@@ -109,7 +113,9 @@ the "before designing" questions this issue started with.
 Not needed: pruning (the bucket expires objects itself), object tags,
 versioning or object lock handling.
 
-Still unknown: the production dump size per database.
+Sizing basis (2026-12-14): the two directories above. No better figure will
+come before the first production deployment, and with the split layout the size
+sets the part count and the staging space, not whether a backup works.
 
 Done when: a backup and a restore run against a store with credentials from a
 `credential_process` (or temporary credentials with a session token),
