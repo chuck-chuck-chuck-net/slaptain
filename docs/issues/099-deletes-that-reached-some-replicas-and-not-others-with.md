@@ -35,3 +35,24 @@ sent to the rebuilt pod.
 the serverIDs of the leftovers and its `contextCSN`. A failure there is this
 entry recurring: keep the cluster, take `slctl debug-dump` on every site
 before anything is rebuilt, and record the occurrence here.
+
+## Second occurrence (2026-12-13), and it healed
+
+Full three-site cycle on ADR-058's images (`79f7b4e`). The refill spec deleted
+its 5,001 entries; after its 5-minute window two of twelve read-write pods still
+held some, all written by serverID 002:
+
+- one pod at the second site: 336 left, `contextCSN` for 002 `…232737.157094Z`;
+- one pod at the third site: 202 left, `contextCSN` for 002 `…232736.828704Z`.
+
+Unlike the first occurrence, the two pods' `contextCSN` for 002 differed. About
+35 minutes later, with the fixture untouched, every pod at every site held none
+of the entries and reported the same `contextCSN` for 002
+(`…234811.662000Z`): the deletes arrived, late. No `slctl debug-dump` was taken
+while the divergence lasted, so the mechanism is still unobserved.
+
+What this changes: the divergence is a delay, not (or not always) a loss, in
+this occurrence. Whether the first occurrence would also have healed is
+unknown; it was rebuilt before anyone looked again. The detector's 5 minutes
+are shorter than this delay. Next time: debug-dump at once, then re-count every
+few minutes until the pods agree or an hour has passed.
