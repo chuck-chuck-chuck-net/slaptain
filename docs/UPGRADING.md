@@ -13,6 +13,41 @@ would say the same thing, it belongs here and `CHANGELOG.md` points at it.
 
 ## Unreleased
 
+### Operator upgrades stop restarting slapd; this one restarts it once (ADR-059)
+
+Until this release, every operator upgrade replaced every slapd pod of every
+cluster without a `spec.images` tag, because the default images followed the
+operator's tag. From this release on, the operator keeps the images a cluster's
+StatefulSet already runs, for the read-write and read-only fleets and for the
+mkdir, backup and restore Jobs. An operator upgrade restarts no pod, unless the
+release raises the **data-plane epoch** and says so here.
+
+**This release raises the epoch to 1**, because ADR-058's enforcement lives in
+the `slapd-init` image. Each cluster without a `spec.images` tag is rolled once
+to this release's images, as every upgrade did before. Each StatefulSet then
+carries two annotations on the object (not on the pod template, so they roll
+nothing): `ldap.chuck-chuck-chuck.net/data-plane-epoch: "1"` and
+`ldap.chuck-chuck-chuck.net/images-input`, the `spec.images` input its images
+were resolved from: `select=lmdb1.0/pure,slapd=,init=` when nothing is set, and
+the `slapd` and `init` repositories as written when you set them.
+
+What still changes the images:
+
+- **Your edit of `spec.images`.** Changing `select` or a `repository`, or
+  removing a pin, resolves the images again at the running operator's tag. A
+  `repository` alone (a mirror registry) does not pin: the cluster keeps its
+  images across operator upgrades like any other. A `tag` pins: it is used
+  exactly as written and the epoch never overrides it; with a tag on only one
+  of the two images, the other still follows the operator's tag, as before.
+- **A release that raises the epoch.** It is the only way a release changes the
+  pod template.
+
+Rolling the operator back to a release with a lower epoch restarts nothing
+either: a StatefulSet above the operator's epoch keeps its images.
+
+To see what a cluster runs:
+`kubectl get sts <name> -o jsonpath='{.metadata.annotations}{"\n"}{.spec.template.spec.containers[0].image}'`.
+
 ### On a TLS cluster, the `cn=config` admin binds over TLS only (ADR-058)
 
 With `spec.ldap.tls.enabled`, slapd refuses a plaintext bind as

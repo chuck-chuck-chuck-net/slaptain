@@ -37,7 +37,7 @@ func TestSlapdContainerProbes(t *testing.T) {
 		sc.Spec.Replication.Enabled = true
 		sc.Spec.LDAP.TLS.Enabled = true
 		sc.Spec.LDAP.TLS.SecretName = testTLSSecretName
-		tmpl := r.buildStatefulSetSpec(sc, readOnly, "").Template
+		tmpl := r.specWithFreshImages(sc, readOnly).Template
 
 		var slapd *corev1.Container
 		for i := range tmpl.Spec.Containers {
@@ -131,7 +131,7 @@ func TestSlapdContainerKeepsImageEntrypoint(t *testing.T) {
 		sc.Spec.Replicas = 1
 		sc.Spec.ReadReplicas = 1
 		found := false
-		for _, c := range r.buildStatefulSetSpec(sc, readOnly, "").Template.Spec.Containers {
+		for _, c := range r.specWithFreshImages(sc, readOnly).Template.Spec.Containers {
 			if c.Name != slapdContainerName {
 				continue
 			}

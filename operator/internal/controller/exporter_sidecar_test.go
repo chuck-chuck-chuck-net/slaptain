@@ -33,17 +33,19 @@ import (
 //     upgrading the operator onto an existing cluster rolls nothing;
 //   - it defaults to the state that adds nothing.
 //
-// The first is asserted against golden files recorded from the tree BEFORE the
-// feature existed (testdata/podtemplate-*.golden.json). A golden is the only
-// shape of this check that catches a change nobody thought to name — an
+// The first is asserted against golden files first recorded from the tree
+// BEFORE the feature existed, now the "full" case of the epoch-keyed goldens
+// (testdata/podtemplate/epoch-N, podtemplate_golden_test.go). A golden is the
+// only shape of this check that catches a change nobody thought to name — an
 // always-present volume, an annotation, a reordered env var — which is exactly
 // how every roll trigger ADR-013 retired got in.
 //
-// Regenerating the goldens is NOT how you make a red here go green. Run with
-// -update-pod-template-golden only when the template is MEANT to change for
-// every existing cluster, and say in the commit that the change rolls the fleet.
+// Regenerating the goldens is NOT how you make a red here go green: the flag
+// writes only the goldens of an epoch that has none yet, so a template change
+// needs a raise of dataPlaneEpoch (ADR-059), which says in the release that it
+// rolls the fleet.
 var updatePodTemplateGolden = flag.Bool("update-pod-template-golden", false,
-	"rewrite testdata/podtemplate-*.golden.json from the current builder (rolls every existing cluster's pods — say so in the commit)")
+	"write the missing testdata/podtemplate/epoch-<dataPlaneEpoch>/ goldens from the current builder (never rewrites an existing one)")
 
 const (
 	// testOperatorVersion is the fixture operator's release, the tag its
@@ -106,10 +108,7 @@ func goldenCluster() *ldapv1alpha1.SlapdCluster {
 }
 
 func goldenPath(readOnly bool) string {
-	if readOnly {
-		return filepath.Join("testdata", "podtemplate-readonly.golden.json")
-	}
-	return filepath.Join("testdata", "podtemplate-readwrite.golden.json")
+	return filepath.Join(podTemplateGoldenDir(dataPlaneEpoch), podTemplateGoldenFile(podTemplateGoldenFull, readOnly))
 }
 
 func marshalTemplate(t *testing.T, tmpl corev1.PodTemplateSpec) []byte {
@@ -153,22 +152,12 @@ func TestPodTemplateIsUnchangedWhileMonitoringIsOff(t *testing.T) {
 	}
 
 	for _, readOnly := range []bool{false, true} {
-		if *updatePodTemplateGolden {
-			got := marshalTemplate(t, goldenReconciler().buildStatefulSetSpec(goldenCluster(), readOnly, "").Template)
-			if err := os.MkdirAll("testdata", 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(goldenPath(readOnly), got, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("rewrote %s", goldenPath(readOnly))
-		}
 		want := readGolden(t, readOnly)
 
 		for _, v := range variants {
 			sc := goldenCluster()
 			v.set(sc)
-			got := marshalTemplate(t, goldenReconciler().buildStatefulSetSpec(sc, readOnly, "").Template)
+			got := marshalTemplate(t, goldenReconciler().specWithFreshImages(sc, readOnly).Template)
 			if !bytes.Equal(got, want) {
 				t.Errorf("readOnly=%v, %s: the pod template differs from %s — every existing cluster "+
 					"would roll on operator upgrade (ADR-013 amendment 2026-10-08).\n--- got ---\n%s",
@@ -196,11 +185,11 @@ func TestMonitoringEnabledAddsOnlyTheExporterContainer(t *testing.T) {
 
 func monitoringEnabledAddsOnlyTheExporter(t *testing.T, readOnly bool) {
 	t.Helper()
-	golden := goldenReconciler().buildStatefulSetSpec(goldenCluster(), readOnly, "").Template
+	golden := goldenReconciler().specWithFreshImages(goldenCluster(), readOnly).Template
 
 	sc := goldenCluster()
 	sc.Spec.Monitoring.Enabled = new(true)
-	got := goldenReconciler().buildStatefulSetSpec(sc, readOnly, "").Template
+	got := goldenReconciler().specWithFreshImages(sc, readOnly).Template
 
 	if n, want := len(got.Spec.Containers), len(golden.Spec.Containers)+1; n != want {
 		t.Fatalf("readOnly=%v: %d containers, want %d (slapd + exporter)", readOnly, n, want)
@@ -304,7 +293,7 @@ func TestExporterSidecarShape(t *testing.T) {
 				sc := goldenCluster()
 				sc.Spec.Monitoring.Enabled = new(true)
 				tc.set(sc)
-				tmpl := goldenReconciler().buildStatefulSetSpec(sc, readOnly, "").Template
+				tmpl := goldenReconciler().specWithFreshImages(sc, readOnly).Template
 				c := findExporter(t, tmpl, label)
 
 				// slapd is the first container (pinned by
@@ -430,7 +419,7 @@ func assertExporterSecurityContext(t *testing.T, got, slapdSec *corev1.SecurityC
 func exporterContainer(t *testing.T, r *SlapdClusterReconciler, sc *ldapv1alpha1.SlapdCluster) corev1.Container {
 	t.Helper()
 	sc.Spec.Monitoring.Enabled = new(true)
-	return findExporter(t, r.buildStatefulSetSpec(sc, false, "").Template, "exporter image")
+	return findExporter(t, r.specWithFreshImages(sc, false).Template, "exporter image")
 }
 
 // spec.images.exporter resolves like slapd and init — the repository is the
@@ -541,7 +530,7 @@ func TestExporterTemplateUnderOperatorUpgrade(t *testing.T) {
 			sc.Spec.Images.Slapd = ldapv1alpha1.SlapdImageConfig{Repository: "registry.example/slaptain/slapd", Tag: testOperatorVersion}
 			sc.Spec.Images.Init = ldapv1alpha1.SlapdImageConfig{Repository: "registry.example/slaptain/slapd-init", Tag: testOperatorVersion}
 		}
-		return r.buildStatefulSetSpec(sc, false, "").Template
+		return r.specWithFreshImages(sc, false).Template
 	}
 	const before, after = goldenOperatorImage, "registry.example/slaptain/operator:1.3.0"
 

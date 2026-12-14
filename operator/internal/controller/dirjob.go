@@ -113,7 +113,7 @@ func (r *SlapdDatabaseReconciler) ensureDatabaseDirs(
 	err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, job)
 	switch {
 	case apierrors.IsNotFound(err):
-		built, buildErr := r.buildDirJob(sc, podName, name, paths, readOnly)
+		built, buildErr := r.buildDirJob(ctx, sc, podName, name, paths, readOnly)
 		if buildErr != nil {
 			return buildErr
 		}
@@ -190,19 +190,22 @@ func dirJobName(podName string, paths []string) string {
 // into the command rather than read from the ConfigMap, because a Job is built
 // fresh every time and has no pod template to keep stable.
 func (r *SlapdDatabaseReconciler) buildDirJob(
+	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
 	podName, jobName string,
 	paths []string,
 	readOnly bool,
 ) (*batchv1.Job, error) {
 	// The mkdir Job runs the slapd-init image against the cluster's own data
-	// PVC, so it takes the cluster's selector like every other data-plane
-	// image — a Job on the wrong side of the LMDB format break could not open
-	// what it was pointed at (ADR-040; ADR-021's matched pair).
-	initImage, err := dataPlaneImage(sc, componentSlapdInit, r.OperatorImage, r.DefaultImageTag)
+	// PVC, so it takes the image the cluster runs — a Job on the wrong side of
+	// the LMDB format break could not open what it was pointed at (ADR-040;
+	// ADR-021's matched pair), and the operator's current default is not what
+	// the cluster runs after an upgrade (ADR-059).
+	images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
 	if err != nil {
 		return nil, err
 	}
+	initImage := images.Images.Init
 	quoted := make([]string, 0, len(paths))
 	for _, p := range paths {
 		quoted = append(quoted, "'"+p+"'")

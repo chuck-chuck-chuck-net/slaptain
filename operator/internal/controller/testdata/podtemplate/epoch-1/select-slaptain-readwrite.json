@@ -1,0 +1,210 @@
+{
+  "metadata": {
+    "labels": {
+      "app.kubernetes.io/instance": "slapd",
+      "app.kubernetes.io/managed-by": "slaptain",
+      "app.kubernetes.io/name": "slapd",
+      "ldap.chuck-chuck-chuck.net/cluster": "slapd"
+    }
+  },
+  "spec": {
+    "volumes": [
+      {
+        "name": "run",
+        "emptyDir": {}
+      },
+      {
+        "name": "tmp",
+        "emptyDir": {}
+      },
+      {
+        "name": "database-dirs",
+        "configMap": {
+          "name": "slapd-database-dirs",
+          "optional": true
+        }
+      }
+    ],
+    "initContainers": [
+      {
+        "name": "init",
+        "image": "registry.example/slaptain/slapd-init:1.2.3-ol2.7.2-slaptain",
+        "env": [
+          {
+            "name": "LDAP_ROOT_PW",
+            "valueFrom": {
+              "secretKeyRef": {
+                "name": "slapd-config-password",
+                "key": "root-password"
+              }
+            }
+          },
+          {
+            "name": "LDAP_TLS_ENABLED",
+            "value": "false"
+          },
+          {
+            "name": "CONFIG_DIR",
+            "value": "/config"
+          },
+          {
+            "name": "DATA_DIR",
+            "value": "/data"
+          },
+          {
+            "name": "ACCESSLOG_DIR",
+            "value": "/accesslog"
+          },
+          {
+            "name": "DATABASE_DIRS_PATH",
+            "value": "/etc/slaptain/database-dirs"
+          },
+          {
+            "name": "LDAP_REPLICATION_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "LDAP_SERVER_ID_BASE",
+            "value": "0"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "config",
+            "mountPath": "/config"
+          },
+          {
+            "name": "data",
+            "mountPath": "/data"
+          },
+          {
+            "name": "tmp",
+            "mountPath": "/tmp"
+          },
+          {
+            "name": "database-dirs",
+            "readOnly": true,
+            "mountPath": "/etc/slaptain/database-dirs"
+          },
+          {
+            "name": "accesslog",
+            "mountPath": "/accesslog"
+          }
+        ],
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "readOnlyRootFilesystem": true,
+          "allowPrivilegeEscalation": false
+        }
+      }
+    ],
+    "containers": [
+      {
+        "name": "slapd",
+        "image": "registry.example/slaptain/slapd:1.2.3-ol2.7.2-slaptain",
+        "args": [
+          "-h",
+          "ldap://:1024/ ldaps://:1025/ ldapi://%2frun%2fopenldap%2fslapd.ldapi",
+          "-d",
+          "16640",
+          "-F",
+          "/config/slapd.d"
+        ],
+        "ports": [
+          {
+            "name": "ldap",
+            "containerPort": 1024,
+            "protocol": "TCP"
+          },
+          {
+            "name": "ldaps",
+            "containerPort": 1025,
+            "protocol": "TCP"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "config",
+            "mountPath": "/config"
+          },
+          {
+            "name": "data",
+            "mountPath": "/data"
+          },
+          {
+            "name": "run",
+            "mountPath": "/run/openldap"
+          },
+          {
+            "name": "accesslog",
+            "mountPath": "/accesslog"
+          }
+        ],
+        "readinessProbe": {
+          "exec": {
+            "command": [
+              "/usr/bin/ldapwhoami",
+              "-x",
+              "-H",
+              "ldap://localhost:1024"
+            ]
+          },
+          "timeoutSeconds": 5,
+          "periodSeconds": 10,
+          "successThreshold": 1,
+          "failureThreshold": 6
+        },
+        "startupProbe": {
+          "exec": {
+            "command": [
+              "/usr/bin/ldapwhoami",
+              "-x",
+              "-H",
+              "ldap://localhost:1024"
+            ]
+          },
+          "timeoutSeconds": 5,
+          "periodSeconds": 5,
+          "failureThreshold": 60
+        },
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "readOnlyRootFilesystem": true,
+          "allowPrivilegeEscalation": false
+        }
+      }
+    ],
+    "securityContext": {
+      "runAsUser": 1024,
+      "runAsGroup": 1024,
+      "runAsNonRoot": true,
+      "fsGroup": 1024,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "topologySpreadConstraints": [
+      {
+        "maxSkew": 1,
+        "topologyKey": "kubernetes.io/hostname",
+        "whenUnsatisfiable": "ScheduleAnyway",
+        "labelSelector": {
+          "matchLabels": {
+            "app.kubernetes.io/instance": "slapd",
+            "app.kubernetes.io/name": "slapd"
+          }
+        }
+      }
+    ]
+  }
+}

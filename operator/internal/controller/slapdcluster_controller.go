@@ -772,22 +772,23 @@ func (r *SlapdClusterReconciler) clusterIPService(sc *ldapv1alpha1.SlapdCluster)
 
 // reconcileStatefulSet applies the StatefulSet via SSA.
 func (r *SlapdClusterReconciler) reconcileStatefulSet(ctx context.Context, sc *ldapv1alpha1.SlapdCluster) error {
-	// The selector is validated once per pass by the gate in Reconcile, which
-	// withholds the StatefulSet rather than letting an unresolvable selector
-	// reach a pod (ADR-040 decision 5: detect to refuse, not to choose). Asking
-	// again here is belt-and-braces and costs a map lookup; what it buys is that
-	// this function cannot be moved in front of the gate and quietly start
-	// guessing a build.
-	tagSuffix, err := imageTagSuffixForSelector(sc.Spec.Images.Select)
+	// The images this StatefulSet already runs are kept unless the user
+	// changed spec.images or this operator raised the data-plane epoch
+	// (ADR-059); the decision travels as two annotations on the StatefulSet
+	// object — never the pod template, so writing them rolls nothing. An
+	// unresolvable selector is refused here rather than guessed (ADR-040
+	// decision 5: detect to refuse, not to choose).
+	images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
 	if err != nil {
 		return err
 	}
 	sts := &appsv1.StatefulSet{
 		APIVersion: apiVersionAppsV1, Kind: kindStatefulSet,
-		Name:      sc.Name,
-		Namespace: sc.Namespace,
-		Labels:    withOperatorLabels(sc.Name, nil),
-		Spec:      r.buildStatefulSetSpec(sc, false, tagSuffix),
+		Name:        sc.Name,
+		Namespace:   sc.Namespace,
+		Labels:      withOperatorLabels(sc.Name, nil),
+		Annotations: images.annotations(),
+		Spec:        r.buildStatefulSetSpec(sc, false, images.Images),
 	}
 	if err := controllerutil.SetControllerReference(sc, sts, r.Scheme); err != nil {
 		return err
@@ -972,16 +973,19 @@ func (r *SlapdClusterReconciler) reconcileReadOnlyStatefulSet(ctx context.Contex
 	if sc.Spec.ReadReplicas == 0 {
 		return nil
 	}
-	tagSuffix, err := imageTagSuffixForSelector(sc.Spec.Images.Select)
+	// The read-only fleet runs what the read-write fleet runs (ADR-059): the
+	// read-write StatefulSet is the cluster's record, this one only copies it.
+	images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
 	if err != nil {
 		return err
 	}
 	sts := &appsv1.StatefulSet{
 		APIVersion: apiVersionAppsV1, Kind: kindStatefulSet,
-		Name:      sc.Name + "-readonly",
-		Namespace: sc.Namespace,
-		Labels:    withOperatorLabels(sc.Name, nil),
-		Spec:      r.buildStatefulSetSpec(sc, true, tagSuffix),
+		Name:        sc.Name + "-readonly",
+		Namespace:   sc.Namespace,
+		Labels:      withOperatorLabels(sc.Name, nil),
+		Annotations: images.annotations(),
+		Spec:        r.buildStatefulSetSpec(sc, true, images.Images),
 	}
 	if err := controllerutil.SetControllerReference(sc, sts, r.Scheme); err != nil {
 		return err
@@ -1000,7 +1004,7 @@ func (r *SlapdClusterReconciler) reconcileReadOnlyStatefulSet(ctx context.Contex
 // With the multi-resource architecture (ADR-004), the init container only sets up
 // cn=config infrastructure (modules, TLS). Data databases, schemas, ACLs, and
 // replication are managed by SlapdDatabase and SlapdSchema controllers.
-func (r *SlapdClusterReconciler) buildStatefulSetSpec(sc *ldapv1alpha1.SlapdCluster, readOnly bool, tagSuffix string) appsv1.StatefulSetSpec {
+func (r *SlapdClusterReconciler) buildStatefulSetSpec(sc *ldapv1alpha1.SlapdCluster, readOnly bool, images dataPlaneImages) appsv1.StatefulSetSpec {
 	var podLabels map[string]string
 	var replicas int32
 	var serviceName string
@@ -1297,9 +1301,6 @@ func (r *SlapdClusterReconciler) buildStatefulSetSpec(sc *ldapv1alpha1.SlapdClus
 		})
 	}
 
-	initImage := resolveImageRefSelected(sc.Spec.Images.Init,
-		defaultDataPlaneRepo(r.OperatorImage, componentSlapdInit), r.DefaultImageTag, tagSuffix)
-
 	// Init container hardening for PSA "restricted". readOnlyRootFilesystem is
 	// enabled because bootstrap.sh's $TMP_CONF=/tmp/slapd.conf write target is
 	// backed by the "tmp" emptyDir volume mounted at /tmp above.
@@ -1314,8 +1315,8 @@ func (r *SlapdClusterReconciler) buildStatefulSetSpec(sc *ldapv1alpha1.SlapdClus
 	}
 
 	initContainer := corev1.Container{
-		Name:            "init",
-		Image:           initImage,
+		Name:            initContainerName,
+		Image:           images.Init,
 		ImagePullPolicy: sc.Spec.Images.Init.PullPolicy,
 		Env:             initEnv,
 		VolumeMounts:    initMounts,
@@ -1368,12 +1369,9 @@ func (r *SlapdClusterReconciler) buildStatefulSetSpec(sc *ldapv1alpha1.SlapdClus
 		},
 	}
 
-	mainImage := resolveImageRefSelected(sc.Spec.Images.Slapd,
-		defaultDataPlaneRepo(r.OperatorImage, componentSlapd), r.DefaultImageTag, tagSuffix)
-
 	mainContainer := corev1.Container{
 		Name:            slapdContainerName,
-		Image:           mainImage,
+		Image:           images.Slapd,
 		ImagePullPolicy: sc.Spec.Images.Slapd.PullPolicy,
 		// Args only, never Command: the image ENTRYPOINT is slapd-launcher, and a
 		// Command would start slapd with the node's open-file limit (ADR-048).

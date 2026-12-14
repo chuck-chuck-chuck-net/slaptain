@@ -3,7 +3,7 @@
 **Status:** Proposed
 **Date:** 2026-12-14
 
-## Decision as it stands (2026-12-14)
+## Decision as it stands (2026-12-14, amended)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -24,8 +24,14 @@ reasons and the history.
 - **Every release that does not raise the epoch renders byte-identical pod
   templates**, guarded by a golden-template unit test that fails on any change
   to the rendered template unless the epoch changed with it.
-- **`spec.images` set by the user is never changed by the operator**, epoch or
-  not. Image upgrades there are the user's edit, as today.
+- **A tag pins; a repository does not** (amendment 2026-12-14). A cluster with a
+  `tag` on slapd or init resolves from spec as before, untouched by the epoch. A
+  cluster that only names repositories (a mirror registry) is defaulted: it keeps
+  its images across operator upgrades like any other. The images' input (the
+  normalised `select` and both repositories) is recorded in a second
+  StatefulSet annotation, `images-input`; when the user changes it, or removes a
+  pin, the images resolve fresh. An operator rolled back below a StatefulSet's
+  epoch keeps that StatefulSet's images.
 - **No compatibility window for older images.** A release whose operator needs
   newer images raises the epoch; it does not carry code for the images it
   replaces. This is pre-1.0 policy (ADR-035 R2) and is revisited when leaving
@@ -37,7 +43,9 @@ reasons and the history.
   (fights GitOps); comparing image tags to decide (`sha-<hash>` tags have no
   order, and "this release must restart" is a decision, not a derivation); a
   compatibility window now.
-- **Status:** Proposed. Nothing built.
+- **Status:** Proposed. M1 built (the decision, both annotations, every
+  StatefulSet and Job routed through it, epoch-keyed golden templates); e2e
+  pending.
 - **Open:** whether to report, on a cluster with `spec.images` set, that the
   operator's epoch has moved past what it knows the images to be; nothing
   records that relation today, so nothing is reported.
@@ -141,3 +149,36 @@ the operator converges `cn=config`, which reaches running pods over the network
 - ADR-041, docs/issues/110 — the format check that makes a bad roll legible.
 - ADR-058 — the first epoch raise.
 - docs/issues/045, docs/issues/065.
+
+## Amendment 2026-12-14: what the build decided
+
+**A user edit has to be told apart from an operator upgrade.** `spec.images.select`
+(storage format, flavour) and a repository change the images without a tag. The
+operator records the input that produced the current images in a second
+annotation, `ldap.chuck-chuck-chuck.net/images-input`, readable, for example
+`select=lmdb1.0/pure,slapd=,init=`, on the StatefulSet object only. A recorded
+input that differs from the current one is an edit and resolves fresh; so does a
+removed pin, which left no recorded input. Considered and rejected: inferring the
+previous selection from the running tag's suffix, which needs no annotation but
+cannot see a removed pin and depends on the suffix table staying parseable.
+
+**A tag pins, a repository does not.** Decision 4 above said "tag, repository, or
+a select the user changes". Read literally, a cluster naming only a mirror
+registry would follow the operator's tag and restart on every upgrade, which is
+what this ADR exists to stop. Only a tag pins; repositories are part of the
+recorded input.
+
+**An operator rolled back keeps the higher epoch's images**, and a re-upgrade
+rolls nothing either. A user edit made meanwhile still takes effect, at the older
+operator's defaults (ADR-024: a field is never ignored).
+
+**The read-write StatefulSet is the record.** Two consequences follow: a manual
+`kubectl edit` of a defaulted StatefulSet's image is kept, where server-side
+apply used to revert it; and a move of the operator's own image repository does
+not move defaulted clusters until the next epoch raise.
+
+**Goldens.** The pod-template goldens live under `testdata/podtemplate/epoch-<N>/`;
+the update flag writes only missing files, so changing a template means a new
+epoch directory. The exporter sidecar's default version is part of the template,
+so moving it needs an epoch raise as well.
+

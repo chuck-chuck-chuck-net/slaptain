@@ -203,7 +203,7 @@ func TestPlacementMovesOnlyThePlacementFields(t *testing.T) {
 
 func placementMovesOnlyThePlacementFields(t *testing.T, readOnly bool) {
 	t.Helper()
-	baseline := goldenReconciler().buildStatefulSetSpec(goldenCluster(), readOnly, "").Template
+	baseline := goldenReconciler().specWithFreshImages(goldenCluster(), readOnly).Template
 
 	nodeAffinity := &corev1.NodeAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
@@ -238,7 +238,7 @@ func placementMovesOnlyThePlacementFields(t *testing.T, readOnly bool) {
 		Tolerations:               tolerations,
 		PriorityClassName:         "slaptain-critical",
 	}
-	got := goldenReconciler().buildStatefulSetSpec(sc, readOnly, "").Template
+	got := goldenReconciler().specWithFreshImages(sc, readOnly).Template
 
 	// Every field arrives verbatim — a pass-through that quietly rewrote its
 	// input would be the one failure nobody reads the CRD for.
