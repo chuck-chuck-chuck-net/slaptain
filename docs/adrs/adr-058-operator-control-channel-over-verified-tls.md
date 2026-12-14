@@ -3,7 +3,7 @@
 **Status:** Proposed
 **Date:** 2026-12-13
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-14)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -41,8 +41,14 @@ reasons and the history.
   reaches `cn=config` over `ldaps`; `slctl inspect`/`debug` and the e2e suite
   use StartTLS on 1024, required by the cluster's spec and never continued in
   plaintext when it fails.
-- **Status:** Proposed. M1 built (dial helper, condition, call sites);
-  enforcement and e2e pending.
+- **A rejected certificate is reported on `ControlChannelEncrypted`**
+  (amendment 2026-12-14): `False`, reason `CertificateRejected`, the pod, the
+  server name and the x509 reason in the message; back to `True/VerifiedTLS` on
+  the next verified dial. Only the SlapdCluster controller's own dials feed it;
+  other controllers report a failed dial where they always did.
+- **Status:** Proposed. Built: dial helper, condition, call sites, enforcement,
+  the rejection report; e2e green for the verified channel, the refused
+  plaintext bind, and a certificate without the client Service name.
 - **Open:** the plaintext `credentials=` stored in
   `cn=config` (ADR-027 option C) is untouched.
 - **Related:** ADR-007, ADR-027, ADR-029, ADR-002, docs/issues/064.
@@ -280,4 +286,43 @@ StartTLS that fails must not continue in clear; these clients decide from the
 cluster's `spec.ldap.tls.enabled`, not from what the server advertises, and a
 failed StartTLS fails the bind. They verify no certificate either way
 (`docs/TLS.md`), so `ldaps` would add nothing over StartTLS for them.
+
+## Amendment 2026-12-14: a rejected certificate has one place to be seen
+
+Decision point 2 said a failed verification is reported "on the condition the
+call site already reports to". In practice that was whichever step dialled
+first, and `ControlChannelEncrypted` kept reading `True/VerifiedTLS`, a posture
+claim, while every dial was being rejected: the e2e spec for a certificate
+without the client Service name saw exactly that against the code before this
+amendment.
+
+**Decision.** The condition named for the channel reports it. A dial that fails
+certificate verification (`tls.CertificateVerificationError`, classified with
+`errors.As`, never by message text) sets `ControlChannelEncrypted=False`, reason
+`CertificateRejected`, with the pod, the server name and the x509 reason. A
+rejection in a pass wins over another pod that verified; a pass that dialled
+nothing keeps a rejection already reported; the next verified dial restores
+`True/VerifiedTLS`. The message is stable across passes (an expiry's
+time-dependent x509 text is replaced by the certificate's validity window), so
+a rejected cluster writes its status once, not every pass. While rejected, a
+standalone cluster is requeued on the regular 60 s tick, because the TLS Secret
+is not watched and a corrected `ca.crt` would otherwise go unnoticed.
+
+**Scope.** Only the SlapdCluster controller's own dials (the per-pod tunables
+convergence) feed the condition. SlapdDatabase, SlapdSchema and backup dials
+report where they did before. Before the first dial the condition still reads
+`True/VerifiedTLS`, the posture; a third "not yet dialled" state was not worth
+its cost.
+
+**Recovery.** slapd reads its certificate at start: after correcting the
+Secret, the pods restart one at a time (`docs/TLS.md`), and the condition
+follows on the next pass.
+
+**Verification.** Unit: the verdict and the classification against real TLS
+handshakes (wrong name, unknown CA, expired), red against a stub; the message's
+stability proven by a mutation. e2e `control-channel-cert`: red against the
+previous operator (the condition never left `VerifiedTLS`); green on a lab
+cluster: rejected within seconds, no status write for 75 s while rejected, no
+plaintext config bind in slapd's log, recovered after a correct certificate and
+a pod restart.
 
