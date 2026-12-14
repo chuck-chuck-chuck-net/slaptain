@@ -44,8 +44,9 @@ reasons and the history.
   order, and "this release must restart" is a decision, not a derivation); a
   compatibility window now.
 - **Status:** Proposed. M1 built (the decision, both annotations, every
-  StatefulSet and Job routed through it, epoch-keyed golden templates); e2e
-  pending.
+  StatefulSet and Job routed through it, epoch-keyed golden templates); M2,
+  the e2e `operator-upgrade`, green on a lab cluster 2026-12-14. Raising the
+  epoch is covered by unit tests only.
 - **Open:** whether to report, on a cluster with `spec.images` set, that the
   operator's epoch has moved past what it knows the images to be; nothing
   records that relation today, so nothing is reported.
