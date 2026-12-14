@@ -3,15 +3,26 @@
 **Status:** Accepted (impl + e2e green on t3e 2026-06-09)
 **Date:** 2026-06-08
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-14)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
 
 - **A backup is a logical `slapcat` LDIF of one database's data DIT, gzipped to S3.** Never
   `cn=config`, which the CRs rebuild. `SlapdBackup` (on demand) and `SlapdScheduledBackup`
-  (cron, `retention{maxCount,maxAge}`) share one `storage.s3` struct; credentials are Secret
-  references.
+  (cron, `retention{maxCount,maxAge}`) share one `storage.s3` struct.
+- **A backup is a set, not an object** (amendment 2026-12-14, proposed):
+  `<prefix>/<cluster>/<database>/<timestamp>/part-NNNN.ldif.gz`, each part a complete gzip
+  stream of at most `partSize` (default 1Gi) uploaded in one request, and `manifest.json`
+  written last (parts with size and sha256, entry count, LDIF bytes, source pod and
+  `contextCSN`, the cluster's databases). A restore refuses a set without a manifest or with a
+  damaged part; a single-object backup from before still restores, reported unverified.
+- **Credentials have a source** (`credentialsSource`, amendment 2026-12-14): `secret` (default,
+  today's static keys; covers any S3 store, OCI's customer secret keys included), `aws` (the AWS
+  SDK default chain: IRSA, EKS Pod Identity), `huawei-cce-pod-identity` (a built-in provider
+  for that endpoint's POST dialect). `credentialsSecretName` is required only for `secret`. The
+  Jobs take a user-named ServiceAccount and extra pod labels and annotations. `addressing`
+  (`path` default, `virtual`) and server-side encryption (`kms` with a key id) are fields.
 - **The executor is a co-located Job** (required PodAffinity to the source pod, `podAffinity`
   escape hatch): `slapcat` in an init container to an `emptyDir`, upload by the operator
   image. Every Job is reaped (ADR-018).
@@ -22,7 +33,8 @@ reasons and the history.
 - **Restore has two triggers and one machine:** `SlapdDatabase.spec.bootstrapFrom` (one-shot,
   exclusive with `seed`) and the imperative `SlapdRestore`, driven by the SlapdCluster
   controller. Preflight first with the cluster up (artifact reachable, decompresses, suffix
-  entry restorable, no glue); then scale to 0, wipe and offline `slapadd` into every RW and RO
+  entry restorable, no glue, and since 2026-12-14 the manifest and every checksum), run in a
+  Job, never in the operator pod, so the operator needs no access to the bucket; then scale to 0, wipe and offline `slapadd` into every RW and RO
   pod, scale back up. The scale-to-0 is a deliberate cluster-wide interruption.
 - **On a mesh member, `SlapdRestore` is a local re-seed, not a rollback:** peers replay newer
   changes. A replicated rollback is a mesh-wide human runbook (`docs/BACKUP.md`); the operator
@@ -34,9 +46,11 @@ reasons and the history.
   diff-apply; refusing restore with external peers.
 - **Status:** implemented; e2e green (single site, standalone `SlapdRestore` rollback); the
   replicated single-site rollback is verified manually only.
-- **Open:** opt-in `requireConverged` (designed, deferred); online `ldapadd` restore; source
-  metadata on the S3 object; VolumeSnapshot, PITR, GCS/Azure, IRSA; cross-site restore
-  orchestration (undecided).
+- **Open:** opt-in `requireConverged` (designed, deferred); online `ldapadd` restore;
+  VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
+  API on enhanced clusters: a second backend); whether any store rejects the SDK's default
+  request checksums; cross-site restore orchestration (undecided). The 2026-12-14 amendment is
+  proposed, not built.
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
   ADR-026, ADR-027.
 
@@ -1058,3 +1072,74 @@ with the target's password.
   `replidentity.go:90`). The legacy entry is neither created nor granted.
 - Amendment 2026-06-09, the replication-password check on `cn=replication`: removed by the
   2026-12-01 amendment above; that text is history.
+
+## Amendment 2026-12-14: backup sets, credential sources, preflight in a Job
+
+Proposed; nothing built. docs/issues/109 holds the requirements and their sources.
+
+**Why.** A first production target and two other platforms showed four limits of the decision
+above: credentials only as static keys from a Secret; path-style addressing forced; the SDK's
+multipart upload, which a KMS-encrypted bucket accepts only with an extra decrypt permission per
+part and which a downstream copier writing single requests of at most 5 GB cannot pass on; and
+one gzip object per database, which leaves an interrupted backup indistinguishable from a
+complete one. Two comparable production directories measured 0.79 and 1.03 GB gzipped, the
+larger about 6.0 million entries in 4.79 GB of LDIF.
+
+**Decision 1: a backup is a set of bounded parts and a manifest, by default.** The init
+container runs `slapcat | gzip` as today, but cuts the stream into parts: each part a complete
+gzip member of at most `storage.s3.partSize` (default `1Gi`), so the concatenated parts are a
+valid gzip file of the whole LDIF. The main container uploads each part with one `PutObject`,
+then `manifest.json`: format version, cluster, database, suffix, timestamp, source pod,
+`sourceContextCSN`, the cluster's databases at the time, entry count, LDIF bytes, and per part
+its name, size and sha256. Written last, the manifest marks the set complete; the status records
+its key. A one-part set costs one extra object. The order stays sequential (dump, then upload),
+so the staging `emptyDir` holds the whole compressed dump, about 1 GB at the largest size
+measured; `storage.s3.stagingSizeLimit` bounds it when set. Uploading while dumping would save
+that space at the cost of two concurrently running containers; rejected.
+
+**Decision 2: restore verifies.** The preflight downloads the manifest and every part and checks
+sizes and checksums before anything is scaled down; each `slapadd` Job checks them again as it
+reads. A set without a manifest, or with a part missing or damaged, is refused with the part
+named. A single-object backup (the layout before this amendment) restores as before and the
+restore's status says it was not verified.
+
+**Decision 3: the preflight runs in a Job.** It ran in the operator pod, which therefore needed
+the store's credentials and network path. A short Job with the restore's storage settings, its
+ServiceAccount and pod labels runs it instead, and reports through its termination message. The
+operator talks to the store nowhere.
+
+**Decision 4: credentials have a source.**
+- `secret` (default): static keys from `credentialsSecretName`, today's behaviour. This is also
+  how OCI's S3-compatible API is used: it accepts only customer secret keys.
+- `aws`: the AWS SDK's default chain, which covers IRSA and EKS Pod Identity. No Secret.
+- `huawei-cce-pod-identity`: a built-in `aws.CredentialsProvider` that sends `POST {}` to
+  `HC_CONTAINER_CREDENTIALS_FULL_URI` with `Authorization: <token file content>` and maps
+  `credentials.{accessKeyId,secretAccessKey,securityToken,expiration}`; wrapped in the SDK's
+  `aws.CredentialsCache`, with retry and backoff on HTTP 5xx and throttling. The stock SDK's
+  container provider cannot read that endpoint (it sends `GET` and expects AWS's field names).
+Every source logs the principal it obtained at Job start (access key id prefix and expiry, never
+a secret), so a wrong identity, such as a node-level grant answering first, is visible.
+`storage.s3.serviceAccountName`, `podLabels` and `podAnnotations` reach every Job that talks to
+the store (backup, preflight, restore), which is what pod-identity schemes bind to.
+
+**Decision 5: addressing and encryption are settings.** `addressing: path` (default, today) or
+`virtual`; some stores require one, some refuse the other (a regional endpoint refusing
+path-style with a `403` that reads like a credentials error; an S3-compatible endpoint whose
+certificate does not cover bucket subdomains). `serverSideEncryption: {mode: kms, kmsKeyID}`
+sends the KMS headers; unset sends none, as today.
+
+**Decision 6: retention deletes whole sets, manifest first**, so a half-deleted set can never
+pass as complete. A bucket lifecycle rule expiring objects by age needs nothing from slaptain:
+the manifest, written last, expires last, and a set that lost parts fails verification.
+
+**Defaults and compatibility.** The layout change is the default; everything else is opt-in and
+unset is byte-identical to today. Readers of the bucket other than slaptain see the new layout;
+`docs/UPGRADING.md` says so.
+
+**Verification.** Unit, red first: the part cutter (every part within `partSize`; the concatenated
+parts decompress to the original LDIF), the manifest, verification refusing a
+missing manifest and a damaged part, the provider against a fake endpoint (POST, header, field
+mapping, retry on 500, expiry parsing). e2e against versitygw: a multi-part backup (a small
+`partSize`), its restore, a damaged part refused, a single-object backup still restored, virtual
+addressing.
+

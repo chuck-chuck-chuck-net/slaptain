@@ -83,8 +83,10 @@ the "before designing" questions this issue started with.
      when someone counts suffixes in a dump. A restore refuses a set with no manifest or a checksum mismatch,
      which also catches a backup interrupted halfway (today that is one
      truncated object, indistinguishable from a complete one);
-   - each part is uploaded and deleted from staging as soon as it is written,
-     so the staging volume needs about one part of space, not the whole dump;
+   - dump and upload stay sequential, so staging holds the whole compressed
+     dump (about 1 GB at the largest size measured), bounded by an optional
+     size limit (decided 2026-12-14; uploading while dumping would need two
+     concurrently running containers);
    - **the split form is the default**, a dump that fits in one part included:
      a one-part set costs one manifest object, and it brings what no backup
      has today. A backup records only its path and `sizeBytes` in its status:
@@ -124,3 +126,20 @@ refuses a set with a missing manifest or a damaged part, red first; a restore of
 a single-object backup still works and reports itself as unverified; e2e covers the addressing switch and the
 split layout against versitygw; `docs/BACKUP.md` describes all of it and the
 layout contract.
+
+## Decided 2026-12-14: the ADR-014 amendment
+
+The amendment "backup sets, credential sources, preflight in a Job" (proposed)
+turns the requirements above into a design. Beyond them it decides:
+
+- **Credential sources**, one field: `secret` (static keys, the default; also
+  how OCI's S3-compatible API is used, since it accepts only customer secret
+  keys), `aws` (the SDK's default chain: IRSA, EKS Pod Identity) and
+  `huawei-cce-pod-identity` (a built-in provider for that endpoint's dialect,
+  which the stock SDK cannot read). Keyless OCI would need OCI's native API on
+  enhanced clusters: open.
+- **The restore preflight runs in a Job**, not in the operator pod, so only the
+  backup and restore Jobs need the store's credentials and network path.
+- **Addressing** stays path-style by default: one store refuses path-style,
+  another's certificate does not cover bucket subdomains, so it is a setting.
+

@@ -185,7 +185,7 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-011: slaptain ships a hot-migration contract (syncMode plain/delta, serverIDBase, foreignServerIDs), never a schedule; stages are user actions
 - ADR-012: the seed is written once, by one founder site, and never re-created; a wipe deletes CR and PVCs together, lost pods refill by syncrepl behind ADR-036
 - ADR-013: no pod-template roll as a side effect: database add/remove via a ConfigMap plus per-pod mkdir Jobs; persistent storage is required
-- ADR-014: slapcat→gzip→S3 via a co-located Job; restore = preflight, then scale to 0 and slapadd into every pod; a backup always runs and records its source
+- ADR-014: slapcat→gzip→S3 via a co-located Job; restore = preflight, then scale to 0 and slapadd into every pod; a backup always runs and records its source; proposed: parts + manifest, credential sources, preflight in a Job
 - ADR-015: the operator resolves the cluster DNS domain once (CLUSTER_DOMAIN, then resolv.conf, then cluster.local) and never hardcodes one
 - ADR-016: cross-site syncrepl defaults to remote primary pod IPs (pod-routed); multus is inferred when multusNetwork is set
 - ADR-017: olcServerID is a bare integer serverIDBase+ordinal+1 per RW pod, set at boot and never changed on a live pod
