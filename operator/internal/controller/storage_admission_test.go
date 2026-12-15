@@ -68,8 +68,6 @@ var _ = Describe("storage.s3 credential source, identity, addressing and encrypt
 		Entry("virtual addressing and KMS with a key id", ldapv1alpha1.S3StorageSpec{
 			CredentialsSecretName: "s3", Addressing: addrVirtual,
 			ServerSideEncryption: &ldapv1alpha1.S3ServerSideEncryption{Mode: sseKMS, KMSKeyID: "key-1"}}),
-		Entry("KMS without a key id", ldapv1alpha1.S3StorageSpec{
-			CredentialsSecretName: "s3", ServerSideEncryption: &ldapv1alpha1.S3ServerSideEncryption{Mode: sseKMS}}),
 	)
 
 	DescribeTable("refuses",
@@ -93,6 +91,10 @@ var _ = Describe("storage.s3 credential source, identity, addressing and encrypt
 			"addressing"),
 		Entry("an unknown encryption mode", ldapv1alpha1.S3StorageSpec{CredentialsSecretName: "s3",
 			ServerSideEncryption: &ldapv1alpha1.S3ServerSideEncryption{Mode: "AES256"}}, "mode"),
+		// Without a key id the store picks the key, and AWS S3 and OBS both pick
+		// their platform key, not the bucket's default (measured 2026-12-15).
+		Entry("KMS without a key id", ldapv1alpha1.S3StorageSpec{CredentialsSecretName: "s3",
+			ServerSideEncryption: &ldapv1alpha1.S3ServerSideEncryption{Mode: sseKMS}}, "kmsKeyID"),
 		Entry("a pod label the operator owns", ldapv1alpha1.S3StorageSpec{CredentialsSecretName: "s3",
 			PodLabels: map[string]string{"app.kubernetes.io/component": labelMine}}, "podLabels may not set"),
 		Entry("a pod label under the operator's prefix", ldapv1alpha1.S3StorageSpec{CredentialsSecretName: "s3",

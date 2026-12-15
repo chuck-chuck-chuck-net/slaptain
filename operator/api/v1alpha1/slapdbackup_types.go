@@ -118,11 +118,13 @@ type S3ServerSideEncryption struct {
 	// +required
 	Mode string `json:"mode"`
 	// kmsKeyID is sent as x-amz-server-side-encryption-aws-kms-key-id, as
-	// given. Unset sends no key id, and the store chooses the key: AWS S3
-	// then uses the AWS-managed key aws/s3, not the bucket's default key. For
-	// the bucket's default, leave serverSideEncryption unset instead.
-	// +optional
-	KMSKeyID string `json:"kmsKeyID,omitempty"`
+	// given. Required: without a key id the store chooses the key, and AWS S3
+	// and Huawei OBS both choose their platform's managed key, not the
+	// bucket's default key. For the bucket's default, leave
+	// serverSideEncryption unset instead.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	KMSKeyID string `json:"kmsKeyID"`
 }
 
 // SlapdBackupPhase represents the lifecycle phase of a backup.

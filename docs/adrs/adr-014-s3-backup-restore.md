@@ -1227,12 +1227,13 @@ no allowed sites) enforces it.
 - **Unset addressing keeps what it did before**: path-style for a configured
   endpoint, the SDK's virtual-hosted style for AWS S3. Decision 5's "path
   default" holds for custom endpoints; `path` set explicitly forces it everywhere.
-- **`kmsKeyID` is optional**: without it `aws:kms` is sent and the store picks
-  the key. On AWS S3 that is the AWS-managed `aws/s3`, not the bucket's default
-  key (measured: a bucket defaulting to a customer managed key got `aws/s3`
-  objects), so the bucket's default needs `serverSideEncryption` unset. Whether
-  `mode: kms` should require the key id is open until a store that wants the
-  bare header has been measured. Only `PutObject` carries the headers.
+- **`kmsKeyID` is required with `mode: kms`** (decided 2026-12-15, after both
+  stores were measured): without it `aws:kms` is sent bare and the store picks
+  the key. AWS S3 picked its managed `aws/s3` and Huawei OBS its platform key,
+  in both cases not the bucket's default customer managed key, which a request
+  with no encryption header got. A bare header therefore never means "the bucket's
+  default"; that is `serverSideEncryption` unset. On OBS the bare upload failed
+  with `403` under a policy granting only the bucket's key. Only `PutObject` carries the headers.
 - **Checksums only where required** (decided 2026-12-15): the client sets the SDK's
   request checksum calculation and response checksum validation to "when required".
   Since early 2025 the SDK otherwise adds a CRC32 to every upload, as a header or as an

@@ -222,28 +222,23 @@ anything down.
 storage:
   serverSideEncryption:
     mode: kms
-    kmsKeyID: <key id or ARN>   # sent as given; see below before omitting it
+    kmsKeyID: <key id or ARN>   # required; sent as given
 ```
 
-sends `x-amz-server-side-encryption: aws:kms`, and the key id when set, with
-every upload. Unset `serverSideEncryption` sends no encryption header and the
-bucket's default applies.
-
-`mode: kms` without `kmsKeyID` is **not** the bucket's default. AWS S3 reads
-`aws:kms` without a key id as a request for the account's AWS-managed key
-`aws/s3`, which overrides a bucket default that names a customer managed key.
-The objects are encrypted either way, but the managed key's policy cannot be
-changed: it lets every principal of the account decrypt through S3, and it
-cannot be shared with another account. So on AWS S3:
+sends `x-amz-server-side-encryption: aws:kms` and the key id with every upload.
+Unset `serverSideEncryption` sends no encryption header and the bucket's
+default applies:
 
 | You want | Set |
 |---|---|
 | the bucket's default encryption | no `serverSideEncryption` |
 | a specific key, whatever the bucket's default | `mode: kms` and `kmsKeyID` |
-| the AWS-managed key `aws/s3` | `mode: kms` alone |
 
-Other S3-compatible stores may resolve a missing key id differently; check one
-object with `head-object` after the first backup.
+`mode: kms` without `kmsKeyID` is refused. Without a key id the store picks the
+key, and that is not the bucket's default: AWS S3 picks the account's
+AWS-managed key `aws/s3`, and Huawei OBS its platform key. The objects would be
+encrypted, but under a key whose policy you do not control, and a policy that
+grants the Job only the bucket's key gets `403` on the upload.
 
 Reads need nothing: the store decrypts. A bucket that encrypts with
 KMS needs the Job's identity to be allowed to generate data keys with that key;
