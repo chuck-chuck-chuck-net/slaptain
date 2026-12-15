@@ -307,6 +307,17 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 			And(ContainSubstring("part-0002.ldif.gz"), ContainSubstring("sha256")),
 			"preflight should refuse the set and name the damaged part")
 
+		// ADR-014 amendment 2026-12-14, decision 3: the refusal comes from a
+		// preflight Job's termination message, not from the operator pod. That
+		// the operator itself makes no S3 call is held by a source scan
+		// (operator/internal/controller/store_access_structure_test.go).
+		By("verifying the refusal came from a preflight Job, through its termination message")
+		Eventually(ctx, func() string {
+			return preflightJobVerdicts(ctx, restoreCluster)
+		}).WithTimeout(time.Minute).WithPolling(3*time.Second).Should(
+			And(ContainSubstring(`"verdict":"fail"`), ContainSubstring(`"part":"part-0002.ldif.gz"`)),
+			"a restore-preflight Job's pod should have terminated with a refusal naming the part")
+
 		By("verifying the cluster keeps serving while the set is damaged")
 		Consistently(ctx, func() bool {
 			sc := &ldapv1alpha1.SlapdCluster{}
@@ -786,4 +797,29 @@ func readSecretKey(ctx SpecContext, name, key string) string {
 	v := string(s.Data[key])
 	Expect(v).NotTo(BeEmpty(), "secret %s key %s must not be empty", name, key)
 	return v
+}
+
+// preflightJobVerdicts lists the termination messages the cluster's restore
+// preflight Jobs' pods left, one per line, each prefixed by its Job's name.
+func preflightJobVerdicts(ctx context.Context, cluster string) string {
+	sel := fmt.Sprintf("app.kubernetes.io/instance=%s,app.kubernetes.io/component=restore-preflight", cluster)
+	jobs, err := k8sClient.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return "jobs unreadable: " + err.Error()
+	}
+	var out []string
+	for _, j := range jobs.Items {
+		pods, err := k8sClient.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + j.Name})
+		if err != nil {
+			continue
+		}
+		for _, p := range pods.Items {
+			for _, cs := range p.Status.ContainerStatuses {
+				if t := cs.State.Terminated; t != nil {
+					out = append(out, j.Name+": "+t.Message)
+				}
+			}
+		}
+	}
+	return strings.Join(out, "\n")
 }
