@@ -3,10 +3,13 @@ package e2e_test
 import (
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -111,5 +114,97 @@ var _ = Describe("backup", Label("backup"), Ordered, func() {
 		fmt.Fprintf(GinkgoWriter, "backup source: pod=%s contextCSN=%v SourceConverged=%s (%s: %s) SourceSuffixHealthy=%s (%s)\n",
 			got.Status.SourcePod, got.Status.SourceContextCSN, conv.Status, conv.Reason, conv.Message,
 			suffixHealthy.Status, suffixHealthy.Reason)
+	})
+
+	// ADR-014 amendment 2026-12-14, decisions 3 and 6: retention deletes an
+	// expired set whole, and it does so in a prune Job, never from the
+	// operator pod. Two backups a minute apart under maxCount 1: the older
+	// one goes, record and set, and a prune Job named for it ran.
+	It("prunes an expired backup set in a Job", func(ctx SpecContext) {
+		const schedule = "e2e-retention"
+		var (
+			mu        sync.Mutex
+			pruneJobs = map[string]bool{} // Job name -> succeeded
+		)
+		w, err := k8sClient.BatchV1().Jobs(namespace).Watch(ctx, metav1.ListOptions{
+			LabelSelector: "app.kubernetes.io/component=backup-prune",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		defer w.Stop()
+		go func() {
+			defer GinkgoRecover()
+			for ev := range w.ResultChan() {
+				if job, ok := ev.Object.(*batchv1.Job); ok {
+					mu.Lock()
+					pruneJobs[job.Name] = pruneJobs[job.Name] || job.Status.Succeeded > 0
+					mu.Unlock()
+				}
+			}
+		}()
+
+		By("scheduling a backup every minute, the first at once, keeping one")
+		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdScheduledBackup{
+			ObjectMeta: metav1.ObjectMeta{Name: schedule, Namespace: namespace},
+			Spec: ldapv1alpha1.SlapdScheduledBackupSpec{
+				DatabaseRef: dbCRName,
+				Schedule:    "* * * * *",
+				Immediate:   true,
+				Retention:   ldapv1alpha1.ScheduledBackupRetention{MaxCount: 1},
+				Storage: ldapv1alpha1.S3StorageSpec{
+					Bucket: bucket, Endpoint: endpoint, Region: "us-east-1",
+					CredentialsSecretName: credSecret,
+				},
+			},
+		})).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdScheduledBackup{
+				ObjectMeta: metav1.ObjectMeta{Name: schedule, Namespace: namespace}})
+		})
+
+		// The first tick can follow the immediate backup within seconds, and
+		// the older backup is then pruned at once: every completed backup seen
+		// is recorded, and the oldest of them is the one that must go.
+		By("waiting for two completed backups and the older one to be pruned, record and set")
+		seen := map[string]ldapv1alpha1.SlapdBackup{}
+		var oldest, newest ldapv1alpha1.SlapdBackup
+		Eventually(ctx, func(g Gomega) {
+			var list ldapv1alpha1.SlapdBackupList
+			g.Expect(crdClient.List(ctx, &list, client.InNamespace(namespace),
+				client.MatchingLabels{"ldap.chuck-chuck-chuck.net/scheduled-backup": schedule})).To(Succeed())
+			for _, b := range list.Items {
+				if b.Status.Phase == ldapv1alpha1.BackupPhaseCompleted && b.Status.Path != "" {
+					seen[b.Name] = b
+				}
+			}
+			g.Expect(len(seen)).To(BeNumerically(">=", 2), "completed backups seen: %d", len(seen))
+			oldest, newest = ldapv1alpha1.SlapdBackup{}, ldapv1alpha1.SlapdBackup{}
+			for _, b := range seen {
+				if oldest.Name == "" || b.CreationTimestamp.Before(&oldest.CreationTimestamp) {
+					oldest = b
+				}
+				if newest.Name == "" || newest.CreationTimestamp.Before(&b.CreationTimestamp) {
+					newest = b
+				}
+			}
+			err := crdClient.Get(ctx, client.ObjectKey{Name: oldest.Name, Namespace: namespace}, &ldapv1alpha1.SlapdBackup{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s is still there (%v)", oldest.Name, err)
+		}).WithTimeout(4 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+
+		// The kept set's manifest is where setDir says, so the pruned set's
+		// absence below is not a wrong path.
+		code, out := versitygwShell(ctx, fmt.Sprintf(`test -f %q/manifest.json`, setDir(bucket, newest.Status.Path)))
+		Expect(code).To(BeZero(), "the kept backup %s's set is not in the bucket:\n%s", newest.Name, out)
+		dir := setDir(bucket, oldest.Status.Path)
+		// The store may keep an emptied prefix as a directory; no object
+		// may be left in it.
+		code, out = versitygwShell(ctx, fmt.Sprintf(
+			`[ ! -d %q ] || [ -z "$(find %q -type f)" ] || { ls -laR %q; exit 1; }`, dir, dir, dir))
+		Expect(code).To(BeZero(), "the pruned backup %s's set is still in the bucket:\n%s", oldest.Name, out)
+
+		By("verifying a prune Job deleted it")
+		mu.Lock()
+		defer mu.Unlock()
+		Expect(pruneJobs).To(HaveKeyWithValue(oldest.Name+"-prune", true),
+			"no prune Job for %s succeeded; seen: %v", oldest.Name, pruneJobs)
 	})
 })
