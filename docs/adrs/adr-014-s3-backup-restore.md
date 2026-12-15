@@ -50,7 +50,7 @@ reasons and the history.
   VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
   API on enhanced clusters: a second backend); whether any store rejects the SDK's default
   request checksums; cross-site restore orchestration (undecided). The 2026-12-14 amendment is
-  proposed, not built.
+  proposed; its Decisions 1, 2 and 6 are built (2026-12-15), 3 to 5 are not.
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
   ADR-026, ADR-027.
 
@@ -1142,4 +1142,37 @@ missing manifest and a damaged part, the provider against a fake endpoint (POST,
 mapping, retry on 500, expiry parsing). e2e against versitygw: a multi-part backup (a small
 `partSize`), its restore, a damaged part refused, a single-object backup still restored, virtual
 addressing.
+
+### As built, 2026-12-15: Decisions 1, 2 and 6
+
+- **The cutter is the operator binary.** An init container copies `/manager`
+  into the backup Job and the dump runs `slapcat | manager backup-cut`; the
+  slapd images are unchanged. Each part is gzip, flushed per chunk, and a new
+  part starts when the next chunk's worst-case deflate size would cross
+  `partSize`, so every part is at most `partSize`. A chunk is
+  `(partSize − 128) / 2` (at most 1 MiB): with a small `partSize` parts are
+  about half full, at 1Gi nearly full. `partSize` has no CRD default (the code
+  defaults to 1Gi) and a minimum of 1Ki checked in code (`Failed/InvalidPartSize`).
+- **The manifest's `sourceContextCSN` is read from the dump's suffix entry**, not
+  from status: it is what the dump contains.
+- **No multipart upload**: one `PutObject` per part, manifest last; the SDK's
+  transfer manager is gone.
+- **Status**: `status.path` holds the manifest key, `sizeBytes` the sum of the
+  parts; no new fields. Restore reports `Verified` (SlapdRestore) and
+  `RestoreVerified` (SlapdDatabase `bootstrapFrom`): `True/ManifestVerified`, or
+  `False/SingleObject` for a backup taken before sets.
+- **Preflight** also checks that the manifest's suffix is the target's, and
+  refuses a part key given as the source. Until Decision 3 it downloads the set
+  in the operator pod, which holds one reconcile worker for the length of the
+  download.
+- **`stagingSizeLimit`** bounds the restore Jobs' staging too.
+- **Retention** lists the set's prefix, so it needs `s3:ListBucket` on it; it
+  deletes only under a key that is a manifest, at least three levels deep.
+- A backup Job created by an older operator completes under its old
+  single-object key.
+- Verified: unit seams red first (cutter, manifest, set verification, deletion
+  order) and mutations of the cutter's bound and the checksum; e2e on versitygw:
+  a 15-part set restored and verified, a damaged part refused in preflight
+  before any scale-down, a single-object backup restored and reported
+  unverified.
 
