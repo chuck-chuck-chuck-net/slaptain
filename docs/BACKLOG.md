@@ -131,4 +131,10 @@ an issue file links to its GitHub number when there is one.
 | [#112](issues/112-schemas-are-created-once-by-name-and-never-compared.md) | A SlapdSchema is created once by name and never compared again | open | 2026-12-13 |
 | [#113](issues/113-adding-a-replicated-database-with-one-rw-pod-and-read-replicas-wedges.md) | Adding a replicated database to a cluster with one read-write pod and read replicas wedges | open | 2026-12-14 |
 | [#114](issues/114-a-restore-whose-preflight-failed-wedges-when-its-request-is-deleted.md) | A restore whose preflight failed wedges the cluster when its request is deleted | open | 2026-12-15 |
+| [#115](issues/115-a-digest-pinned-operator-image-gives-new-clusters-data-plane-images-that-do-not-exist.md) | A digest-pinned operator image gives new clusters data-plane images that do not exist | open | 2026-12-15 |
+| [#116](issues/116-sourceconverged-reports-a-lag-of-9223372036-9s-on-a-fresh-cluster.md) | `SourceConverged` reports a lag of `9223372036.9s` on a fresh cluster | open | 2026-12-15 |
+| [#117](issues/117-a-failed-backups-status-path-names-a-manifest-that-was-never-written.md) | A failed backup's `status.path` names a manifest that was never written | open | 2026-12-15 |
+| [#118](issues/118-a-new-slapddatabase-reports-phase-error-while-its-directories-are-being-created.md) | A new `SlapdDatabase` reports phase Error while its directories are being created | open | 2026-12-15 |
+| [#119](issues/119-a-successful-store-job-is-reaped-with-its-log-so-its-principal-line-cannot-be-read-afterwards.md) | A successful store Job is reaped with its log, so its principal line cannot be read afterwards | open | 2026-12-15 |
+| [#120](issues/120-a-missing-pod-identity-association-looks-like-the-endpoints-transient-errors.md) | A missing pod-identity association looks like the endpoint's transient errors | open | 2026-12-15 |
 | [#121](issues/121-a-config-admin-bind-on-a-read-only-pod-fails-when-starttls-follows-a-search.md) | A config-admin bind on a read-only pod fails when StartTLS follows a search on the same connection | open | 2026-12-15 |
