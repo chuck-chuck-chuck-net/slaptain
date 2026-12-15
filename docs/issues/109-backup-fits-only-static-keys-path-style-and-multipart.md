@@ -143,3 +143,14 @@ turns the requirements above into a design. Beyond them it decides:
 - **Addressing** stays path-style by default: one store refuses path-style,
   another's certificate does not cover bucket subdomains, so it is a setting.
 
+
+## Progress
+
+- **Milestone 1 (2026-12-15): backup sets.** A backup is a set of parts of at
+  most `storage.partSize` plus `manifest.json`, each uploaded with one
+  `PutObject` (requirement 4); a restore verifies the set before scaling down
+  and refuses a missing manifest or a damaged part by name; a single-object
+  backup still restores, reported unverified; retention deletes sets manifest
+  first; `storage.stagingSizeLimit` bounds staging. Open: the preflight in a
+  Job, credential sources and pod identity (requirement 1), addressing and
+  server-side encryption (requirements 2 and 3).

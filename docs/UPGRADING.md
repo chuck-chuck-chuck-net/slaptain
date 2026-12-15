@@ -82,6 +82,42 @@ Binds as a data database's rootDN, as the replication identity and anonymous
 binds keep working over `ldap://`. A cluster whose `olcDatabase={0}config` already
 carries other `olcSecurity` factors keeps them.
 
+### Backups become sets: the bucket layout changes (ADR-014)
+
+Every backup taken after the upgrade is a set of objects, not one object:
+
+```
+before:  <prefix>/<cluster>/<database>/<timestamp>.ldif.gz
+after:   <prefix>/<cluster>/<database>/<timestamp>/part-0001.ldif.gz …
+         <prefix>/<cluster>/<database>/<timestamp>/manifest.json   (written last)
+```
+
+**Anything else that reads the bucket** (a copy job, a retention script, a
+restore drill) sees the new layout. A set is complete once its `manifest.json`
+exists; until then it is a backup in progress or an interrupted one. The parts
+concatenated in name order are one gzip file of the dump, so
+`cat part-*.ldif.gz | gunzip` replaces reading the single object. A tool that
+selects objects by age keeps working; one that matches `*.ldif.gz` at the
+database level does not.
+
+Nothing else needs doing, and nothing restarts for this:
+
+- **Backups taken before the upgrade still restore**, through a `backupRef` to
+  their `SlapdBackup` or an `s3.key` naming the object. They carry no manifest,
+  so the restore is not verified and says so: `Verified=False/SingleObject` on a
+  `SlapdRestore`, `RestoreVerified=False/SingleObject` on a database restored
+  through `bootstrapFrom`.
+- **Retention** deletes the old single objects as before and the new sets by
+  listing their prefix, manifest first: grant `s3:ListBucket` on the prefix if
+  the bucket policy has only `s3:GetObject`, `s3:PutObject` and
+  `s3:DeleteObject`.
+- **A backup running during the upgrade** completes under the single-object key
+  its Job was created with.
+- **The restore preflight downloads the whole set** in the operator pod before
+  it scales anything down, where it used to read the first entry: a large
+  backup now takes as long as one download of the compressed dump to pass
+  preflight.
+
 ---
 
 ## v0.7.0 — one rolling restart, and a rebuilt pod stays read-only until its writes are back

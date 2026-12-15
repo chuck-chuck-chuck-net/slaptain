@@ -17,10 +17,11 @@ how-to.
 | Roll back a **replicated deployment** | mesh-wide runbook | every site, in the right order — the operator does not orchestrate it |
 
 All four use the same S3 `storage` block (bucket / endpoint / region /
-`credentialsSecretName`) and the same gzipped-`slapcat`-LDIF artifact format,
-which is interchangeable with stock `slapcat`/`slapadd`. Restores are
-*destroy-last* (validated before any data is touched) and load every pod
-directly, so a multi-replica restore needs no syncrepl refresh. Requires the
+`credentialsSecretName`). A backup is a **set**: the gzipped `slapcat` LDIF cut
+into parts of bounded size, plus a manifest written last; the concatenated parts
+are one gzip file, interchangeable with stock `slapcat`/`slapadd`. Restores are
+*destroy-last* (the set is verified before any data is touched) and load every
+pod directly, so a multi-replica restore needs no syncrepl refresh. Requires the
 operator running with `OPERATOR_IMAGE` set (it is, in the shipped Helm chart).
 
 ## Which operation do you actually need?
@@ -57,9 +58,10 @@ and is reconstructed by the operator from the `SlapdCluster` / `SlapdSchema` /
 `SlapdDatabase` CRs. So a restore is: recreate the CRs, then load the DIT from a
 backup.
 
-The artifact is a **gzipped `slapcat` LDIF** — the same format the legacy on-VM
-backup produces, so artifacts are mutually restorable with stock
-`slapcat`/`slapadd`.
+The artifact is a **gzipped `slapcat` LDIF**, stored as a set of parts (see
+[The backup set](#the-backup-set-layout-manifest-verification)). Concatenated,
+the parts are the same format the legacy on-VM backup produces, so artifacts are
+mutually restorable with stock `slapcat`/`slapadd`.
 
 ## S3 credentials
 
@@ -92,7 +94,7 @@ spec:
   databaseRef: my-database        # the SlapdDatabase to back up (same namespace)
   storage:
     bucket: my-ldap-backups
-    prefix: prod                  # optional; object key is <prefix>/<cluster>/<db>/<ts>.ldif.gz
+    prefix: prod                  # optional; the set is <prefix>/<cluster>/<db>/<ts>/
     endpoint: ""                  # empty for AWS S3; set for S3-compatible stores
                                   # (must resolve from BOTH the backup/restore
                                   # Jobs' namespace AND the operator's namespace —
@@ -101,20 +103,96 @@ spec:
                                   # use an FQDN like svc.namespace.svc)
     region: eu-central-1
     credentialsSecretName: my-s3-creds
+    # partSize: 1Gi               # largest part; default 1Gi, minimum 1Ki
+    # stagingSizeLimit: 2Gi       # bound the Job's staging emptyDir; default none
   # compression: gzip             # only value supported
   # podAffinity: true             # see "Scheduling" below
 ```
 
-The operator creates a co-located Job that runs `slapcat | gzip` against pod-0's
-data PVC and uploads to S3. Watch it:
+The operator creates a co-located Job that runs `slapcat` against pod-0's data
+PVC, cuts the gzipped dump into parts, and uploads them to S3. Watch it:
 
 ```bash
 kubectl get slapdbackup nightly-2026-06-08 -o wide
-# PHASE: Pending → Running → Completed   (status.path holds the S3 object key)
+# PHASE: Pending → Running → Completed   (status.path holds the set's manifest key)
 ```
 
 A completed `SlapdBackup` is an immutable record. Failed backups stay `Failed`
 for inspection (check the `<name>-backup` Job's logs).
+
+### The backup set: layout, manifest, verification
+
+A backup is a set of objects under one prefix:
+
+```
+<prefix>/<cluster>/<database>/<timestamp>/part-0001.ldif.gz
+                                         /part-0002.ldif.gz
+                                         …
+                                         /manifest.json
+```
+
+`<timestamp>` is the `SlapdBackup`'s creation time, `%Y%m%dT%H%M%SZ` in UTC.
+This layout is a contract for anything else that reads the bucket.
+
+- **Each part is a complete gzip stream** of at most `storage.partSize` bytes
+  (default `1Gi`), so the parts concatenated in name order are one valid gzip
+  file of the whole LDIF: `cat part-* | gunzip` needs no special tool. The bound
+  is on the compressed bytes. A part other than the last holds at least
+  `partSize` minus the worst case of the next chunk of the dump (at most 1 MiB of
+  LDIF), so with the default every part but the last is nearly full; with a very
+  small `partSize` parts come out at about half of it.
+- **Every object is uploaded with one `PutObject`**, never as a multipart upload,
+  so no object depends on the dump's size, and a bucket policy without the
+  multipart permissions suffices.
+- **`manifest.json` is written last** and marks the set complete. A set without
+  one is incomplete, an interrupted backup for instance, and is never restored.
+- **Staging holds the whole compressed dump.** The Job dumps, then uploads, from
+  an `emptyDir`; size the node's ephemeral storage for the compressed dump (about
+  a fifth of the LDIF) or bound it with `storage.stagingSizeLimit`. The restore
+  Jobs stage the same amount, and honour the same limit from the source's
+  `storage`.
+
+The manifest records the set and the circumstances of the backup:
+
+```json
+{
+  "formatVersion": 1,
+  "cluster": "slapd",
+  "database": "db",
+  "suffix": "dc=example,dc=org",
+  "timestamp": "2026-12-15T10:00:00Z",
+  "sourcePod": "slapd-0",
+  "sourceContextCSN": ["20261215100000.000000Z#000000#001#000000"],
+  "databases": ["db", "other"],
+  "entryCount": 3001,
+  "ldifBytes": 191767,
+  "parts": [
+    {"name": "part-0001.ldif.gz", "size": 2069, "sha256": "…"},
+    …
+  ]
+}
+```
+
+`sourceContextCSN` is read from the dump's own suffix entry, so it is exactly
+the artifact's place in the replication timeline (empty for a database without
+replication). `databases` lists the cluster's databases when the backup ran, so a
+database that was not backed up shows in the backup record itself.
+`status.sizeBytes` on the `SlapdBackup` is the sum of the parts.
+
+**A restore verifies the set.** Before anything is scaled down, the preflight
+downloads the manifest and every part and checks each part's size and sha256;
+then each restore Job checks them again as it downloads. A set without a
+manifest, or with a part missing, shorter, longer or altered, is refused with
+the part named, and the cluster keeps serving:
+
+```
+preflight failed for my-database: backup set prod/slapd/db/20261215T100000Z/:
+part part-0002.ldif.gz has sha256 …, the manifest records …
+```
+
+The preflight runs in the operator pod and reads the whole set, so it takes as
+long as downloading the compressed dump once. Restore from a set by naming its
+`manifest.json` (a `backupRef` does that for you); naming one part is refused.
 
 ### What an artifact actually is — and what the record tells you
 
@@ -162,7 +240,10 @@ slctl aws --from slapdbackup/nightly-2026-06-08 \
   s3 ls s3://slaptain-backups/ --recursive --human-readable
 
 KEY=$(kubectl get slapdbackup nightly-2026-06-08 -o jsonpath='{.status.path}')
-slctl aws --from slapdbackup/nightly-2026-06-08 s3 cp "s3://slaptain-backups/$KEY" - | gzip -dc | head
+slctl aws --from slapdbackup/nightly-2026-06-08 s3 cp "s3://slaptain-backups/$KEY" -
+slctl aws --from slapdbackup/nightly-2026-06-08 \
+  s3 cp --recursive "s3://slaptain-backups/${KEY%manifest.json}" ./set/
+cat ./set/part-*.ldif.gz | gzip -dc | head
 ```
 
 Everything slctl does not recognise is handed to `aws` verbatim, so `s3api`,
@@ -213,8 +294,17 @@ spec:
 ```
 
 Each tick creates an owned `SlapdBackup`. Retention prunes **completed** backups
-beyond `maxCount` or older than `maxAge`, deleting the S3 object first, then the
+beyond `maxCount` or older than `maxAge`, deleting the S3 objects first, then the
 `SlapdBackup` object. Running/pending/failed backups are never pruned.
+
+A set is deleted whole, **manifest first**, so a set whose deletion is
+interrupted can never pass as complete. The operator finds the set's objects by
+listing its prefix, so pruning needs `s3:ListBucket` on the prefix besides
+`s3:DeleteObject`; a retry after a partial deletion finds the parts the manifest
+no longer names. A single-object backup from before sets is deleted as before.
+A bucket lifecycle rule that expires objects by age needs nothing from slaptain:
+the manifest, written last, expires last, and a set that lost parts fails
+verification.
 
 ## Restore — `SlapdDatabase.spec.bootstrapFrom`
 
@@ -233,11 +323,17 @@ spec:
   replication: { enabled: true, ridSegment: 0 }
   bootstrapFrom:
     backupRef: nightly-2026-06-08     # a SlapdBackup in this namespace
-    # — or restore directly from an object, e.g. a legacy slapcat dump:
+    # — or restore directly from the bucket: a set's manifest, or a single
+    # object such as a legacy slapcat dump or a backup taken before sets:
     # s3:
     #   storage: { bucket: my-ldap-backups, region: eu-central-1, credentialsSecretName: my-s3-creds }
+    #   key: prod/slapd/my-database/20261215T020000Z/manifest.json
     #   key: prod/legacy/2026-06-01.ldif.gz
 ```
+
+A single object carries no manifest, so it is restored **unverified**, as every
+restore was before sets. The database says which it was in its
+`RestoreVerified` condition: `True`/`ManifestVerified`, or `False`/`SingleObject`.
 
 ### What restore does (and the downtime it costs)
 
@@ -249,8 +345,9 @@ just driven by the operator. The cluster, while restoring, reports
 1. The empty database is created normally (in `cn=config`).
 2. The operator scales the StatefulSet(s) to **0** and waits for the data PVC to
    be released.
-3. A per-database restore Job downloads the LDIF, wipes the (empty) target DB
-   files, and runs offline `slapadd` into pod-0's data PVC.
+3. A per-database restore Job downloads the set, checking every part against
+   the manifest again, wipes the (empty) target DB files, and runs offline
+   `slapadd` into pod-0's data PVC.
 4. On success the operator marks the database restored and scales back up. The
    artifact is loaded into **every** pod directly, so all replicas come up
    identical and no syncrepl refresh is needed.
@@ -328,10 +425,14 @@ spec:
   databaseRef: my-database          # an existing SlapdDatabase in this namespace
   source:
     backupRef: nightly-2026-06-08   # a SlapdBackup, or:
-    # s3:                           # a direct object (e.g. a legacy dump)
+    # s3:                           # a set's manifest.json, or a single object
     #   storage: { bucket: my-ldap-backups, region: eu-central-1, credentialsSecretName: my-s3-creds }
     #   key: prod/legacy/2026-06-08.ldif.gz
 ```
+
+Its `Verified` condition says whether the source was checked:
+`True`/`ManifestVerified` for a set, `False`/`SingleObject` for a single object,
+which carries nothing to check against.
 
 The SlapdCluster controller picks it up and drives the **same machine** as
 `bootstrapFrom`: preflight (cluster stays up) → scale the cluster to 0 → offline

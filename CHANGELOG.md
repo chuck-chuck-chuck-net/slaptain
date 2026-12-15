@@ -65,6 +65,33 @@ TLS cluster, and `slctl inspect` and `debug` negotiate StartTLS before their
 cluster: move them to `ldaps`, StartTLS (`-ZZ`) or `ldapi`. Procedure in
 [`docs/UPGRADING.md`](docs/UPGRADING.md).
 
+### A backup is a set of bounded parts and a manifest, and a restore verifies it (ADR-014)
+
+A backup was one gzip object per database, uploaded by the SDK's multipart
+transfer above its part size. An interrupted backup was one truncated object that
+looked complete until a restore failed, and an object's size depended on the
+dump's. A backup is now a set:
+`<prefix>/<cluster>/<database>/<timestamp>/part-NNNN.ldif.gz`, each part a
+complete gzip stream of at most `storage.partSize` (default `1Gi`) uploaded with
+one `PutObject`, and `manifest.json` written last, with each part's size and
+sha256, the entry count, the LDIF size, the source pod, the dump's own
+`contextCSN` and the cluster's databases. `cat part-* | gunzip` is the dump.
+`status.path` names the manifest. Nothing uses multipart upload any more.
+
+A restore downloads the manifest and every part and checks them before anything
+is scaled down, and each restore Job checks them again; a set without a manifest
+or with a missing or damaged part is refused with the part named. A single-object
+backup taken before this release still restores, and says it was not verified:
+`Verified=False/SingleObject` on a `SlapdRestore`, `RestoreVerified` on a
+database restored through `bootstrapFrom`. Retention deletes a set whole,
+manifest first, which needs `s3:ListBucket` on the prefix.
+`storage.stagingSizeLimit` bounds the staging `emptyDir` of the backup and
+restore Jobs. The restore preflight still runs in the operator pod, and now reads
+the whole set there. Layout and verification: [`docs/BACKUP.md`](docs/BACKUP.md).
+
+**BREAKING** for anything else that reads the bucket: the object layout changed.
+See [`docs/UPGRADING.md`](docs/UPGRADING.md).
+
 ## v0.7.0
 
 ### One rolling restart, and what to check before it
