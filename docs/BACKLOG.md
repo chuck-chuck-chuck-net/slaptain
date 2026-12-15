@@ -81,7 +81,7 @@ an issue file links to its GitHub number when there is one.
 | [#62](issues/062-priority-raised-the-big-dit-initial-sync-e2e.md) | PRIORITY RAISED: the big-DIT initial-sync e2e | open | 2026-09-14 |
 | [#63](issues/063-readreplicas-1-0-leaves-the-read-only-fleet-running.md) | `readReplicas: 1 → 0` leaves the read-only fleet running | open | 2026-09-21 |
 | [#64](issues/064-the-operator-s-control-channel-has-no-stated-tls-posture.md) | The operator's control channel has no stated TLS posture | closed | 2026-09-28 |
-| [#65](issues/065-an-operator-upgrade-rolls-every-slapd-pod-in-every-cluster.md) | An operator upgrade rolls every slapd pod in every cluster it manages | open | 2026-09-28 |
+| [#65](issues/065-an-operator-upgrade-rolls-every-slapd-pod-in-every-cluster.md) | An operator upgrade rolls every slapd pod in every cluster it manages | closed | 2026-09-28 |
 | [#66](issues/066-hot-migration-e2e-never-wires-the-source-back-so-stage-2-is.md) | Hot migration e2e never wires the source back, so Stage 2 is untested | open | 2026-10-01 |
 | [#67](issues/067-cross-site-csn-unreachable-is-a-hard-fail-so-a-bootstrap.md) | `cross-site-csn` Unreachable is a hard `fail`, so a bootstrap blip red-exits `slctl inspect` | open | 2026-10-06 |
 | [#68](issues/068-replication-enabled-true-false-half-tears-down-a-live.md) | `replication.enabled: true → false` half-tears-down a live cluster, silently | open | 2026-10-10 |
