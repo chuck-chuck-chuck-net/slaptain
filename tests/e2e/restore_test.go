@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -123,7 +124,26 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 	})
 
 	It("restores a backup into a fresh cluster via bootstrapFrom", func(ctx SpecContext) {
-		By("creating a source backup with a 1Ki partSize, so the fixture's dump is a set of several parts")
+		// The fixture's dump gzips to well under 1Ki, which is one part. Three
+		// entries carrying incompressible bytes make it several, whatever the
+		// fixture holds; they go again once the backup has them.
+		By("adding incompressible entries to the source, so a 1Ki partSize must cut its dump into several parts")
+		for i := 1; i <= 3; i++ {
+			pad := make([]byte, 1500)
+			_, err := rand.Read(pad)
+			Expect(err).NotTo(HaveOccurred())
+			dn := fmt.Sprintf("ou=restore-set-pad-%d,%s", i, restoreSuffix)
+			add := ldap.NewAddRequest(dn, nil)
+			add.Attribute("objectClass", []string{"organizationalUnit"})
+			add.Attribute("ou", []string{fmt.Sprintf("restore-set-pad-%d", i)})
+			add.Attribute("description", []string{base64.StdEncoding.EncodeToString(pad)})
+			ldapAdd(ldapConn, add)
+			DeferCleanup(func() { _ = ldapConn.Del(ldap.NewDelRequest(dn, nil)) })
+			expectEntryOnPod(ctx, "slapd-0", dn)
+		}
+		sourceCount = len(ldapSearch(ldapConn, restoreSuffix, "(objectClass=*)", "dn"))
+
+		By("creating a source backup with a 1Ki partSize")
 		partSize := resource.MustParse("1Ki")
 		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdBackup{
 			ObjectMeta: metav1.ObjectMeta{Name: srcBackup, Namespace: namespace},
