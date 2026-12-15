@@ -376,6 +376,15 @@ func TestVerifySet(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got %v, want a refusal naming %q", err, tc.wantErr)
 			}
+			// A refusal about one part names it structurally too, so the
+			// preflight Job can report it (decision 3).
+			wantPart := ""
+			if strings.HasPrefix(tc.wantErr, "part-") {
+				wantPart = tc.wantErr
+			}
+			if got := FailingPart(err); got != wantPart {
+				t.Fatalf("FailingPart = %q, want %q", got, wantPart)
+			}
 		})
 	}
 }

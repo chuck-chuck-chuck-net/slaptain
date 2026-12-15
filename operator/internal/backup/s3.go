@@ -255,48 +255,53 @@ func Download(ctx context.Context, cfg S3Config, key, outPath string) (bool, err
 // names this suffix, and every part is downloaded and checked against its size
 // and sha256; for both layouts the LDIF decompresses and its first entry is a
 // restorable suffix entry (`dn: <suffix>`). Returns whether the source was
-// verified: a single-object backup is restored unverified.
+// verified, and the manifest's entry count (0 for a single object, which
+// records none): a single-object backup is restored unverified.
+//
+// It runs in the restore preflight Job (ADR-014 amendment 2026-12-14, decision
+// 3), never in the operator pod.
 //
 // The replication password is deliberately not checked. It once was, against a
 // hash of cn=replication,<suffix> stamped onto the object, because a restored
 // pod replicated as an identity that lived in the restored data. Since ADR-027
 // a pod replicates as its node-local identity, converged from the database's
 // Secret on every pod after the restore, so nothing in the dump decides it.
-func Preflight(ctx context.Context, cfg S3Config, key, suffix string) (bool, error) {
+func Preflight(ctx context.Context, cfg S3Config, key, suffix string) (verified bool, entries int64, err error) {
 	st, err := newStore(ctx, cfg)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if ClassifyKey(key) == KeySet {
 		m, err := ReadManifest(ctx, st, key)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
+		entries = m.EntryCount
 		if !strings.EqualFold(m.Suffix, suffix) {
-			return false, fmt.Errorf("backup set %s is of suffix %q, the database's suffix is %q",
+			return false, 0, fmt.Errorf("backup set %s is of suffix %q, the database's suffix is %q",
 				SetPrefix(key), m.Suffix, suffix)
 		}
 		// Every byte of every part, before anything is scaled down.
 		if _, err := io.Copy(io.Discard, NewSetReader(ctx, st, key, m)); err != nil {
-			return false, err
+			return false, 0, err
 		}
 	}
 	// The suffix entry, from the start of the stream (a set's start was just
 	// verified; reading it again costs the first part at most).
 	src, closeSrc, verified, err := openSource(ctx, st, key)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer closeSrc()
 	gz, err := gzip.NewReader(src)
 	if err != nil {
-		return false, fmt.Errorf("backup s3://%s/%s is not valid gzip: %w", cfg.Bucket, key, err)
+		return false, 0, fmt.Errorf("backup s3://%s/%s is not valid gzip: %w", cfg.Bucket, key, err)
 	}
 	defer func() { _ = gz.Close() }()
 	if err := validateSuffixEntry(gz, suffix); err != nil {
-		return false, fmt.Errorf("backup s3://%s/%s: %w", cfg.Bucket, key, err)
+		return false, 0, fmt.Errorf("backup s3://%s/%s: %w", cfg.Bucket, key, err)
 	}
-	return verified, nil
+	return verified, entries, nil
 }
 
 // Delete removes s3://<bucket>/<key>: retention pruning of a single-object

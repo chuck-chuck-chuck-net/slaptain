@@ -137,31 +137,14 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 			pvcVolume("config", t.configPVC),
 			stagingVolume(st),
 		)
-		downloadArgs := []string{"restore-download", "--bucket", st.Bucket, "--key", objectKey, "--out", restoreLDIFFile}
-		if st.Endpoint != "" {
-			downloadArgs = append(downloadArgs, "--endpoint", st.Endpoint)
-		}
-		if st.Region != "" {
-			downloadArgs = append(downloadArgs, "--region", st.Region)
-		}
-		if st.InsecureTLS {
-			downloadArgs = append(downloadArgs, "--insecure-tls")
-		}
-		secretRef := func(key string) *corev1.EnvVarSource {
-			return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				Name: st.CredentialsSecretName,
-				Key:  key,
-			}}
-		}
+		downloadArgs := append([]string{"restore-download", "--key", objectKey, "--out", restoreLDIFFile},
+			s3StoreArgs(st)...)
 		initContainers = []corev1.Container{{
-			Name:    "download",
-			Image:   operatorImage,
-			Command: []string{operatorBinary},
-			Args:    downloadArgs,
-			Env: []corev1.EnvVar{
-				{Name: "AWS_ACCESS_KEY_ID", ValueFrom: secretRef("access-key-id")},
-				{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: secretRef("secret-access-key")},
-			},
+			Name:            "download",
+			Image:           operatorImage,
+			Command:         []string{operatorBinary},
+			Args:            downloadArgs,
+			Env:             s3CredentialEnv(st),
 			VolumeMounts:    []corev1.VolumeMount{{Name: volumeStaging, MountPath: backupStagingPath}},
 			SecurityContext: secCtx,
 		}}

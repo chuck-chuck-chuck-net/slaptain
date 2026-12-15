@@ -33,10 +33,11 @@ import (
 // the operator binary (ADR-014). They run one step and exit, rather than
 // starting the controller manager.
 var s3Subcommands = map[string]bool{
-	"copy-binary":      true,
-	"backup-cut":       true,
-	"backup-upload":    true,
-	"restore-download": true,
+	"copy-binary":       true,
+	"backup-cut":        true,
+	"backup-upload":     true,
+	"restore-download":  true,
+	"restore-preflight": true,
 }
 
 // maybeRunS3Subcommand dispatches to a one-shot step when invoked as
@@ -50,10 +51,13 @@ func maybeRunS3Subcommand() bool {
 
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	var (
-		bucket    = fs.String("bucket", "", "S3 bucket")
-		endpoint  = fs.String("endpoint", "", "S3 endpoint URL (empty for AWS S3)")
-		region    = fs.String("region", "", "S3 region")
-		key       = fs.String("key", "", "restore source key: a set's manifest.json or a single object (restore-download)")
+		bucket   = fs.String("bucket", "", "S3 bucket")
+		endpoint = fs.String("endpoint", "", "S3 endpoint URL (empty for AWS S3)")
+		region   = fs.String("region", "", "S3 region")
+		key      = fs.String("key", "",
+			"restore source key: a set's manifest.json or a single object (restore-download, restore-preflight)")
+		termLog = fs.String("termination-log", "/dev/termination-log",
+			"where the verdict is written for the operator (restore-preflight)")
 		out       = fs.String("out", "", "local path to write (restore-download)")
 		setPrefix = fs.String("set-prefix", "", "key prefix of the backup set (backup-upload)")
 		dir       = fs.String("dir", "", "staging directory holding the parts and manifest.json (backup-cut, backup-upload)")
@@ -65,7 +69,8 @@ func maybeRunS3Subcommand() bool {
 	)
 	fs.StringVar(&m.Cluster, "cluster", "", "cluster name, for the manifest (backup-cut)")
 	fs.StringVar(&m.Database, "database", "", "database name, for the manifest (backup-cut)")
-	fs.StringVar(&m.Suffix, "suffix", "", "database suffix, for the manifest (backup-cut)")
+	fs.StringVar(&m.Suffix, "suffix", "",
+		"database suffix: for the manifest (backup-cut), the target's (restore-preflight)")
 	fs.StringVar(&m.SourcePod, "source-pod", "", "pod the dump is read from, for the manifest (backup-cut)")
 	fs.StringVar(&m.Timestamp, "timestamp", "", "the backup's timestamp, for the manifest (backup-cut)")
 	fs.StringVar(&databases, "databases", "", "comma-separated databases of the cluster, for the manifest (backup-cut)")
@@ -103,12 +108,38 @@ func maybeRunS3Subcommand() bool {
 				fmt.Printf("downloaded s3://%s/%s to %s: a single-object backup, not verified\n", *bucket, *key, *out)
 			}
 		}
+	case "restore-preflight":
+		if *bucket == "" || *key == "" || m.Suffix == "" {
+			err = fmt.Errorf("--bucket, --key and --suffix are required")
+			break
+		}
+		err = runPreflight(ctx, cfg, *key, m.Suffix, *termLog)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 	return true
+}
+
+// runPreflight checks a restore source and writes the verdict where the
+// operator reads it: the container's termination message (ADR-014 amendment
+// 2026-12-14, decision 3). A refusal is an error, so the Job fails with it.
+func runPreflight(ctx context.Context, cfg backup.S3Config, key, suffix, termLog string) error {
+	verified, entries, err := backup.Preflight(ctx, cfg, key, suffix)
+	res := backup.NewPreflightResult(verified, entries, err)
+	if werr := os.WriteFile(termLog, []byte(res.Encode()), 0o644); werr != nil {
+		return fmt.Errorf("write the verdict to %s: %w (verdict: %s)", termLog, werr, res.Encode())
+	}
+	switch {
+	case err != nil:
+		return err
+	case verified:
+		fmt.Printf("preflight passed: the backup set s3://%s/%s verified, %d entries\n", cfg.Bucket, key, entries)
+	default:
+		fmt.Printf("preflight passed: s3://%s/%s is a single-object backup, not verified\n", cfg.Bucket, key)
+	}
+	return nil
 }
 
 // copyBinary copies this executable to dst, so a container whose image lacks

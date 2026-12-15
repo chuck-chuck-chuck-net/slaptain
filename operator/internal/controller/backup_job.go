@@ -156,33 +156,14 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | %s backup-cut --dir %s --part-size %d 
 		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &noEsc, Capabilities: dropAll},
 	}
 
-	uploadArgs := []string{"backup-upload", "--bucket", st.Bucket,
-		"--set-prefix", backup.SetPrefix(manifestKey), "--dir", backupStagingPath}
-	if st.Endpoint != "" {
-		uploadArgs = append(uploadArgs, "--endpoint", st.Endpoint)
-	}
-	if st.Region != "" {
-		uploadArgs = append(uploadArgs, "--region", st.Region)
-	}
-	if st.InsecureTLS {
-		uploadArgs = append(uploadArgs, "--insecure-tls")
-	}
-
-	secretRef := func(key string) *corev1.EnvVarSource {
-		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			Name: st.CredentialsSecretName,
-			Key:  key,
-		}}
-	}
+	uploadArgs := append([]string{"backup-upload",
+		"--set-prefix", backup.SetPrefix(manifestKey), "--dir", backupStagingPath}, s3StoreArgs(st)...)
 	upload := corev1.Container{
 		Name:    "upload",
 		Image:   operatorImage,
 		Command: []string{operatorBinary},
 		Args:    uploadArgs,
-		Env: []corev1.EnvVar{
-			{Name: "AWS_ACCESS_KEY_ID", ValueFrom: secretRef("access-key-id")},
-			{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: secretRef("secret-access-key")},
-		},
+		Env:     s3CredentialEnv(st),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: volumeStaging, MountPath: backupStagingPath, ReadOnly: true},
 		},
@@ -240,6 +221,37 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | %s backup-cut --dir %s --part-size %d 
 	}
 
 	return job
+}
+
+// s3StoreArgs are the store flags every S3 step of the operator binary takes
+// after its own: bucket, endpoint, region, TLS.
+func s3StoreArgs(st ldapv1alpha1.S3StorageSpec) []string {
+	args := []string{"--bucket", st.Bucket}
+	if st.Endpoint != "" {
+		args = append(args, "--endpoint", st.Endpoint)
+	}
+	if st.Region != "" {
+		args = append(args, "--region", st.Region)
+	}
+	if st.InsecureTLS {
+		args = append(args, "--insecure-tls")
+	}
+	return args
+}
+
+// s3CredentialEnv hands the storage's static keys to an S3 step, from the
+// Secret storage.credentialsSecretName names.
+func s3CredentialEnv(st ldapv1alpha1.S3StorageSpec) []corev1.EnvVar {
+	secretRef := func(key string) *corev1.EnvVarSource {
+		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			Name: st.CredentialsSecretName,
+			Key:  key,
+		}}
+	}
+	return []corev1.EnvVar{
+		{Name: "AWS_ACCESS_KEY_ID", ValueFrom: secretRef("access-key-id")},
+		{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: secretRef("secret-access-key")},
+	}
 }
 
 // pvcVolume builds a PVC-backed pod volume.

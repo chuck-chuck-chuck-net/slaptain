@@ -38,8 +38,9 @@ import (
 )
 
 // s3ConfigFromStorage reads the credentials Secret referenced by an
-// S3StorageSpec and returns a static-credential S3Config for inline
-// operator-side S3 operations (preflight validation, retention deletes).
+// S3StorageSpec and returns a static-credential S3Config for the operator's
+// remaining inline S3 operations: a completed backup's size and retention
+// deletes. The restore path makes none (its preflight runs in a Job).
 func s3ConfigFromStorage(ctx context.Context, c client.Client, ns string, st ldapv1alpha1.S3StorageSpec) (backup.S3Config, error) {
 	secret := &corev1.Secret{}
 	if err := c.Get(ctx, client.ObjectKey{Name: st.CredentialsSecretName, Namespace: ns}, secret); err != nil {
@@ -246,13 +247,18 @@ func (r *SlapdClusterReconciler) reconcileRestore(ctx context.Context, sc *ldapv
 }
 
 // reconcileRestorePreflight runs the destroy-last validation for every database
-// in the restore window BEFORE any scale-down: resolve the source and confirm
-// the artifact is fetchable + valid. A failure costs neither downtime nor data, so
-// it stays in Preflight and retries. On success it advances to ScalingDown.
+// in the restore window BEFORE any scale-down: resolve the source and have a
+// preflight Job confirm the artifact is fetchable and valid (ADR-014 amendment
+// 2026-12-14, decision 3: the operator itself never talks to the store). A
+// failure costs neither downtime nor data, so it stays in Preflight and the
+// Job is replaced after preflightRetryAfter. Only when every database's Job
+// reported a pass does it advance to ScalingDown.
 func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, sc *ldapv1alpha1.SlapdCluster, rst *ldapv1alpha1.SlapdClusterRestoreStatus) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	now := time.Now()
 	var unverified []string
 	var lastKey string
+	running := false
 	for _, name := range rst.Databases {
 		sd := &ldapv1alpha1.SlapdDatabase{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, sd); err != nil {
@@ -263,23 +269,54 @@ func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, 
 			rst.Message = fmt.Sprintf("preflight: %s: %v", name, err)
 			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
-		cfg, err := s3ConfigFromStorage(ctx, r.Client, sc.Namespace, st)
-		if err != nil {
-			rst.Message = fmt.Sprintf("preflight: %s: %v", name, err)
-			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		jobName := preflightJobName(sd, rst.ID, st, key)
+		job := &batchv1.Job{}
+		if err := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: sc.Namespace}, job); apierrors.IsNotFound(err) {
+			job = buildPreflightJob(sc, sd, st, key, r.OperatorImage)
+			if err := controllerutil.SetControllerReference(sc, job, r.Scheme); err != nil {
+				return true, ctrl.Result{}, err
+			}
+			if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
+				return true, ctrl.Result{}, fmt.Errorf("create preflight Job %q: %w", jobName, err)
+			}
+			log.Info("created restore preflight Job", "database", name, "job", jobName, "key", key)
+			running = true
+			continue
+		} else if err != nil {
+			return true, ctrl.Result{}, err
 		}
-		// A backup set is downloaded whole and checked part by part here,
-		// with the cluster still serving (ADR-014 amendment 2026-12-14).
-		verified, err := backup.Preflight(ctx, cfg, key, sd.Spec.Suffix)
-		if err != nil {
-			rst.Message = fmt.Sprintf("preflight failed for %s: %v", name, err)
-			log.Info("restore preflight failed; cluster stays up, will retry", "database", name, "err", err)
-			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+
+		o := preflightOutcomeOf(job, jobPods(ctx, r.Client, sc.Namespace, jobName), now)
+		switch o.state {
+		case preflightRunning:
+			if o.message != "" {
+				rst.Message = o.message
+			}
+			running = true
+		case preflightFailed:
+			rst.Message = fmt.Sprintf("preflight failed for %s: %s", name, o.message)
+			log.Info("restore preflight failed; cluster stays up, will retry", "database", name, "job", jobName, "cause", o.message)
+			// The failure is in status from this pass on; the Job goes once
+			// it has stood for preflightRetryAfter, and the next pass runs a
+			// new one (ADR-018: reaped on failure as on success).
+			if wait := o.retryAt.Sub(now); wait > 0 {
+				return true, ctrl.Result{RequeueAfter: wait}, nil
+			}
+			if err := reapJob(ctx, r.Client, sc.Namespace, jobName); err != nil {
+				return true, ctrl.Result{}, err
+			}
+			return true, ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		case preflightPassed:
+			log.Info("restore preflight passed", "database", name, "job", jobName,
+				"verified", o.result.Verified, "entries", o.result.Entries)
+			if !o.result.Verified {
+				unverified = append(unverified, name)
+			}
+			lastKey = key
 		}
-		if !verified {
-			unverified = append(unverified, name)
-		}
-		lastKey = key
+	}
+	if running {
+		return true, ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	msg := "preflight passed; scaling down for offline restore"
 	if len(unverified) > 0 {

@@ -206,9 +206,9 @@ func (s *setReader) Read(p []byte) (int, error) {
 			body, err := s.g.GetObject(s.ctx, s.prefix+part.Name)
 			if err != nil {
 				if errors.Is(err, ErrNotFound) {
-					s.err = fmt.Errorf("backup set %s: part %s is missing", s.prefix, part.Name)
+					s.err = partErr(part, fmt.Errorf("backup set %s: part %s is missing", s.prefix, part.Name))
 				} else {
-					s.err = fmt.Errorf("backup set %s: part %s: %w", s.prefix, part.Name, err)
+					s.err = partErr(part, fmt.Errorf("backup set %s: part %s: %w", s.prefix, part.Name, err))
 				}
 				break
 			}
@@ -223,15 +223,15 @@ func (s *setReader) Read(p []byte) (int, error) {
 		s.sum.Write(p[:n])
 		switch {
 		case s.n > part.Size:
-			s.err = fmt.Errorf("backup set %s: part %s is longer than the %d bytes the manifest records",
-				s.prefix, part.Name, part.Size)
+			s.err = partErr(part, fmt.Errorf("backup set %s: part %s is longer than the %d bytes the manifest records",
+				s.prefix, part.Name, part.Size))
 			return 0, s.closePart()
 		case err == io.EOF:
 			if cerr := s.endPart(part); cerr != nil {
 				return 0, cerr
 			}
 		case err != nil:
-			s.err = fmt.Errorf("backup set %s: read part %s: %w", s.prefix, part.Name, err)
+			s.err = partErr(part, fmt.Errorf("backup set %s: read part %s: %w", s.prefix, part.Name, err))
 			_ = s.closePart()
 			return 0, s.err
 		}
@@ -246,18 +246,20 @@ func (s *setReader) Read(p []byte) (int, error) {
 func (s *setReader) endPart(part Part) error {
 	_ = s.closePart()
 	if s.n != part.Size {
-		s.err = fmt.Errorf("backup set %s: part %s is %d bytes, the manifest records %d",
-			s.prefix, part.Name, s.n, part.Size)
+		s.err = partErr(part, fmt.Errorf("backup set %s: part %s is %d bytes, the manifest records %d",
+			s.prefix, part.Name, s.n, part.Size))
 		return s.err
 	}
 	if got := hex.EncodeToString(s.sum.Sum(nil)); got != part.SHA256 {
-		s.err = fmt.Errorf("backup set %s: part %s has sha256 %s, the manifest records %s",
-			s.prefix, part.Name, got, part.SHA256)
+		s.err = partErr(part, fmt.Errorf("backup set %s: part %s has sha256 %s, the manifest records %s",
+			s.prefix, part.Name, got, part.SHA256))
 		return s.err
 	}
 	s.i++
 	return nil
 }
+
+func partErr(part Part, err error) error { return &PartError{Part: part.Name, Err: err} }
 
 func (s *setReader) closePart() error {
 	if s.body != nil {
