@@ -328,9 +328,14 @@ The manifest records the set and the circumstances of the backup:
 }
 ```
 
-`sourceContextCSN` is read from the dump's own suffix entry, so it is exactly
-the artifact's place in the replication timeline (empty for a database without
-replication). `databases` lists the cluster's databases when the backup ran, so a
+`sourceContextCSN` is the artifact's place in the replication timeline, taken
+from the dump itself: per serverID, the newer of the suffix entry's
+`contextCSN` and the newest `entryCSN` among the dumped entries (empty for a
+database without replication). The suffix entry's `contextCSN` alone is what
+slapd last stored, at a syncprov checkpoint or a clean shutdown, and trails the
+entries written since; the entries alone would lose a serverID whose entries
+were all deleted. So the manifest is never behind `status.sourceContextCSN`,
+which was read live before the dump began. `databases` lists the cluster's databases when the backup ran, so a
 database that was not backed up shows in the backup record itself.
 `status.sizeBytes` on the `SlapdBackup` is the sum of the parts, as the backup
 Job reports it through its upload container's termination message.

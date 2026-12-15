@@ -206,6 +206,64 @@ func TestCutCountsEntriesAcrossReadBoundaries(t *testing.T) {
 	}
 }
 
+// The suffix entry's contextCSN is what slapd last persisted, at a syncprov
+// checkpoint or a clean shutdown, so it can trail the entries the dump holds.
+// Measured on a seeded cluster: contextCSN …47.904473Z while the dump held
+// entries up to …48.566141Z. The recorded vector is, per serverID, the newer of
+// the persisted contextCSN and the newest entryCSN in the dump: a serverID whose
+// entries were all deleted since keeps its contextCSN value, and one the
+// persisted vector has not caught up with yet comes from its entries.
+func TestCutContextCSNIsTheDumpsPosition(t *testing.T) {
+	ldif := "dn: dc=example,dc=org\ndc: example\n" +
+		"entryCSN: 20261215102747.881319Z#000000#001#000000\n" +
+		"contextCSN: 20261215102747.904473Z#000000#001#000000\n" +
+		"contextCSN: 20261215090000.000000Z#000000#002#000000\n\n" +
+		"dn: uid=a,dc=example,dc=org\nuid: a\n" +
+		"entryCSN: 20261215102748.566141Z#000000#001#000000\n\n" +
+		"dn: uid=b,dc=example,dc=org\nuid: b\n" +
+		"entryCSN: 20261215102748.100000Z#000000#001#000000\n\n" +
+		"dn: uid=c,dc=example,dc=org\nuid: c\n" +
+		"entryCSN: 20261215080000.000000Z#000000#002#000000\n\n" +
+		"dn: uid=d,dc=example,dc=org\nuid: d\n" +
+		"entryCSN: 20261215110000.000000Z#000000#003#000000\n\n"
+	want := []string{
+		"20261215102748.566141Z#000000#001#000000", // an entry is newer than the persisted value
+		"20261215090000.000000Z#000000#002#000000", // the persisted value is newer: kept
+		"20261215110000.000000Z#000000#003#000000", // only in entries
+	}
+	for name, r := range map[string]io.Reader{
+		"whole":        strings.NewReader(ldif),
+		"7-byte reads": iotestOneByte(strings.NewReader(ldif)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sink memParts
+			res, err := Cut(r, 64<<10, sink.create)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(res.ContextCSN, want) {
+				t.Fatalf("ContextCSN\n got %v\nwant %v", res.ContextCSN, want)
+			}
+		})
+	}
+}
+
+// Without syncprov the suffix entry has no contextCSN and the database is in no
+// replication timeline: the vector stays empty even though entries carry
+// entryCSN.
+func TestCutContextCSNEmptyWithoutSyncprov(t *testing.T) {
+	ldif := "dn: dc=x\ndc: x\nentryCSN: 20261215102747.881319Z#000000#001#000000\n\n" +
+		"dn: cn=a,dc=x\ncn: a\nentryCSN: 20261215102748.000000Z#000000#001#000000\n\n"
+	var sink memParts
+	res, err := Cut(strings.NewReader(ldif), 64<<10, sink.create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ContextCSN) != 0 {
+		t.Fatalf("ContextCSN %v, want empty", res.ContextCSN)
+	}
+}
+
 // iotestOneByte returns a reader that reads at most 7 bytes at a time.
 func iotestOneByte(r io.Reader) io.Reader { return &smallReader{r} }
 

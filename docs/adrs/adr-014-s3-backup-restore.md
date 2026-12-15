@@ -1154,8 +1154,14 @@ addressing.
   `(partSize − 128) / 2` (at most 1 MiB): with a small `partSize` parts are
   about half full, at 1Gi nearly full. `partSize` has no CRD default (the code
   defaults to 1Gi) and a minimum of 1Ki checked in code (`Failed/InvalidPartSize`).
-- **The manifest's `sourceContextCSN` is read from the dump's suffix entry**, not
-  from status: it is what the dump contains.
+- **The manifest's `sourceContextCSN` is computed from the dump**, not taken
+  from status: per serverID, the newer of the suffix entry's `contextCSN` and
+  the newest `entryCSN` dumped. The suffix entry's value alone is what slapd
+  last stored at a syncprov checkpoint or clean shutdown; measured on a freshly
+  seeded database it trailed the dumped entries by 0.66 s of writes, and so did
+  the copy this amendment's 2026-09-12 text says the dump "already embeds". The
+  entries alone would drop a serverID whose entries were all deleted. The
+  result is never behind `status.sourceContextCSN`, which the e2e asserts.
 - **No multipart upload**: one `PutObject` per part, manifest last; the SDK's
   transfer manager is gone.
 - **Status**: `status.path` holds the manifest key, `sizeBytes` the sum of the

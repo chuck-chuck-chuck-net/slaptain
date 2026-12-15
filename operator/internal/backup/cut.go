@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"sort"
 	"strings"
 )
 
@@ -36,9 +37,12 @@ type CutResult struct {
 	Parts      []Part
 	EntryCount int64
 	LDIFBytes  int64
-	// ContextCSN is the contextCSN of the dump's first entry (slapcat writes
-	// the suffix entry first): the artifact's own position in the replication
-	// timeline. Empty for a database without syncprov.
+	// ContextCSN is the artifact's own position in the replication timeline:
+	// per serverID, the newer of the suffix entry's contextCSN (slapcat writes
+	// the suffix entry first) and the newest entryCSN in the dump, ordered by
+	// serverID. The persisted contextCSN alone trails the entries until
+	// syncprov's next checkpoint; the entries alone miss a serverID whose
+	// entries were all deleted. Empty for a database without syncprov.
 	ContextCSN []string
 }
 
@@ -118,7 +122,7 @@ func Cut(r io.Reader, partSize int64, create func(name string) (io.WriteCloser, 
 		return res, err
 	}
 	stats.end()
-	res.EntryCount, res.LDIFBytes, res.ContextCSN = stats.entries, stats.bytes, stats.contextCSN
+	res.EntryCount, res.LDIFBytes, res.ContextCSN = stats.entries, stats.bytes, stats.position()
 	return res, nil
 }
 
@@ -176,15 +180,61 @@ func (c *countingHash) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// ldifStats counts LDIF bytes and entries and reads the first entry's
-// contextCSN, across arbitrary read boundaries. An entry starts with a line
-// "dn:"; slapcat writes the suffix entry first and ends each entry with an
-// empty line.
+// ldifStats counts LDIF bytes and entries, reads the first entry's contextCSN
+// and the newest entryCSN per serverID, across arbitrary read boundaries. An
+// entry starts with a line "dn:"; slapcat writes the suffix entry first and
+// ends each entry with an empty line.
 type ldifStats struct {
 	bytes, entries int64
 	contextCSN     []string
-	line           []byte // the current line's first maxStatLine bytes
-	firstDone      bool   // the first entry has ended
+	newestEntryCSN map[string]string // serverID → newest entryCSN
+	line           []byte            // the current line's first maxStatLine bytes
+	firstDone      bool              // the first entry has ended
+}
+
+// position merges the persisted contextCSN with the entries' newest CSNs: per
+// serverID the newer one, ordered by serverID. CSNs of one serverID compare as
+// strings, their fields being fixed-width. Empty when the suffix entry had no
+// contextCSN: such a database is in no replication timeline.
+func (s *ldifStats) position() []string {
+	if len(s.contextCSN) == 0 {
+		return nil
+	}
+	newest := map[string]string{}
+	keep := func(csn string) {
+		sid, ok := csnServerID(csn)
+		if !ok {
+			return
+		}
+		if csn > newest[sid] {
+			newest[sid] = csn
+		}
+	}
+	for _, c := range s.contextCSN {
+		keep(c)
+	}
+	for _, c := range s.newestEntryCSN {
+		keep(c)
+	}
+	sids := make([]string, 0, len(newest))
+	for sid := range newest {
+		sids = append(sids, sid)
+	}
+	sort.Strings(sids)
+	out := make([]string, 0, len(sids))
+	for _, sid := range sids {
+		out = append(out, newest[sid])
+	}
+	return out
+}
+
+// csnServerID is the serverID field of a CSN, time#count#sid#mod.
+func csnServerID(csn string) (string, bool) {
+	f := strings.Split(csn, "#")
+	if len(f) != 4 || f[2] == "" {
+		return "", false
+	}
+	return f[2], true
 }
 
 // maxStatLine is how much of a line is kept: enough to recognise "dn:" and a
@@ -223,6 +273,16 @@ func (s *ldifStats) endLine() {
 	switch {
 	case bytes.HasPrefix(line, []byte("dn:")):
 		s.entries++
+	case bytes.HasPrefix(line, []byte("entryCSN: ")):
+		csn := strings.TrimSpace(string(line[len("entryCSN: "):]))
+		if sid, ok := csnServerID(csn); ok {
+			if s.newestEntryCSN == nil {
+				s.newestEntryCSN = map[string]string{}
+			}
+			if csn > s.newestEntryCSN[sid] {
+				s.newestEntryCSN[sid] = csn
+			}
+		}
 	case s.firstDone || s.entries == 0:
 	case len(line) == 0:
 		s.firstDone = true

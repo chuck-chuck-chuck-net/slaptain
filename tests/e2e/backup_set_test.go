@@ -130,6 +130,26 @@ cat part-*.ldif.gz | gzip -dc | grep -c '^dn:'`, dir))
 	fmt.Fprintf(GinkgoWriter, "backup set %s: %d part(s), %d entries, %d LDIF bytes, contextCSN %v\n",
 		sb.Status.Path, len(m.Parts), m.EntryCount, m.LDIFBytes, m.SourceContextCSN)
 
+	// status.sourceContextCSN is the source's live position, read before the
+	// Job existed, so the dump holds everything up to it: the manifest's
+	// position may be ahead of it per serverID, never behind. The suffix
+	// entry's persisted contextCSN alone is behind until syncprov's next
+	// checkpoint, which a freshly written database has not reached.
+	manifestBySID := map[string]string{}
+	for _, c := range m.SourceContextCSN {
+		if f := strings.Split(c, "#"); len(f) == 4 {
+			manifestBySID[f[2]] = c
+		}
+	}
+	for _, c := range sb.Status.SourceContextCSN {
+		f := strings.Split(c, "#")
+		Expect(f).To(HaveLen(4), "status.sourceContextCSN %q is not a CSN", c)
+		Expect(manifestBySID).To(HaveKey(f[2]), "manifest position %v lacks serverID %s of status %v",
+			m.SourceContextCSN, f[2], sb.Status.SourceContextCSN)
+		Expect(manifestBySID[f[2]] >= c).To(BeTrue(), "manifest position %s is behind the source's live position %s",
+			manifestBySID[f[2]], c)
+	}
+
 	Expect(m.FormatVersion).To(Equal(1))
 	Expect(m.Cluster).To(Equal("slapd"))
 	Expect(m.Database).To(Equal(sb.Spec.DatabaseRef))
