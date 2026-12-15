@@ -73,21 +73,21 @@ where those Jobs get their credentials:
 | `credentialsSource` | Credentials | Validated |
 |---|---|---|
 | `secret` (default) | static keys from the Secret `credentialsSecretName` names | e2e against versitygw |
-| `aws` | the AWS SDK's default chain: IRSA (web identity), EKS Pod Identity | unit tests only |
-| `huawei-cce-pod-identity` | the pod-identity endpoint that platform injects into the pod | unit tests against a fake endpoint only |
+| `aws` | the AWS SDK's default chain: IRSA (web identity), EKS Pod Identity | unit tests; run on EKS with Pod Identity, and a backup with IRSA (2026-12-15) |
+| `huawei-cce-pod-identity` | the pod-identity endpoint that platform injects into the pod | unit tests against a fake endpoint; run on CCE (2026-12-15) |
 
 `credentialsSecretName` is required for `secret` and refused for the other two,
 so a Secret that would be ignored cannot be set.
 
-**`aws` and `huawei-cce-pod-identity` have not run against their real
-platforms yet.** They are valid and documented, off unless you set them, and
-everything about them that can be checked without the platform is checked:
-which provider each source selects, that no static key reaches their Jobs, and
-for `huawei-cce-pod-identity` the request (method, header, body), the mapping
-of the answer, the retry on HTTP 500 and the expiry parsing, against a fake
-endpoint. What awaits a real platform: that the identity binding reaches the
-Job's pod, that the store accepts the temporary credentials, and the endpoint's
-behaviour under load.
+**`aws` and `huawei-cce-pod-identity` have run on their real platforms**
+(2026-12-15), `aws` with EKS Pod Identity (and a backup with IRSA), each with
+a two-pod cluster: a multi-part backup set encrypted
+with the bucket's KMS key, its verified restore into a second cluster,
+retention pruning sets whole, and the Job logging the platform's role or
+temporary key. A pod without its identity binding failed at Job start, naming
+the source, and no node-level identity answered in its place. These were manual
+runs: the e2e covers the same Jobs, ServiceAccount, labels and principal line
+under `secret`, not the platform's identity binding itself.
 
 ### `secret`
 
@@ -178,6 +178,12 @@ storage:
 
 A Job allowed egress only to the store also needs the pod-identity endpoint the
 injected URI names.
+
+A pod without the injection label fails at once (`HC_CONTAINER_CREDENTIALS_FULL_URI
+is not set`). A pod whose ServiceAccount has no pod-identity association gets the
+variables, but the endpoint answers every request with `HTTP 500`, so the Job
+fails only after its five attempts, with a message that reads like an outage:
+check the association first.
 
 ### Each Job logs the principal it obtained
 

@@ -162,7 +162,15 @@ turns the requirements above into a design. Beyond them it decides:
   (requirement 2), `serverSideEncryption` KMS (requirement 3). Validated on the
   lab with static keys; `aws` and `huawei-cce-pod-identity` by unit tests and a
   fake endpoint only.
-- **Open:** a real run of `aws` (EKS Pod Identity) and of
-  `huawei-cce-pod-identity` on its target platform: a multi-part, KMS-encrypted
-  backup and its verified restore. Until then both are tier 2 (ADR-039).
-
+- **Real platforms (2026-12-15).** `aws` ran on EKS with Pod Identity (IRSA: a
+  backup only), `huawei-cce-pod-identity` on CCE, each with a two-pod cluster: a
+  multi-part KMS-encrypted set, its verified restore (`ManifestVerified`, entry
+  counts equal), retention pruning sets whole, the principal logged, and a pod
+  without its identity binding failing at Job start. The runs changed the
+  code: the manifest's `sourceContextCSN` is computed from the dump (the stored
+  value trailed it), requests carry checksums only where required (the SDK's
+  default CRC is refused by stores that do not implement it), and `mode: kms`
+  requires `kmsKeyID` (a bare `aws:kms` got the platform's key on both stores,
+  not the bucket's). Found on the way: #115 to #120.
+- **Open:** the tier of the keyless sources (ADR-039 asks e2e of tier 1, and
+  CI reaches neither platform).

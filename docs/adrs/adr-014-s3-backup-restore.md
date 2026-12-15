@@ -51,8 +51,9 @@ reasons and the history.
 - **Open:** opt-in `requireConverged` (designed, deferred); online `ldapadd` restore;
   VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
   API on enhanced clusters: a second backend); cross-site restore orchestration (undecided). The 2026-12-14 amendment is
-  proposed; all six Decisions are built (2026-12-15); `aws` and
-  `huawei-cce-pod-identity` await a run on a real platform (tier 2, ADR-039).
+  proposed; all six Decisions are built (2026-12-15); `aws` (EKS Pod Identity; IRSA backup only) and
+  `huawei-cce-pod-identity` ran on their real platforms on 2026-12-15 (backup set, verified
+  restore, prune); they stay tier 2 (ADR-039) until their tier is decided.
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
   ADR-026, ADR-027.
 
@@ -1260,3 +1261,11 @@ no allowed sites) enforces it.
   Service DNS, which bucket subdomains cannot resolve); the request shape is
   unit-tested. `aws` and the pod-identity provider await a real platform.
 
+**Run on real platforms, 2026-12-15.** `aws` on EKS with Pod Identity (IRSA: the backup
+only) and `huawei-cce-pod-identity` on CCE, two RW pods each: a multi-part set under the
+bucket's KMS key, a `bootstrapFrom` restore reporting `ManifestVerified` with
+equal entry counts, retention pruning sets whole, every Job logging the
+platform's role or temporary key, and a pod without its identity binding
+failing at Job start with no node-level identity answering instead. Three
+changes came out of the runs and are recorded above: the computed manifest
+CSN, checksums only where required, and the required `kmsKeyID`.
