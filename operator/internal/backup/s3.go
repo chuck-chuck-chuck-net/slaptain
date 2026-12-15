@@ -33,67 +33,146 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
-// S3Config addresses an S3 (or S3-compatible) bucket. Credentials are NOT
-// carried here: they are read from the standard AWS environment
-// (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, optionally AWS_SESSION_TOKEN) via
-// the SDK's default credential chain. The backup/restore Job maps the
-// credentialsSecretName keys onto those env vars, so secrets never appear in
-// argv.
+// S3Config addresses an S3 (or S3-compatible) bucket and says how to reach
+// it. Credentials are NOT carried here: CredentialsSource says where the Job
+// finds them (credentialsProvider), so secrets never appear in argv.
 type S3Config struct {
 	// Bucket is the target S3 bucket.
 	Bucket string
-	// Endpoint is the S3 endpoint URL. Empty means AWS S3; set it for an
-	// S3-compatible store (enables path-style addressing).
+	// Endpoint is the S3 endpoint URL. Empty means AWS S3.
 	Endpoint string
 	// Region is the S3 region. Some S3-compatible stores ignore it.
 	Region string
 	// InsecureTLS disables TLS verification against the endpoint (test-only).
 	InsecureTLS bool
-	// AccessKeyID / SecretAccessKey supply static credentials. When both are
-	// empty the SDK's default credential chain (AWS_ACCESS_KEY_ID etc.) is used
-	// instead — that is the path the backup/restore Jobs take. The operator's
-	// inline retention deletes set these explicitly from the credentials Secret.
-	AccessKeyID     string
-	SecretAccessKey string
+	// CredentialsSource is secret (or empty), aws or huawei-cce-pod-identity.
+	CredentialsSource string
+	// Addressing is path, virtual, or empty: path-style for a custom
+	// endpoint, the SDK's virtual-hosted style for AWS S3 (usePathStyle).
+	Addressing string
+	// SSE is kms, or empty for no server-side encryption header;
+	// SSEKMSKeyID is the key id sent with it, as given.
+	SSE         string
+	SSEKMSKeyID string
+	// Log, when set, receives the principal the client obtained, once, as
+	// it is built.
+	Log io.Writer
+
+	httpClient *http.Client // tests: capture the requests
 }
 
-// newClient builds an S3 client honoring a custom endpoint (path-style for
-// S3-compatible stores) and optional insecure TLS.
+// Addressing styles and server-side encryption modes (ADR-014 amendment
+// 2026-12-14, decision 5).
+const (
+	AddressingPath    = "path"
+	AddressingVirtual = "virtual"
+	SSEKMS            = "kms"
+)
+
+// usePathStyle decides the addressing style. Unset keeps what the client did
+// before the setting existed: path-style for a custom endpoint, as most
+// S3-compatible stores need, and the SDK's virtual-hosted style for AWS S3.
+func usePathStyle(addressing, endpoint string) bool {
+	switch addressing {
+	case AddressingPath:
+		return true
+	case AddressingVirtual:
+		return false
+	default:
+		return endpoint != ""
+	}
+}
+
+// newClient builds an S3 client from cfg: its credential source, endpoint,
+// addressing and optional insecure TLS. With cfg.Log set it obtains the
+// credentials at once and logs whose they are, so a Job with the wrong
+// identity says so before it touches the store.
 func newClient(ctx context.Context, cfg S3Config) (*s3.Client, error) {
+	httpClient := cfg.httpClient
+	if httpClient == nil && cfg.InsecureTLS {
+		httpClient = &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // opt-in test-only flag
+		}}
+	}
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	// A pod-identity request that hangs is a failed attempt, retried, not a
+	// Job that never ends.
+	provider, err := credentialsProvider(cfg.CredentialsSource, os.Getenv, &http.Client{Timeout: podIdentityTimeout})
+	if err != nil {
+		return nil, err
+	}
 	var loadOpts []func(*awsconfig.LoadOptions) error
 	if cfg.Region != "" {
 		loadOpts = append(loadOpts, awsconfig.WithRegion(cfg.Region))
 	}
-	if cfg.AccessKeyID != "" && cfg.SecretAccessKey != "" {
-		loadOpts = append(loadOpts, awsconfig.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
-		))
+	if provider != nil {
+		loadOpts = append(loadOpts, awsconfig.WithCredentialsProvider(provider))
 	}
-	if cfg.InsecureTLS {
-		loadOpts = append(loadOpts, awsconfig.WithHTTPClient(&http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // opt-in test-only flag
-			},
-		}))
+	if cfg.httpClient != nil || cfg.InsecureTLS {
+		loadOpts = append(loadOpts, awsconfig.WithHTTPClient(httpClient))
 	}
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("load AWS config: %w", err)
 	}
+	if cfg.Log != nil {
+		if err := logPrincipal(ctx, cfg, awsCfg); err != nil {
+			return nil, err
+		}
+	}
 	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 		if cfg.Endpoint != "" {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
-			o.UsePathStyle = true // most S3-compatible stores need path-style addressing
 		}
+		o.UsePathStyle = usePathStyle(cfg.Addressing, cfg.Endpoint)
 	}), nil
+}
+
+// stsTimeout bounds the caller-identity question: it is a log line, not a
+// step, and STS may be unreachable or unpermitted from the Job.
+const stsTimeout = 5 * time.Second
+
+// podIdentityTimeout bounds one request to the pod-identity endpoint.
+const podIdentityTimeout = 10 * time.Second
+
+// logPrincipal obtains the credentials (the client then reuses them from the
+// cache) and logs the principal; for the aws source it also asks STS whose
+// they are, and reports a failure of that instead of failing.
+func logPrincipal(ctx context.Context, cfg S3Config, awsCfg aws.Config) error {
+	source := cfg.CredentialsSource
+	if source == "" {
+		source = CredentialsSecret
+	}
+	creds, err := awsCfg.Credentials.Retrieve(ctx)
+	if err != nil {
+		return fmt.Errorf("obtain credentials (source %s): %w", source, err)
+	}
+	_, _ = fmt.Fprintln(cfg.Log, principalLine(source, creds))
+	if source != CredentialsAWS {
+		return nil
+	}
+	stsCtx, cancel := context.WithTimeout(ctx, stsTimeout)
+	defer cancel()
+	out, err := sts.NewFromConfig(awsCfg, func(o *sts.Options) {
+		o.RetryMaxAttempts = 1
+	}).GetCallerIdentity(stsCtx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		_, _ = fmt.Fprintf(cfg.Log, "caller identity: not available (%v)\n", err)
+		return nil
+	}
+	_, _ = fmt.Fprintf(cfg.Log, "caller identity: %s\n", aws.ToString(out.Arn))
+	return nil
 }
 
 // store is the bucket as the set operations see it: whole objects, one request
@@ -102,6 +181,8 @@ func newClient(ctx context.Context, cfg S3Config) (*s3.Client, error) {
 type store struct {
 	client *s3.Client
 	bucket string
+	// sse and sseKMSKeyID go on every PutObject; reads need no header.
+	sse, sseKMSKeyID string
 }
 
 func newStore(ctx context.Context, cfg S3Config) (*store, error) {
@@ -109,7 +190,7 @@ func newStore(ctx context.Context, cfg S3Config) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &store{client: client, bucket: cfg.Bucket}, nil
+	return &store{client: client, bucket: cfg.Bucket, sse: cfg.SSE, sseKMSKeyID: cfg.SSEKMSKeyID}, nil
 }
 
 // GetObject implements ObjectGetter; a missing key is ErrNotFound.
@@ -137,12 +218,19 @@ func (s *store) putFile(ctx context.Context, key, localPath string) (int64, erro
 	if err != nil {
 		return 0, fmt.Errorf("stat %s: %w", localPath, err)
 	}
-	if _, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+	in := &s3.PutObjectInput{
 		Bucket:        aws.String(s.bucket),
 		Key:           aws.String(key),
 		Body:          f,
 		ContentLength: aws.Int64(fi.Size()),
-	}); err != nil {
+	}
+	if s.sse == SSEKMS {
+		in.ServerSideEncryption = s3types.ServerSideEncryptionAwsKms
+		if s.sseKMSKeyID != "" {
+			in.SSEKMSKeyId = aws.String(s.sseKMSKeyID)
+		}
+	}
+	if _, err := s.client.PutObject(ctx, in); err != nil {
 		return 0, fmt.Errorf("put s3://%s/%s: %w", s.bucket, key, err)
 	}
 	return fi.Size(), nil

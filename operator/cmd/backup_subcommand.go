@@ -64,6 +64,13 @@ func maybeRunS3Subcommand() bool {
 		dir       = fs.String("dir", "", "staging directory holding the parts and manifest.json (backup-cut, backup-upload)")
 		to        = fs.String("to", "", "path to copy this binary to (copy-binary)")
 		insecure  = fs.Bool("insecure-tls", false, "skip TLS verification against the endpoint (test-only)")
+		credSrc   = fs.String("credentials-source", backup.CredentialsSecret,
+			"where the credentials come from: secret (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY), "+
+				"aws (the SDK's default chain), huawei-cce-pod-identity")
+		addressing = fs.String("addressing", "",
+			"path or virtual; unset: path-style for a custom endpoint, virtual-hosted for AWS S3")
+		sse       = fs.String("sse", "", "server-side encryption sent with every upload: kms, or unset for none")
+		sseKeyID  = fs.String("sse-kms-key-id", "", "the KMS key id sent with --sse kms, as given")
 		partSize  = fs.Int64("part-size", backup.DefaultPartSize, "largest part in bytes (backup-cut)")
 		m         backup.Manifest
 		databases string
@@ -78,7 +85,9 @@ func maybeRunS3Subcommand() bool {
 	// flag.ExitOnError handles parse errors for us.
 	_ = fs.Parse(os.Args[2:])
 
-	cfg := backup.S3Config{Bucket: *bucket, Endpoint: *endpoint, Region: *region, InsecureTLS: *insecure}
+	// Every step that builds a client logs the principal it obtained.
+	cfg := backup.S3Config{Bucket: *bucket, Endpoint: *endpoint, Region: *region, InsecureTLS: *insecure,
+		CredentialsSource: *credSrc, Addressing: *addressing, SSE: *sse, SSEKMSKeyID: *sseKeyID, Log: os.Stdout}
 	ctx := context.Background()
 
 	var err error
