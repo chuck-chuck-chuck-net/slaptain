@@ -9,7 +9,9 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	ldap "github.com/go-ldap/ldap/v3"
@@ -310,23 +312,138 @@ func refreshLDAPConn() {
 // configAdminDN is the cn=config rootDN.
 const configAdminDN = "cn=admin,cn=config"
 
+// needsTLS says whether a bind as dn on a cluster whose spec.ldap.tls.enabled
+// is tlsOn must travel over TLS: on a TLS cluster slapd refuses the cn=config
+// admin's bind in plaintext (ADR-058: olcSecurity simple_bind=1 on the config
+// database). Other DNs bind over plain ldap:// as before.
+func needsTLS(dn string, tlsOn bool) bool {
+	return tlsOn && strings.EqualFold(dn, configAdminDN)
+}
+
+// tlsNodePorts maps a plaintext NodePort the suite dials to the NodePort of
+// the same Service's ldaps port (636 → 1025). It is filled from the env that
+// tests/e2e.sh exports (the per-pod bases and the slapd-external pair), which
+// hold at every site because every site gets the same NodePort numbers, and
+// by exposePodNodePort for the Services a spec creates itself.
+var (
+	tlsNodePortsMu   sync.Mutex
+	tlsNodePorts     map[int]int
+	tlsNodePortsOnce sync.Once
+)
+
+// perPodNodePorts is how many ordinals a per-pod NodePort base covers; the
+// RW and RO bases tests/e2e.sh uses are this far apart.
+const perPodNodePorts = 10
+
+func loadTLSNodePorts() {
+	tlsNodePorts = map[int]int{}
+	envInt := func(k string) (int, bool) {
+		v, err := strconv.Atoi(os.Getenv(k))
+		return v, err == nil
+	}
+	for _, pair := range [][2]string{
+		{"E2E_POD_NODEPORT_BASE", "E2E_POD_TLS_NODEPORT_BASE"},
+		{"E2E_RO_POD_NODEPORT_BASE", "E2E_RO_POD_TLS_NODEPORT_BASE"},
+	} {
+		plain, ok1 := envInt(pair[0])
+		tlsBase, ok2 := envInt(pair[1])
+		if ok1 && ok2 {
+			for i := 0; i < perPodNodePorts; i++ {
+				tlsNodePorts[plain+i] = tlsBase + i
+			}
+		}
+	}
+	if plain, ok := envInt("E2E_LDAP_NODEPORT"); ok {
+		if tlsPort, ok := envInt("E2E_LDAPS_NODEPORT"); ok {
+			tlsNodePorts[plain] = tlsPort
+		}
+	}
+}
+
+// registerTLSNodePort records that a Service the suite created serves ldaps
+// on tlsPort beside plain.
+func registerTLSNodePort(plain, tlsPort int) {
+	tlsNodePortsOnce.Do(loadTLSNodePorts)
+	tlsNodePortsMu.Lock()
+	defer tlsNodePortsMu.Unlock()
+	tlsNodePorts[plain] = tlsPort
+}
+
+// ldapsAddr turns a plaintext host:port the suite dials into the host:port of
+// the same Service's ldaps port.
+func ldapsAddr(addr string) (string, error) {
+	tlsNodePortsOnce.Do(loadTLSNodePorts)
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("ldaps address for %q: %w", addr, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return "", fmt.Errorf("ldaps address for %q: %w", addr, err)
+	}
+	tlsNodePortsMu.Lock()
+	tlsPort, ok := tlsNodePorts[port]
+	tlsNodePortsMu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("no ldaps NodePort known beside %s (tests/e2e.sh exports the bases; "+
+			"exposePodNodePort registers the Services a spec creates)", addr)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(tlsPort)), nil
+}
+
+// dialAs dials the Service behind addr, a plaintext host:port, for a bind as
+// dn: over ldaps:// on the same Service's TLS port when needsTLS, else over
+// plain ldap:// at addr. TLS is unverified, as everywhere in this suite: the
+// point is confidentiality on the wire, not server identity. Like the
+// operator's control channel (ADR-058), it is TLS from the first byte; no
+// connection is upgraded with StartTLS. Bind with bindAs.
+func dialAs(addr, dn string, tlsOn bool) (*ldap.Conn, error) {
+	dialer := ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second})
+	if !needsTLS(dn, tlsOn) {
+		return ldap.DialURL("ldap://"+addr, dialer)
+	}
+	a, err := ldapsAddr(addr)
+	if err != nil {
+		return nil, err
+	}
+	//nolint:gosec // G402: confidentiality on the wire, not server identity
+	return ldap.DialURL("ldaps://"+a, dialer,
+		ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}))
+}
+
 // bindAs binds c as dn. Every bind in this suite as the cn=config admin goes
-// through here, because on a TLS cluster slapd refuses that bind in plaintext
-// (ADR-058: olcSecurity simple_bind=1 on the config database). The per-pod
-// NodePorts carry only the plaintext port, so TLS is negotiated on the same
-// connection with StartTLS, unverified as everywhere else in this suite.
-//
-// tlsOn is the target cluster's spec.ldap.tls.enabled (fixtureTLS for the
-// fixture, clusterTLS for any other): when it is set, a failed StartTLS fails
-// the bind and the password is never sent in clear. Other DNs bind as given.
+// through here. tlsOn is the target cluster's spec.ldap.tls.enabled
+// (fixtureTLS for the fixture, clusterTLS for any other): when the bind
+// needsTLS and c is not a TLS connection (dial it with dialAs), bindAs refuses
+// rather than send the password in clear.
 func bindAs(c *ldap.Conn, dn, password string, tlsOn bool) error {
-	if tlsOn && strings.EqualFold(dn, configAdminDN) {
-		//nolint:gosec // G402: confidentiality on the wire, not server identity
-		if err := c.StartTLS(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}); err != nil {
-			return fmt.Errorf("StartTLS before the cn=config admin bind: %w", err)
+	if needsTLS(dn, tlsOn) {
+		if _, ok := c.TLSConnectionState(); !ok {
+			return fmt.Errorf("refusing a plaintext bind as %s on a TLS cluster: dial it with dialAs", dn)
 		}
 	}
 	return c.Bind(dn, password)
+}
+
+// dialBoundEventually dials addr with dialAs and binds as dn, retrying for up
+// to two minutes: a pod between connections or mid-restart is "not yet".
+func dialBoundEventually(ctx context.Context, addr, dn, password string, tlsOn bool) *ldap.Conn {
+	var conn *ldap.Conn
+	Eventually(ctx, func() error {
+		c, err := dialAs(addr, dn, tlsOn)
+		if err != nil {
+			return err
+		}
+		c.SetTimeout(10 * time.Second)
+		if err := bindAs(c, dn, password, tlsOn); err != nil {
+			c.Close()
+			return err
+		}
+		conn = c
+		return nil
+	}).WithTimeout(2*time.Minute).WithPolling(2*time.Second).Should(Succeed(),
+		"bind as %s at %s", dn, addr)
+	return conn
 }
 
 // clusterTLS reads spec.ldap.tls.enabled of a SlapdCluster in the suite's

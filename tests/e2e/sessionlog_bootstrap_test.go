@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"sort"
 	"strings"
@@ -348,7 +347,7 @@ func dialBound(addr, dn, pw string, tlsOn bool) (*ldap.Conn, error) {
 	if addr == "" {
 		return nil, errors.New("no address")
 	}
-	c, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+	c, err := dialAs(addr, dn, tlsOn)
 	if err != nil {
 		return nil, err
 	}

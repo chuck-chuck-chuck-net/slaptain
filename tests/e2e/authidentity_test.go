@@ -2,7 +2,6 @@ package e2e_test
 
 import (
 	"fmt"
-	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -336,7 +335,7 @@ func expectBindEventually(ctx SpecContext, pod, bindDN, password string) {
 	addr := podNodePortAddr(pod, "E2E_POD_NODEPORT_BASE")
 	Expect(addr).NotTo(BeEmpty(), "E2E_NODE_IP and E2E_POD_NODEPORT_BASE must be set")
 	Eventually(ctx, func() error {
-		c, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+		c, err := dialAs(addr, bindDN, fixtureTLS)
 		if err != nil {
 			return err
 		}

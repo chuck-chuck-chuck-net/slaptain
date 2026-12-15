@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -21,9 +22,10 @@ import (
 // TLS (ControlChannelEncrypted=True/VerifiedTLS), and slapd refuses a plaintext
 // bind as cn=admin,cn=config with confidentialityRequired (13) on every pod,
 // read-write and read-only, because the init container set
-// olcSecurity: simple_bind=1 on the config database. The same password over
-// StartTLS is accepted on the same pod, so the refusal is about the transport,
-// not the credential. Together with the rest of the suite, which needs the
+// olcSecurity: simple_bind=1 on the config database. The same password is
+// accepted on the same pod over ldaps (1025, the operator's own route) and
+// after StartTLS on 1024 (the route slctl inspect and debug take), so the
+// refusal is about the transport, not the credential. Together with the rest of the suite, which needs the
 // operator to have converged every pod's cn=config, this shows the operator
 // reaches cn=config over TLS: a plaintext operator would be refused too.
 //
@@ -47,7 +49,7 @@ var _ = Describe("control channel over TLS", Label("control-channel", "tls"), fu
 		}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
-	It("refuses a plaintext cn=config admin bind with 13 on every pod, and accepts it over StartTLS",
+	It("refuses a plaintext cn=config admin bind with 13 on every pod, and accepts it over ldaps and after StartTLS",
 		func(ctx SpecContext) {
 			Expect(fixtureTLS).To(BeTrue(),
 				"the fixture SlapdCluster slapd must have spec.ldap.tls.enabled for this spec")
@@ -70,12 +72,18 @@ var _ = Describe("control channel over TLS", Label("control-channel", "tls"), fu
 					"pod %s: a plaintext bind as cn=admin,cn=config must be refused with "+
 						"confidentialityRequired (13), got: %v", pod, bindErr)
 
-				By("binding as cn=admin,cn=config after StartTLS on " + pod)
+				By("binding as cn=admin,cn=config over ldaps on " + pod)
 				conn := dialAnyPodEventually(ctx, pod, configAdminDN, rootPW)
+				_, isTLS := conn.TLSConnectionState()
+				Expect(isTLS).To(BeTrue(), "pod %s: the config bind must have travelled over TLS", pod)
 				who, err := conn.WhoAmI(nil)
 				conn.Close()
-				Expect(err).NotTo(HaveOccurred(), "pod %s: whoami after the StartTLS bind", pod)
+				Expect(err).NotTo(HaveOccurred(), "pod %s: whoami after the ldaps bind", pod)
 				Expect(who.AuthzID).To(Equal("dn:"+configAdminDN), "pod %s", pod)
+
+				By("binding as cn=admin,cn=config after StartTLS on " + pod)
+				Expect(startTLSConfigBind(ctx, pod)).To(Succeed(),
+					"pod %s: a cn=config admin bind after StartTLS on 1024 must succeed", pod)
 			}
 		})
 })
@@ -104,5 +112,43 @@ func plaintextConfigBind(ctx SpecContext, pod string) error {
 		return nil
 	}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(Succeed(),
 		"pod %s must answer a plaintext bind", pod)
+	return result
+}
+
+// startTLSConfigBind dials pod's plaintext port afresh, sends StartTLS as the
+// connection's first operation, binds as the cn=config admin and asks whoami.
+// StartTLS goes first on purpose: slapd refuses it while another operation on
+// the connection is still outstanding, so an upgrade after a bind or search
+// can be refused under load. A dial failure is retried; any LDAP answer is
+// the result.
+func startTLSConfigBind(ctx SpecContext, pod string) error {
+	addr := anyPodAddr(pod)
+	Expect(addr).NotTo(BeEmpty(), "E2E_NODE_IP and the pod's NodePort base must be set to dial %s", pod)
+	var result error
+	Eventually(ctx, func() error {
+		c, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		c.SetTimeout(10 * time.Second)
+		//nolint:gosec // G402: confidentiality on the wire, not server identity
+		if err := c.StartTLS(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}); err != nil {
+			result = fmt.Errorf("StartTLS: %w", err)
+			return nil
+		}
+		if err := c.Bind(configAdminDN, rootPW); err != nil {
+			result = fmt.Errorf("bind after StartTLS: %w", err)
+			return nil
+		}
+		who, err := c.WhoAmI(nil)
+		if err != nil {
+			result = fmt.Errorf("whoami after StartTLS: %w", err)
+		} else if who.AuthzID != "dn:"+configAdminDN {
+			result = fmt.Errorf("whoami after StartTLS: %q", who.AuthzID)
+		}
+		return nil
+	}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(Succeed(),
+		"pod %s must answer on its plaintext port", pod)
 	return result
 }

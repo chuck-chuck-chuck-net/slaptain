@@ -229,7 +229,9 @@ var _ = Describe("replicated restore", Label("restore"), Label("restore-replicat
 // (by the well-known statefulset.kubernetes.io/pod-name label) and returns a
 // host:port reachable via nodeIP. Unlike the cluster's per-pod NodePorts (which
 // e2e.sh pre-creates only for the "slapd" cluster), the restore cluster needs
-// these created on the fly to verify each pod independently.
+// these created on the fly to verify each pod independently. The Service also
+// carries ldaps (636 → 1025), registered so that dialAs finds it beside the
+// returned plaintext address.
 func exposePodNodePort(ctx SpecContext, cluster, podName, svcName, nodeIP string) string {
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: svcName, Namespace: namespace},
@@ -244,6 +246,11 @@ func exposePodNodePort(ctx SpecContext, cluster, podName, svcName, nodeIP string
 				Port:       389,
 				TargetPort: intstr.FromInt(1024),
 				Protocol:   corev1.ProtocolTCP,
+			}, {
+				Name:       "ldaps",
+				Port:       636,
+				TargetPort: intstr.FromInt(1025),
+				Protocol:   corev1.ProtocolTCP,
 			}},
 		},
 	}
@@ -251,5 +258,8 @@ func exposePodNodePort(ctx SpecContext, cluster, podName, svcName, nodeIP string
 	Expect(err).NotTo(HaveOccurred(), "create per-pod NodePort service for %s", podName)
 	np := created.Spec.Ports[0].NodePort
 	Expect(np).NotTo(BeZero(), "NodePort should be assigned for %s", podName)
+	nps := created.Spec.Ports[1].NodePort
+	Expect(nps).NotTo(BeZero(), "ldaps NodePort should be assigned for %s", podName)
+	registerTLSNodePort(int(np), int(nps))
 	return fmt.Sprintf("%s:%d", nodeIP, np)
 }

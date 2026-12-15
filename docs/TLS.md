@@ -174,7 +174,7 @@ spend an afternoon on a SAN list.
 | cross-site syncrepl (IP-addressed peers) | `tls_reqcert=allow` (ADR-007) — a certificate cannot carry an address assigned after it was issued |
 | cross-site syncrepl (DNS-addressed `uri` peers) | `demand` — verifies, against the peer's distributed CA |
 | `slctl` | sets `LDAPTLS_REQCERT=never` whenever it uses TLS; binds as the `cn=config` admin over TLS on its own when the cluster has it (`ldaps` for `--as config`, StartTLS on its tunnel for `inspect` and `debug`) |
-| the e2e suite | connects over plain `ldap://`; binds as the `cn=config` admin after StartTLS, unverified, when the pod offers it |
+| the e2e suite | connects over plain `ldap://`; binds as the `cn=config` admin over `ldaps` on 1025, unverified, when the cluster has TLS |
 
 With `spec.ldap.tls.enabled: false` the operator configures the pods over
 `ldap://` on 1024, and the SlapdCluster says so:

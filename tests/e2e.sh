@@ -107,6 +107,8 @@ NODEPORT_LDAP="${NODEPORT_LDAP:-30389}"
 NODEPORT_LDAPS="${NODEPORT_LDAPS:-30636}"
 NODEPORT_POD_BASE="${NODEPORT_POD_BASE:-30400}"
 NODEPORT_RO_POD_BASE="${NODEPORT_RO_POD_BASE:-30410}"
+NODEPORT_POD_TLS_BASE="${NODEPORT_POD_TLS_BASE:-30420}"
+NODEPORT_RO_POD_TLS_BASE="${NODEPORT_RO_POD_TLS_BASE:-30430}"
 VALUES_FILE="${VALUES_FILE:-$( cd "$(dirname "$0")" && pwd )/values.slapd-persistent.yaml}"
 
 REGISTRY="${REGISTRY:-ghcr.io/chuck-chuck-chuck-net}"
@@ -271,6 +273,8 @@ Environment variables (with defaults):
   NAMESPACE_TESTING    = $NAMESPACE_TESTING
   NODEPORT_LDAP        = $NODEPORT_LDAP
   NODEPORT_LDAPS       = $NODEPORT_LDAPS
+  NODEPORT_POD_BASE    = $NODEPORT_POD_BASE (ldaps: $NODEPORT_POD_TLS_BASE)
+  NODEPORT_RO_POD_BASE = $NODEPORT_RO_POD_BASE (ldaps: $NODEPORT_RO_POD_TLS_BASE)
   REGISTRY             = $REGISTRY
   PROJECT              = $PROJECT
   TEST_RESOURCES       = $TEST_RESOURCES  (example or lab)
@@ -930,6 +934,7 @@ EOF
             -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 3)
         for i in $(seq 0 $((replicas - 1))); do
             local np=$((NODEPORT_POD_BASE + i))
+            local nps=$((NODEPORT_POD_TLS_BASE + i))
             kctl "$ctx" apply -f - <<EOF
 apiVersion: v1
 kind: Service
@@ -945,6 +950,10 @@ spec:
       port: 389
       targetPort: 1024
       nodePort: $np
+    - name: ldaps
+      port: 636
+      targetPort: 1025
+      nodePort: $nps
 EOF
         done
 
@@ -954,6 +963,7 @@ EOF
             -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)
         for i in $(seq 0 $((ro_replicas - 1))); do
             local np=$((NODEPORT_RO_POD_BASE + i))
+            local nps=$((NODEPORT_RO_POD_TLS_BASE + i))
             kctl "$ctx" apply -f - <<EOF
 apiVersion: v1
 kind: Service
@@ -969,6 +979,10 @@ spec:
       port: 389
       targetPort: 1024
       nodePort: $np
+    - name: ldaps
+      port: 636
+      targetPort: 1025
+      nodePort: $nps
 EOF
         done
     done
@@ -1155,6 +1169,10 @@ run_tests() {
         "E2E_NODE_IP=${local_ip}"
         "E2E_POD_NODEPORT_BASE=${NODEPORT_POD_BASE}"
         "E2E_RO_POD_NODEPORT_BASE=${NODEPORT_RO_POD_BASE}"
+        "E2E_POD_TLS_NODEPORT_BASE=${NODEPORT_POD_TLS_BASE}"
+        "E2E_RO_POD_TLS_NODEPORT_BASE=${NODEPORT_RO_POD_TLS_BASE}"
+        "E2E_LDAP_NODEPORT=${NODEPORT_LDAP}"
+        "E2E_LDAPS_NODEPORT=${NODEPORT_LDAPS}"
         "DB_CR_NAME=$DB_CR_NAME"
         "DB_CREDENTIALS_SECRET=$DB_CREDENTIALS_SECRET"
         "SCHEMA_CR_NAME=$SCHEMA_CR_NAME"

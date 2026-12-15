@@ -214,7 +214,7 @@ var _ = Describe("external replication", Label("external-replication"), Ordered,
 		// reason (retryConnectLDAP); this one must too.
 		var stanzas []string
 		Eventually(ctx, func() error {
-			c, err := ldap.DialURL("ldap://"+remoteAddr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+			c, err := dialAs(remoteAddr, configAdminDN, fixtureTLS)
 			if err != nil {
 				return fmt.Errorf("dial %s: %w", remoteAddr, err)
 			}
@@ -647,12 +647,16 @@ func checkRWPodStanzas(replicas int32, check func(pod string, stanzas []string) 
 	for i := int32(0); i < replicas; i++ {
 		podName := fmt.Sprintf("slapd-%d", i)
 		if err := func() error {
-			conn, cancel := dialPodLDAP(namespace, podName, fmt.Sprintf("%d", 14000+i))
-			defer cancel()
+			addr := podNodePortAddr(podName, "E2E_POD_NODEPORT_BASE")
+			conn, err := dialAs(addr, configAdminDN, fixtureTLS)
+			if err != nil {
+				return fmt.Errorf("%s: dial %s: %w", podName, addr, err)
+			}
 			defer conn.Close()
+			conn.SetTimeout(10 * time.Second)
 
-			// Local pod (dialPodLDAP), so the suite-wide rootPW is the right
-			// credential — see the note in BeforeEach.
+			// Local pod, so the suite-wide rootPW is the right credential —
+			// see the note in BeforeEach.
 			if err := bindAs(conn, configAdminDN, rootPW, fixtureTLS); err != nil {
 				return fmt.Errorf("%s: bind cn=admin,cn=config: %w", podName, err)
 			}
@@ -722,7 +726,7 @@ func dumpReplDiagnostics(addr, adminPassword, configPassword string) string {
 			"(multi-site runs export E2E_REMOTE_ROOT_PW; single-site uses rootPW)\n")
 		return b.String()
 	}
-	cfgConn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+	cfgConn, err := dialAs(addr, configAdminDN, fixtureTLS)
 	if err != nil {
 		fmt.Fprintf(&b, "config dial error: %v\n", err)
 		return b.String()

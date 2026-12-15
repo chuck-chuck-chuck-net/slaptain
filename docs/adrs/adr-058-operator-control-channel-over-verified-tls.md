@@ -38,9 +38,11 @@ reasons and the history.
   `ldaps`, `ldapi`, the data databases and anonymous binds are unaffected. The
   init container sets it at every pod start when TLS is on and removes it when
   TLS is off; the operator never writes it. On TLS clusters `slctl --as config`
-  reaches `cn=config` over `ldaps`; `slctl inspect`/`debug` and the e2e suite
-  use StartTLS on 1024, required by the cluster's spec and never continued in
-  plaintext when it fails.
+  reaches `cn=config` over `ldaps`; `slctl inspect`/`debug` use StartTLS on
+  1024, required by the cluster's spec and never continued in plaintext when it
+  fails. The e2e suite binds as the config admin over `ldaps` on 1025, like the
+  operator, through an `ldaps` port on every per-pod NodePort Service
+  (amendment 2026-12-15); one spec keeps the StartTLS route covered.
 - **A rejected certificate is reported on `ControlChannelEncrypted`**
   (amendment 2026-12-14): `False`, reason `CertificateRejected`, the pod, the
   server name and the x509 reason in the message; back to `True/VerifiedTLS` on
@@ -326,3 +328,27 @@ cluster: rejected within seconds, no status write for 75 s while rejected, no
 plaintext config bind in slapd's log, recovered after a correct certificate and
 a pod restart.
 
+## Amendment 2026-12-15: the e2e suite reaches cn=config over ldaps
+
+The enforcement amendment had the e2e suite upgrade its plaintext per-pod
+connections with StartTLS before a config-admin bind, because the per-pod
+NodePort Services carried only port 1024. Some of those connections had already
+been used: the read-only pods' dial helper binds as the data admin and searches
+the rootDSE before returning the connection, and the config-admin bind then
+sent StartTLS on it. slapd refuses StartTLS while it still counts an operation
+outstanding on the connection, and twice in CI the bind on `slapd-readonly-0`
+failed with `Operations Error: cannot start TLS when operations are outstanding`
+(the `write-timeout` spec, 83 of 84 specs green in each run). The read-write
+pods' config binds dialled afresh and never failed.
+
+Rather than order the operations so that the upgrade comes first, the suite now
+does what the operator does: TLS from the first byte. Every per-pod NodePort
+Service carries `ldaps` (636 → 1025) beside `ldap`, on the bases
+`NODEPORT_POD_TLS_BASE` (30420) and `NODEPORT_RO_POD_TLS_BASE` (30430); the
+Services a spec creates itself carry it too. A config-admin bind on a TLS
+cluster dials `ldaps://`, unverified as everywhere in the suite, and the bind
+helper refuses a config-admin bind on a connection that is not TLS, so a missed
+call site fails instead of sending the password in clear. StartTLS on 1024
+stays a supported route (`slctl inspect`/`debug` take it), and the
+control-channel spec still binds over it on a fresh connection, StartTLS as
+the first operation.

@@ -2,7 +2,6 @@ package e2e_test
 
 import (
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -527,7 +526,7 @@ func tryDialAnyPod(pod, bindDN, password string) (*ldap.Conn, error) {
 	if addr == "" {
 		return nil, fmt.Errorf("E2E_NODE_IP and the pod's NodePort base must be set to dial %s", pod)
 	}
-	conn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+	conn, err := dialAs(addr, bindDN, fixtureTLS)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s (%s): %w", pod, addr, err)
 	}

@@ -28,7 +28,7 @@ func emailDomainFromDN(dn string) string {
 var _ = Describe("config access", func() {
 
 	It("root DN binds to cn=config and reports correct suffix and rootDN", func() {
-		conn, err := ldap.Dial("tcp", localLDAPAddr)
+		conn, err := dialAs(localLDAPAddr, configAdminDN, fixtureTLS)
 		Expect(err).NotTo(HaveOccurred())
 		defer conn.Close()
 

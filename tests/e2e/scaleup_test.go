@@ -323,15 +323,16 @@ func readServerIDSids(ctx SpecContext, nodeIP, cluster string, ordinal int, conf
 	if err != nil {
 		return nil
 	}
-	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s:%d", nodeIP, svc.Spec.Ports[0].NodePort))
-	if err != nil {
-		return nil
-	}
-	defer conn.Close()
 	sc := &ldapv1alpha1.SlapdCluster{}
 	if err := crdClient.Get(ctx, client.ObjectKey{Name: cluster, Namespace: namespace}, sc); err != nil {
 		return nil
 	}
+	conn, err := dialAs(fmt.Sprintf("%s:%d", nodeIP, svc.Spec.Ports[0].NodePort),
+		configAdminDN, sc.Spec.LDAP.TLS.Enabled)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
 	if err := bindAs(conn, configAdminDN, configPW, sc.Spec.LDAP.TLS.Enabled); err != nil {
 		return nil
 	}

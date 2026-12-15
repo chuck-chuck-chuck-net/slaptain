@@ -115,9 +115,13 @@ E2E_SCALEUP=1 E2E_BACKUP=1 E2E_RESILIENCE=1 E2E_SCALE=1 \
   - **Migration** has its own script, `tests/e2e-migration.sh`.
 
 The script provisions NodePort Services for `slapd`, each RW pod, and each RO
-pod, exports `LDAP_ADDR` / `E2E_NODE_IP` / `E2E_POD_NODEPORT_BASE` /
-`E2E_RO_POD_NODEPORT_BASE` for the Go test process, runs `go test ./tests/e2e`,
-then tears the NodePorts down. There is no `kubectl port-forward` and no
+pod, each with `ldap` and `ldaps`, exports `LDAP_ADDR` / `E2E_NODE_IP` /
+`E2E_POD_NODEPORT_BASE` / `E2E_RO_POD_NODEPORT_BASE` (and their `ldaps`
+counterparts `E2E_POD_TLS_NODEPORT_BASE` / `E2E_RO_POD_TLS_NODEPORT_BASE` /
+`E2E_LDAPS_NODEPORT`) for the Go test process, runs `go test ./tests/e2e`,
+then tears the NodePorts down. The NodePorts are 30389/30636 for `slapd`,
+30400+/30420+ for RW pods and 30410+/30430+ for RO pods
+(`NODEPORT_*` to move them); a cluster sharing the node must leave them free. There is no `kubectl port-forward` and no
 in-cluster runner Job — both were retired in favour of NodePorts.
 
 The suite resolves the LDAP base DN from the primary `SlapdDatabase` CR's
@@ -283,7 +287,7 @@ operator, which set the value only at a pod's next start.
 default. It asserts `ControlChannelEncrypted=True/VerifiedTLS` on `slapd`. Then,
 on every pod, read-write and read-only, it asserts that a plaintext bind as
 `cn=admin,cn=config` is refused with `confidentialityRequired` (13), while the
-same bind after StartTLS succeeds. It restarts and writes nothing; run it alone
+same bind succeeds over `ldaps` and after StartTLS on a fresh connection. It restarts and writes nothing; run it alone
 with `E2E_LABEL_FILTER=control-channel`. Red against images from before
 ADR-058: the old init container leaves the plaintext bind working, and the old
 operator publishes no such condition.

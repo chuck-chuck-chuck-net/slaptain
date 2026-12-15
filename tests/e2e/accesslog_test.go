@@ -3,7 +3,6 @@ package e2e_test
 import (
 	"context"
 	"fmt"
-	"net"
 	"io"
 	"os"
 	"regexp"
@@ -571,7 +570,7 @@ func tryDialPodConfig(pod string) (*ldap.Conn, error) {
 	if addr == "" {
 		return nil, fmt.Errorf("E2E_NODE_IP and E2E_POD_NODEPORT_BASE must be set to dial %s", pod)
 	}
-	conn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}))
+	conn, err := dialAs(addr, configAdminDN, fixtureTLS)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s (%s): %w", pod, addr, err)
 	}
@@ -607,7 +606,7 @@ func dialPodAs(pod, bindDN, password string) *ldap.Conn {
 	Expect(addr).NotTo(BeEmpty(), "E2E_NODE_IP and E2E_POD_NODEPORT_BASE must be set")
 	var conn *ldap.Conn
 	Eventually(func() bool {
-		c, err := ldap.Dial("tcp", addr)
+		c, err := dialAs(addr, bindDN, fixtureTLS)
 		if err != nil {
 			return false
 		}
