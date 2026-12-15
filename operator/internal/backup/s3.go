@@ -25,17 +25,20 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // S3Config addresses an S3 (or S3-compatible) bucket. Credentials are NOT
@@ -93,108 +96,263 @@ func newClient(ctx context.Context, cfg S3Config) (*s3.Client, error) {
 	}), nil
 }
 
-// Upload streams localPath to s3://<bucket>/<key>, using multipart upload for
-// large objects. Returns the uploaded size.
-func Upload(ctx context.Context, cfg S3Config, key, localPath string) (int64, error) {
+// store is the bucket as the set operations see it: whole objects, one request
+// each. Nothing here uses multipart upload, so a bucket policy without the
+// multipart permissions suffices and every object is at most one request.
+type store struct {
+	client *s3.Client
+	bucket string
+}
+
+func newStore(ctx context.Context, cfg S3Config) (*store, error) {
+	client, err := newClient(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &store{client: client, bucket: cfg.Bucket}, nil
+}
+
+// GetObject implements ObjectGetter; a missing key is ErrNotFound.
+func (s *store) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	if err != nil {
+		var nsk *s3types.NoSuchKey
+		var nf *s3types.NotFound
+		if errors.As(err, &nsk) || errors.As(err, &nf) {
+			return nil, fmt.Errorf("s3://%s/%s: %w", s.bucket, key, ErrNotFound)
+		}
+		return nil, fmt.Errorf("get s3://%s/%s: %w", s.bucket, key, err)
+	}
+	return out.Body, nil
+}
+
+// putFile uploads a local file as one object with one PutObject.
+func (s *store) putFile(ctx context.Context, key, localPath string) (int64, error) {
 	f, err := os.Open(localPath)
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", localPath, err)
 	}
 	defer func() { _ = f.Close() }()
-
 	fi, err := f.Stat()
 	if err != nil {
 		return 0, fmt.Errorf("stat %s: %w", localPath, err)
 	}
-
-	client, err := newClient(ctx, cfg)
-	if err != nil {
-		return 0, err
-	}
-
-	// transfermanager.UploadObject buffers large files into parts and uploads
-	// them in parallel (multipart).
-	if _, err := transfermanager.New(client).UploadObject(ctx, &transfermanager.UploadObjectInput{
-		Bucket: aws.String(cfg.Bucket),
-		Key:    aws.String(key),
-		Body:   f,
+	if _, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(key),
+		Body:          f,
+		ContentLength: aws.Int64(fi.Size()),
 	}); err != nil {
-		return 0, fmt.Errorf("upload to s3://%s/%s: %w", cfg.Bucket, key, err)
+		return 0, fmt.Errorf("put s3://%s/%s: %w", s.bucket, key, err)
 	}
 	return fi.Size(), nil
 }
 
-// Download streams s3://<bucket>/<key> to outPath.
-func Download(ctx context.Context, cfg S3Config, key, outPath string) error {
-	client, err := newClient(ctx, cfg)
+// UploadSet uploads the set staged in dir (the parts and the manifest.json
+// the cutter wrote) under setPrefix: every part, one request each, in manifest
+// order, then the manifest, last, which marks the set complete. Returns the
+// manifest key.
+func UploadSet(ctx context.Context, cfg S3Config, setPrefix, dir string, log io.Writer) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, ManifestName))
 	if err != nil {
-		return err
+		return "", fmt.Errorf("read staged manifest: %w", err)
 	}
-
-	resp, err := transfermanager.New(client).GetObject(ctx, &transfermanager.GetObjectInput{
-		Bucket: aws.String(cfg.Bucket),
-		Key:    aws.String(key),
-	})
+	m := &Manifest{}
+	if err := json.Unmarshal(raw, m); err != nil {
+		return "", fmt.Errorf("staged manifest does not parse: %w", err)
+	}
+	if err := m.Validate(); err != nil {
+		return "", fmt.Errorf("staged manifest: %w", err)
+	}
+	st, err := newStore(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("download s3://%s/%s: %w", cfg.Bucket, key, err)
+		return "", err
 	}
-	if c, ok := resp.Body.(io.Closer); ok {
-		defer func() { _ = c.Close() }()
+	setPrefix = strings.TrimSuffix(setPrefix, "/") + "/"
+	for _, p := range m.Parts {
+		n, err := st.putFile(ctx, setPrefix+p.Name, filepath.Join(dir, p.Name))
+		if err != nil {
+			return "", err
+		}
+		if n != p.Size {
+			return "", fmt.Errorf("staged part %s is %d bytes, the manifest records %d", p.Name, n, p.Size)
+		}
+		_, _ = fmt.Fprintf(log, "uploaded %s (%d bytes)\n", setPrefix+p.Name, n)
 	}
-
-	out, err := os.Create(outPath)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", outPath, err)
+	manifestKey := setPrefix + ManifestName
+	if _, err := st.putFile(ctx, manifestKey, filepath.Join(dir, ManifestName)); err != nil {
+		return "", err
 	}
-
-	// Close explicitly (not deferred) so the flush error is surfaced.
-	_, copyErr := io.Copy(out, resp.Body)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return fmt.Errorf("write %s: %w", outPath, copyErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close %s: %w", outPath, closeErr)
-	}
-	return nil
+	_, _ = fmt.Fprintf(log, "uploaded %s: %d part(s), %d entries, %d LDIF bytes\n",
+		manifestKey, len(m.Parts), m.EntryCount, m.LDIFBytes)
+	return manifestKey, nil
 }
 
-// Preflight validates that a backup object is restorable BEFORE any destructive
-// restore step, so a bad/unreachable/wrong backup fails with neither downtime
-// nor data loss (ADR-014 amendment): the object is fetchable, decompresses, and
-// its first entry is a restorable suffix entry (`dn: <suffix>`) — slapcat emits
-// the suffix entry first, so a short read suffices.
+// FetchManifest reads and validates the manifest of a set.
+func FetchManifest(ctx context.Context, cfg S3Config, manifestKey string) (*Manifest, error) {
+	st, err := newStore(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return ReadManifest(ctx, st, manifestKey)
+}
+
+// openSource opens a restore source for reading the gzipped LDIF: a set's
+// parts concatenated and verified as they are read, or a single object read
+// as it is. verified says which. A part key is refused: it holds a fragment.
+func openSource(ctx context.Context, st *store, key string) (r io.Reader, closeFn func(), verified bool, err error) {
+	switch ClassifyKey(key) {
+	case KeyPart:
+		return nil, nil, false, fmt.Errorf("%s is one part of a backup set; restore from the set's %s", key, ManifestName)
+	case KeySet:
+		m, err := ReadManifest(ctx, st, key)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return NewSetReader(ctx, st, key, m), func() {}, true, nil
+	default:
+		body, err := st.GetObject(ctx, key)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return body, func() { _ = body.Close() }, false, nil
+	}
+}
+
+// Download writes the restore source named by key to outPath as one gzip file
+// (the concatenation of a set's parts, each checked against the manifest as it
+// arrives). Returns whether the source was verified: a single-object backup
+// from before sets has nothing to verify against.
+func Download(ctx context.Context, cfg S3Config, key, outPath string) (bool, error) {
+	st, err := newStore(ctx, cfg)
+	if err != nil {
+		return false, err
+	}
+	src, closeSrc, verified, err := openSource(ctx, st, key)
+	if err != nil {
+		return false, err
+	}
+	defer closeSrc()
+	out, err := os.Create(outPath)
+	if err != nil {
+		return false, fmt.Errorf("create %s: %w", outPath, err)
+	}
+	// Close explicitly (not deferred) so the flush error is surfaced.
+	_, copyErr := io.Copy(out, src)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return false, copyErr
+	}
+	if closeErr != nil {
+		return false, fmt.Errorf("close %s: %w", outPath, closeErr)
+	}
+	return verified, nil
+}
+
+// Preflight validates that a backup is restorable BEFORE any destructive
+// restore step, so a bad, unreachable, incomplete or wrong backup fails with
+// neither downtime nor data loss (ADR-014): for a set, the manifest exists and
+// names this suffix, and every part is downloaded and checked against its size
+// and sha256; for both layouts the LDIF decompresses and its first entry is a
+// restorable suffix entry (`dn: <suffix>`). Returns whether the source was
+// verified: a single-object backup is restored unverified.
 //
 // The replication password is deliberately not checked. It once was, against a
 // hash of cn=replication,<suffix> stamped onto the object, because a restored
 // pod replicated as an identity that lived in the restored data. Since ADR-027
 // a pod replicates as its node-local identity, converged from the database's
 // Secret on every pod after the restore, so nothing in the dump decides it.
-func Preflight(ctx context.Context, cfg S3Config, key, suffix string) error {
-	client, err := newClient(ctx, cfg)
+func Preflight(ctx context.Context, cfg S3Config, key, suffix string) (bool, error) {
+	st, err := newStore(ctx, cfg)
+	if err != nil {
+		return false, err
+	}
+	if ClassifyKey(key) == KeySet {
+		m, err := ReadManifest(ctx, st, key)
+		if err != nil {
+			return false, err
+		}
+		if !strings.EqualFold(m.Suffix, suffix) {
+			return false, fmt.Errorf("backup set %s is of suffix %q, the database's suffix is %q",
+				SetPrefix(key), m.Suffix, suffix)
+		}
+		// Every byte of every part, before anything is scaled down.
+		if _, err := io.Copy(io.Discard, NewSetReader(ctx, st, key, m)); err != nil {
+			return false, err
+		}
+	}
+	// The suffix entry, from the start of the stream (a set's start was just
+	// verified; reading it again costs the first part at most).
+	src, closeSrc, verified, err := openSource(ctx, st, key)
+	if err != nil {
+		return false, err
+	}
+	defer closeSrc()
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return false, fmt.Errorf("backup s3://%s/%s is not valid gzip: %w", cfg.Bucket, key, err)
+	}
+	defer func() { _ = gz.Close() }()
+	if err := validateSuffixEntry(gz, suffix); err != nil {
+		return false, fmt.Errorf("backup s3://%s/%s: %w", cfg.Bucket, key, err)
+	}
+	return verified, nil
+}
+
+// Delete removes s3://<bucket>/<key>: retention pruning of a single-object
+// backup. A small control-plane call, so the operator runs it inline.
+func Delete(ctx context.Context, cfg S3Config, key string) error {
+	st, err := newStore(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	resp, err := transfermanager.New(client).GetObject(ctx, &transfermanager.GetObjectInput{
-		Bucket: aws.String(cfg.Bucket),
+	return st.delete(ctx, key)
+}
+
+func (s *store) delete(ctx context.Context, key string) error {
+	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
+	}); err != nil {
+		return fmt.Errorf("delete s3://%s/%s: %w", s.bucket, key, err)
+	}
+	return nil
+}
+
+// DeleteSet removes every object of the set named by manifestKey, the
+// manifest first (ADR-014 decision 6), so a set interrupted halfway through
+// its deletion can never pass verification as complete. The set's objects are
+// found by listing its prefix, so a retry after a partial deletion finds the
+// parts the manifest no longer names.
+func DeleteSet(ctx context.Context, cfg S3Config, manifestKey string) error {
+	st, err := newStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	prefix := SetPrefix(manifestKey)
+	// <cluster>/<database>/<timestamp>/ at the least: never list, and so never
+	// delete, a shorter prefix than a set's own.
+	if ClassifyKey(manifestKey) != KeySet || strings.Count(prefix, "/") < 3 {
+		return fmt.Errorf("%q is not the manifest of a backup set; refusing to delete under %q", manifestKey, prefix)
+	}
+	var listed []string
+	pager := s3.NewListObjectsV2Paginator(st.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(st.bucket),
+		Prefix: aws.String(prefix),
 	})
-	if err != nil {
-		return fmt.Errorf("download s3://%s/%s: %w", cfg.Bucket, key, err)
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("list s3://%s/%s: %w", st.bucket, prefix, err)
+		}
+		for _, o := range page.Contents {
+			listed = append(listed, aws.ToString(o.Key))
+		}
 	}
-	if c, ok := resp.Body.(io.Closer); ok {
-		defer func() { _ = c.Close() }()
-	}
-
-	// The object decompresses and its first entry is the suffix.
-	gz, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return fmt.Errorf("backup s3://%s/%s is not valid gzip: %w", cfg.Bucket, key, err)
-	}
-	defer func() { _ = gz.Close() }()
-
-	if err := validateSuffixEntry(gz, suffix); err != nil {
-		return fmt.Errorf("backup s3://%s/%s: %w", cfg.Bucket, key, err)
+	for _, key := range SetDeletionOrder(manifestKey, listed) {
+		if err := st.delete(ctx, key); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -319,41 +477,4 @@ func ldifValue(line, attr string) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-// Delete removes s3://<bucket>/<key>. Used by retention pruning. It is a small
-// control-plane call (not a data transfer), so the operator runs it inline.
-func Delete(ctx context.Context, cfg S3Config, key string) error {
-	client, err := newClient(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: aws.String(cfg.Bucket),
-		Key:    aws.String(key),
-	}); err != nil {
-		return fmt.Errorf("delete s3://%s/%s: %w", cfg.Bucket, key, err)
-	}
-	return nil
-}
-
-// ObjectSize returns the size in bytes of s3://<bucket>/<key> via a HeadObject.
-// The backup controller calls it once, when a backup Job completes, to record
-// status.sizeBytes — a small control-plane call, run inline like Delete.
-func ObjectSize(ctx context.Context, cfg S3Config, key string) (int64, error) {
-	client, err := newClient(ctx, cfg)
-	if err != nil {
-		return 0, err
-	}
-	head, err := client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: aws.String(cfg.Bucket),
-		Key:    aws.String(key),
-	})
-	if err != nil {
-		return 0, fmt.Errorf("head s3://%s/%s: %w", cfg.Bucket, key, err)
-	}
-	if head.ContentLength == nil {
-		return 0, nil
-	}
-	return *head.ContentLength, nil
 }

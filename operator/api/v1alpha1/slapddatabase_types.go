@@ -350,8 +350,10 @@ type BootstrapS3Source struct {
 	// storage configures the S3 bucket, endpoint, region, and credentials.
 	// +required
 	Storage S3StorageSpec `json:"storage"`
-	// key is the object key (within storage.prefix) of the gzipped LDIF
-	// artifact to restore.
+	// key is the full object key of the backup to restore: a backup set's
+	// "manifest.json" (the set is verified before anything is scaled down), or
+	// a single gzipped LDIF object, which is restored unverified. A part of a
+	// set is refused.
 	// +required
 	Key string `json:"key"`
 }

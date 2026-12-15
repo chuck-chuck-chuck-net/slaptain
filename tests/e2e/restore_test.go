@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +57,10 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 		sourceCount    int
 		nodeIP         string
 		anySpecFailed  bool
+		// srcKey is the multi-part source set's manifest key; restoredCount
+		// the entries the restore cluster holds after the first spec.
+		srcKey        string
+		restoredCount int
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -117,7 +123,8 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 	})
 
 	It("restores a backup into a fresh cluster via bootstrapFrom", func(ctx SpecContext) {
-		By("creating a source backup and waiting for Completed")
+		By("creating a source backup with a 1Ki partSize, so the fixture's dump is a set of several parts")
+		partSize := resource.MustParse("1Ki")
 		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdBackup{
 			ObjectMeta: metav1.ObjectMeta{Name: srcBackup, Namespace: namespace},
 			Spec: ldapv1alpha1.SlapdBackupSpec{
@@ -125,16 +132,22 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 				Storage: ldapv1alpha1.S3StorageSpec{
 					Bucket: bucket, Endpoint: endpoint, Region: "us-east-1",
 					CredentialsSecretName: credSecret,
+					PartSize:              &partSize,
 				},
 			},
 		})).To(Succeed())
+		src := &ldapv1alpha1.SlapdBackup{}
 		Eventually(ctx, func() ldapv1alpha1.SlapdBackupPhase {
-			b := &ldapv1alpha1.SlapdBackup{}
-			if err := crdClient.Get(ctx, client.ObjectKey{Name: srcBackup, Namespace: namespace}, b); err != nil {
+			if err := crdClient.Get(ctx, client.ObjectKey{Name: srcBackup, Namespace: namespace}, src); err != nil {
 				return ""
 			}
-			return b.Status.Phase
+			return src.Status.Phase
 		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(Equal(ldapv1alpha1.BackupPhaseCompleted))
+
+		By("asserting the source backup is a multi-part set (ADR-014 amendment 2026-12-14)")
+		m := assertBackupSet(ctx, bucket, src, 1024)
+		Expect(len(m.Parts)).To(BeNumerically(">=", 2), "a 1Ki partSize must cut the fixture's dump into several parts")
+		srcKey = src.Status.Path
 
 		By("creating a fresh restore cluster + database with bootstrapFrom")
 		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdCluster{
@@ -211,6 +224,139 @@ var _ = Describe("restore", Label("restore"), Label("restore-bootstrap"), Ordere
 		}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(BeTrue(),
 			"restored database never reported DataPresent=True although its DIT is fully restored: %s",
 			describeDataPresent(dpCond))
+
+		By("verifying the database records that its source set was verified")
+		rdb := &ldapv1alpha1.SlapdDatabase{}
+		Expect(crdClient.Get(ctx, client.ObjectKey{Name: restoreDB, Namespace: namespace}, rdb)).To(Succeed())
+		rv := findCondition(rdb.Status.Conditions, "RestoreVerified")
+		Expect(rv).NotTo(BeNil(), "a database restored through bootstrapFrom carries RestoreVerified")
+		Expect(rv.Status).To(Equal(metav1.ConditionTrue), "RestoreVerified: %s %s", rv.Reason, rv.Message)
+		Expect(rv.Reason).To(Equal("ManifestVerified"))
+
+		restoredCount = sourceCount
+	})
+
+	// ADR-014 amendment 2026-12-14, decision 2: a set with a damaged part is
+	// refused before anything is scaled down, naming the part. The request is
+	// not cancelled: once the part is repaired the same restore goes through,
+	// which also leaves the cluster free for the specs that follow.
+	It("refuses a set with a damaged part before scaling down, and restores it once repaired", func(ctx SpecContext) {
+		const req = "restore-damaged-part"
+		Expect(srcKey).NotTo(BeEmpty(), "needs the multi-part source set of the first spec")
+
+		By("copying the source set and overwriting 8 bytes of its second part")
+		damagedKey := copyBackupSet(ctx, bucket, srcKey, "damaged-e2e")
+		part2 := setDir(bucket, damagedKey) + "/part-0002.ldif.gz"
+		code, out := versitygwShell(ctx, fmt.Sprintf(
+			`set -e; dd if=/dev/zero of=%q bs=1 seek=16 count=8 conv=notrunc; cmp -s %q %q && exit 7 || true`,
+			part2, part2, setDir(bucket, srcKey)+"/part-0002.ldif.gz"))
+		Expect(code).To(BeZero(), "damaging %s (exit 7: the damage changed nothing):\n%s", part2, out)
+
+		By("requesting an in-place restore from the damaged set")
+		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdRestore{
+			ObjectMeta: metav1.ObjectMeta{Name: req, Namespace: namespace},
+			Spec: ldapv1alpha1.SlapdRestoreSpec{
+				DatabaseRef: restoreDB,
+				Source: ldapv1alpha1.RestoreSource{S3: &ldapv1alpha1.BootstrapS3Source{
+					Storage: ldapv1alpha1.S3StorageSpec{
+						Bucket: bucket, Endpoint: endpoint, Region: "us-east-1",
+						CredentialsSecretName: credSecret,
+					},
+					Key: damagedKey,
+				}},
+			},
+		})).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			if CurrentSpecReport().Failed() && keepOnFailure() {
+				return
+			}
+			_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdRestore{ObjectMeta: metav1.ObjectMeta{Name: req, Namespace: namespace}})
+		})
+
+		By("waiting for preflight to refuse the set, naming the damaged part")
+		Eventually(ctx, func() string {
+			sc := &ldapv1alpha1.SlapdCluster{}
+			if err := crdClient.Get(ctx, client.ObjectKey{Name: restoreCluster, Namespace: namespace}, sc); err != nil {
+				return ""
+			}
+			if sc.Status.Restore == nil || sc.Status.Restore.Phase != ldapv1alpha1.RestorePreflight {
+				return ""
+			}
+			return sc.Status.Restore.Message
+		}).WithTimeout(3*time.Minute).WithPolling(3*time.Second).Should(
+			And(ContainSubstring("part-0002.ldif.gz"), ContainSubstring("sha256")),
+			"preflight should refuse the set and name the damaged part")
+
+		By("verifying the cluster keeps serving while the set is damaged")
+		Consistently(ctx, func() bool {
+			sc := &ldapv1alpha1.SlapdCluster{}
+			if err := crdClient.Get(ctx, client.ObjectKey{Name: restoreCluster, Namespace: namespace}, sc); err != nil {
+				return false
+			}
+			if sc.Status.Restore == nil || sc.Status.Restore.Phase != ldapv1alpha1.RestorePreflight {
+				return false
+			}
+			sts, err := k8sClient.AppsV1().StatefulSets(namespace).Get(ctx, restoreCluster, metav1.GetOptions{})
+			return err == nil && sts.Spec.Replicas != nil && *sts.Spec.Replicas == 1
+		}).WithTimeout(40*time.Second).WithPolling(5*time.Second).Should(BeTrue(),
+			"replicas=1 and phase Preflight while the set is damaged — destroy-last")
+
+		By("repairing the part; the same request then passes preflight and completes")
+		code, out = versitygwShell(ctx, fmt.Sprintf(`cp %q %q`, setDir(bucket, srcKey)+"/part-0002.ldif.gz", part2))
+		Expect(code).To(BeZero(), "repair %s:\n%s", part2, out)
+		awaitRestoreRequest(ctx, restoreCluster, restoreDB, req, restoredCount)
+
+		sr := &ldapv1alpha1.SlapdRestore{}
+		Expect(crdClient.Get(ctx, client.ObjectKey{Name: req, Namespace: namespace}, sr)).To(Succeed())
+		v := findCondition(sr.Status.Conditions, "Verified")
+		Expect(v).NotTo(BeNil(), "a SlapdRestore carries a Verified condition")
+		Expect(v.Status).To(Equal(metav1.ConditionTrue), "Verified: %s %s", v.Reason, v.Message)
+	})
+
+	// A backup taken before sets is one gzip object. It still restores, and the
+	// restore says it was not verified. The concatenated parts of a set are
+	// exactly such an object, so one is made from the source set.
+	It("restores a single-object backup from before sets, reported not verified", func(ctx SpecContext) {
+		const (
+			req       = "restore-single-object"
+			legacyKey = "legacy-e2e/slapd/backup.ldif.gz"
+		)
+		Expect(srcKey).NotTo(BeEmpty(), "needs the multi-part source set of the first spec")
+
+		By("writing the source set's parts, concatenated, as one object")
+		code, out := versitygwShell(ctx, fmt.Sprintf(`set -e; mkdir -p %q; cat %q/part-*.ldif.gz > %q`,
+			path.Dir("/data/"+bucket+"/"+legacyKey), setDir(bucket, srcKey), "/data/"+bucket+"/"+legacyKey))
+		Expect(code).To(BeZero(), "write %s:\n%s", legacyKey, out)
+
+		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdRestore{
+			ObjectMeta: metav1.ObjectMeta{Name: req, Namespace: namespace},
+			Spec: ldapv1alpha1.SlapdRestoreSpec{
+				DatabaseRef: restoreDB,
+				Source: ldapv1alpha1.RestoreSource{S3: &ldapv1alpha1.BootstrapS3Source{
+					Storage: ldapv1alpha1.S3StorageSpec{
+						Bucket: bucket, Endpoint: endpoint, Region: "us-east-1",
+						CredentialsSecretName: credSecret,
+					},
+					Key: legacyKey,
+				}},
+			},
+		})).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			if CurrentSpecReport().Failed() && keepOnFailure() {
+				return
+			}
+			_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdRestore{ObjectMeta: metav1.ObjectMeta{Name: req, Namespace: namespace}})
+		})
+
+		awaitRestoreRequest(ctx, restoreCluster, restoreDB, req, restoredCount)
+
+		sr := &ldapv1alpha1.SlapdRestore{}
+		Expect(crdClient.Get(ctx, client.ObjectKey{Name: req, Namespace: namespace}, sr)).To(Succeed())
+		v := findCondition(sr.Status.Conditions, "Verified")
+		Expect(v).NotTo(BeNil(), "a SlapdRestore carries a Verified condition")
+		Expect(v.Status).To(Equal(metav1.ConditionFalse), "Verified: %s %s", v.Reason, v.Message)
+		Expect(v.Reason).To(Equal("SingleObject"))
+		fmt.Fprintf(GinkgoWriter, "single-object restore: Verified=%s/%s: %s\n", v.Status, v.Reason, v.Message)
 	})
 
 	// ADR-025: an artifact whose suffix entry is a GLUE entry (the multi-site

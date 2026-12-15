@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -52,6 +53,35 @@ func s3ConfigFromStorage(ctx context.Context, c client.Client, ns string, st lda
 		AccessKeyID:     string(secret.Data["access-key-id"]),
 		SecretAccessKey: string(secret.Data["secret-access-key"]),
 	}, nil
+}
+
+const (
+	// conditionVerified is SlapdRestore's verdict on its source.
+	conditionVerified = "Verified"
+	// conditionRestoreVerified is the same verdict on a SlapdDatabase restored
+	// through bootstrapFrom.
+	conditionRestoreVerified = "RestoreVerified"
+)
+
+// restoreVerifiedCondition says whether a restore's source was verified
+// (ADR-014 amendment 2026-12-14, decision 2). It is a function of the key: a
+// backup set either verifies or never passes preflight; a single object
+// carries nothing to verify against.
+func restoreVerifiedCondition(condType, key string, generation int64) metav1.Condition {
+	c := metav1.Condition{
+		Type:               condType,
+		Status:             metav1.ConditionTrue,
+		Reason:             "ManifestVerified",
+		Message:            fmt.Sprintf("backup set %s: the manifest and every part's size and sha256 were checked before scale-down and again by each restore Job", backup.SetPrefix(key)),
+		ObservedGeneration: generation,
+		LastTransitionTime: metav1.Now(),
+	}
+	if backup.ClassifyKey(key) != backup.KeySet {
+		c.Status = metav1.ConditionFalse
+		c.Reason = "SingleObject"
+		c.Message = fmt.Sprintf("%s is a single-object backup (taken before backup sets): it carries no manifest, so its restore is not verified", key)
+	}
+	return c
 }
 
 // reconcileRestore drives the bootstrapFrom restore state machine (ADR-014). It
@@ -221,6 +251,8 @@ func (r *SlapdClusterReconciler) reconcileRestore(ctx context.Context, sc *ldapv
 // it stays in Preflight and retries. On success it advances to ScalingDown.
 func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, sc *ldapv1alpha1.SlapdCluster, rst *ldapv1alpha1.SlapdClusterRestoreStatus) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	var unverified []string
+	var lastKey string
 	for _, name := range rst.Databases {
 		sd := &ldapv1alpha1.SlapdDatabase{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, sd); err != nil {
@@ -236,17 +268,30 @@ func (r *SlapdClusterReconciler) reconcileRestorePreflight(ctx context.Context, 
 			rst.Message = fmt.Sprintf("preflight: %s: %v", name, err)
 			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
-		if err := backup.Preflight(ctx, cfg, key, sd.Spec.Suffix); err != nil {
+		// A backup set is downloaded whole and checked part by part here,
+		// with the cluster still serving (ADR-014 amendment 2026-12-14).
+		verified, err := backup.Preflight(ctx, cfg, key, sd.Spec.Suffix)
+		if err != nil {
 			rst.Message = fmt.Sprintf("preflight failed for %s: %v", name, err)
 			log.Info("restore preflight failed; cluster stays up, will retry", "database", name, "err", err)
 			return true, ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
+		if !verified {
+			unverified = append(unverified, name)
+		}
+		lastKey = key
+	}
+	msg := "preflight passed; scaling down for offline restore"
+	if len(unverified) > 0 {
+		msg = fmt.Sprintf("preflight passed (not verified, single-object backup: %s); scaling down for offline restore",
+			strings.Join(unverified, ", "))
 	}
 	rst.Phase = ldapv1alpha1.RestoreScalingDown
-	rst.Message = "preflight passed; scaling down for offline restore"
-	log.Info("restore preflight passed; scaling down", "databases", rst.Databases)
+	rst.Message = msg
+	log.Info("restore preflight passed; scaling down", "databases", rst.Databases, "unverified", unverified)
+	// A SlapdRestore names exactly one database, so lastKey is its source.
 	if err := r.updateRestoreRequest(ctx, sc.Namespace, rst.RequestRef,
-		ldapv1alpha1.RestoreRequestRestoring, "preflight passed; scaling down for offline restore"); err != nil {
+		ldapv1alpha1.RestoreRequestRestoring, msg, restoreVerifiedCondition(conditionVerified, lastKey, 0)); err != nil {
 		return true, ctrl.Result{}, err
 	}
 	return true, ctrl.Result{RequeueAfter: 5 * time.Second}, nil
@@ -329,7 +374,7 @@ func (r *SlapdClusterReconciler) pendingRestoreRequest(ctx context.Context, sc *
 // updateRestoreRequest fetches the named SlapdRestore (if any) and advances its
 // status phase. A no-op when name is empty (a bootstrapFrom-driven restore) or
 // the SlapdRestore was deleted mid-restore (the machine continues regardless).
-func (r *SlapdClusterReconciler) updateRestoreRequest(ctx context.Context, ns, name string, phase ldapv1alpha1.SlapdRestorePhase, msg string) error {
+func (r *SlapdClusterReconciler) updateRestoreRequest(ctx context.Context, ns, name string, phase ldapv1alpha1.SlapdRestorePhase, msg string, conds ...metav1.Condition) error {
 	if name == "" {
 		return nil
 	}
@@ -339,6 +384,10 @@ func (r *SlapdClusterReconciler) updateRestoreRequest(ctx context.Context, ns, n
 			return nil
 		}
 		return fmt.Errorf("get SlapdRestore %q: %w", name, err)
+	}
+	for _, c := range conds {
+		c.ObservedGeneration = sr.Generation
+		setCondition(&sr.Status.Conditions, c)
 	}
 	return r.setRestoreRequestPhase(ctx, sr, phase, msg)
 }
@@ -547,6 +596,17 @@ func (r *SlapdClusterReconciler) markRestored(ctx context.Context, sc *ldapv1alp
 			Name:       name, Namespace: sc.Namespace,
 		}
 		patch.Status.RestoreApplied = true
+		// Whether the source was verified rides along, so a database restored
+		// from a single-object backup says so for as long as it exists.
+		sd := &ldapv1alpha1.SlapdDatabase{}
+		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sc.Namespace}, sd); err != nil {
+			return fmt.Errorf("mark %q restoreApplied: %w", name, err)
+		}
+		if _, key, err := r.resolveBootstrapSource(ctx, sc, sd); err == nil {
+			patch.Status.Conditions = []metav1.Condition{
+				restoreVerifiedCondition(conditionRestoreVerified, key, sd.Generation),
+			}
+		}
 		ac, err := applyConfiguration(patch)
 		if err != nil {
 			return fmt.Errorf("mark %q restoreApplied: %w", name, err)

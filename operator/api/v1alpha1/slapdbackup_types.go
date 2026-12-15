@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -27,10 +28,22 @@ type S3StorageSpec struct {
 	// bucket is the S3 bucket name.
 	// +required
 	Bucket string `json:"bucket"`
-	// prefix is an optional key prefix within the bucket. Backup objects are
-	// written under "<prefix>/<cluster>/<database>/<timestamp>.ldif.gz".
+	// prefix is an optional key prefix within the bucket. A backup is a set of
+	// objects under "<prefix>/<cluster>/<database>/<timestamp>/": the parts
+	// "part-NNNN.ldif.gz" and "manifest.json", written last.
 	// +optional
 	Prefix string `json:"prefix,omitempty"`
+	// partSize bounds each part of a backup set: every part is a complete gzip
+	// stream of at most this many bytes, uploaded in one request. Unset means
+	// 1Gi; the smallest accepted is 1Ki. Ignored by restores, which read the
+	// sizes from the set's manifest.
+	// +optional
+	PartSize *resource.Quantity `json:"partSize,omitempty"`
+	// stagingSizeLimit is the size limit of the emptyDir the backup and restore
+	// Jobs stage the compressed dump in, which holds the whole compressed dump
+	// at once. Unset means no limit.
+	// +optional
+	StagingSizeLimit *resource.Quantity `json:"stagingSizeLimit,omitempty"`
 	// endpoint is the S3 endpoint URL. Leave empty for AWS S3; set it for an
 	// S3-compatible store (Ceph RGW, versitygw), e.g. "https://s3.example:9000".
 	// +optional
@@ -106,10 +119,13 @@ type SlapdBackupStatus struct {
 	// completedAt is when the backup finished (success or failure).
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	// path is the S3 object key of the completed artifact.
+	// path is the S3 key of the backup set's manifest
+	// ("<prefix>/<cluster>/<database>/<timestamp>/manifest.json"). A backup
+	// taken before backup sets has the key of its single object here.
 	// +optional
 	Path string `json:"path,omitempty"`
-	// sizeBytes is the size of the uploaded artifact in bytes.
+	// sizeBytes is the size of the uploaded artifact in bytes: the sum of the
+	// set's parts.
 	// +optional
 	SizeBytes int64 `json:"sizeBytes,omitempty"`
 	// sourcePod is the slapd pod the artifact was read from (today always

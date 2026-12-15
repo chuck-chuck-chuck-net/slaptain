@@ -161,11 +161,11 @@ func TestBackupJobMountsAccesslogOnSingleReplicaMeshMember(t *testing.T) {
 					Name: testDBName, Namespace: "ns",
 					Spec: ldapv1alpha1.SlapdDatabaseSpec{Suffix: testSuffix},
 				},
-				sc, "init:img", "operator:img", "key",
+				sc, "init:img", "operator:img", "key", nil,
 			)
 
 			spec := job.Spec.Template.Spec
-			gotMount := hasMountPath(spec.InitContainers[0].VolumeMounts, ldapv1alpha1.AccesslogRoot)
+			gotMount := hasMountPath(containerByName(spec.InitContainers, "slapcat").VolumeMounts, ldapv1alpha1.AccesslogRoot)
 			if gotMount != tt.want {
 				t.Errorf("slapcat container %s mount = %v, want %v — %s",
 					ldapv1alpha1.AccesslogRoot, gotMount, tt.want, tt.why)

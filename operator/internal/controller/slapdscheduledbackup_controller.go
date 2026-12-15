@@ -192,14 +192,20 @@ func (r *SlapdScheduledBackupReconciler) enforceRetention(ctx context.Context, s
 	}
 
 	for _, sb := range prune {
-		// Delete the S3 object first — it isn't garbage-collected with the CR.
+		// Delete the S3 objects first — they are not garbage-collected with the CR.
 		if sb.Status.Path != "" {
 			cfg, err := r.s3Config(ctx, sb)
 			if err != nil {
 				logf.FromContext(ctx).Error(err, "skipping prune: cannot build S3 config", "backup", sb.Name)
 				continue
 			}
-			if err := backup.Delete(ctx, cfg, sb.Status.Path); err != nil {
+			// A set goes whole, manifest first (ADR-014 decision 6); a
+			// single object from before sets goes as before.
+			del := backup.Delete
+			if backup.ClassifyKey(sb.Status.Path) == backup.KeySet {
+				del = backup.DeleteSet
+			}
+			if err := del(ctx, cfg, sb.Status.Path); err != nil {
 				logf.FromContext(ctx).Error(err, "skipping prune: S3 delete failed", "backup", sb.Name, "key", sb.Status.Path)
 				continue
 			}

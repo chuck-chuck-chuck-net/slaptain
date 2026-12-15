@@ -299,7 +299,7 @@ func TestBackupSourcePodMatchesJobAffinity(t *testing.T) {
 	}
 
 	want := backupSourcePod(sc)
-	job := buildBackupJob(sb, sd, sc, "init:latest", "operator:latest", "k/e/y.ldif.gz")
+	job := buildBackupJob(sb, sd, sc, "init:latest", "operator:latest", "k/e/y.ldif.gz", nil)
 
 	terms := job.Spec.Template.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 	if len(terms) != 1 {

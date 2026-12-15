@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -166,7 +167,13 @@ func (r *SlapdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
-	objectKey := backupObjectKey(sb, sc, sd)
+	// The key is fixed when the Job is created and recorded with it, so a
+	// backup Job an older operator started (one object, no manifest) is
+	// finished under the key it is writing.
+	objectKey := sb.Status.Path
+	if objectKey == "" {
+		objectKey = backupManifestKey(sb, sc, sd)
+	}
 
 	// Where the artifact comes from is a static fact about how backups work
 	// (the Job co-locates with pod-0), so it is recorded on every pass, not only
@@ -198,26 +205,7 @@ func (r *SlapdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// Create the Job if it doesn't exist yet.
 	if !jobExists {
-		// slapcat has to be able to open the volume it is dumping, so the
-		// backup Job takes the image the cluster runs (ADR-040, ADR-059),
-		// not the operator's current default.
-		images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		initImage := images.Images.Init
-		job = buildBackupJob(sb, sd, sc, initImage, r.OperatorImage, objectKey)
-		if err := controllerutil.SetControllerReference(sb, job, r.Scheme); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{}, fmt.Errorf("create backup Job: %w", err)
-		}
-		log.Info("created backup Job", "job", jobName, "key", objectKey)
-		now := metav1.Now()
-		sb.Status.StartedAt = &now
-		r.setRunning(ctx, sb, jobName, objectKey, "BackupStarted", "backup Job created")
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		return r.startBackupJob(ctx, sb, sd, sc, jobName, objectKey)
 	}
 
 	// Observe the existing Job.
@@ -229,15 +217,20 @@ func (r *SlapdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		case batchv1.JobComplete:
 			now := metav1.Now()
 			sb.Status.CompletedAt = &now
-			// Record the artifact size (HEAD the object). Best-effort: a HEAD
-			// failure must not flip a successful backup to Failed, so we log and
-			// leave sizeBytes unset rather than erroring.
+			// Record the artifact size from the set's manifest. Best-effort: a
+			// failed read must not flip a successful backup to Failed, so we log
+			// and leave sizeBytes unset rather than erroring.
 			if cfg, err := s3ConfigFromStorage(ctx, r.Client, sb.Namespace, sb.Spec.Storage); err != nil {
 				log.Info("backup completed but reading S3 credentials for size failed; sizeBytes unset", "err", err)
-			} else if size, err := backup.ObjectSize(ctx, cfg, objectKey); err != nil {
-				log.Info("backup completed but object HEAD failed; sizeBytes unset", "err", err)
+			} else if backup.ClassifyKey(objectKey) != backup.KeySet {
+				log.Info("backup completed as a single object (an older operator started it); sizeBytes unset", "key", objectKey)
+			} else if m, err := backup.FetchManifest(ctx, cfg, objectKey); err != nil {
+				log.Info("backup completed but reading its manifest failed; sizeBytes unset", "err", err)
 			} else {
-				sb.Status.SizeBytes = size
+				sb.Status.SizeBytes = 0
+				for _, p := range m.Parts {
+					sb.Status.SizeBytes += p.Size
+				}
 			}
 			r.setTerminal(ctx, sb, ldapv1alpha1.BackupPhaseCompleted, jobName, objectKey, "BackupCompleted", "backup uploaded to S3")
 			return ctrl.Result{}, nil
@@ -257,16 +250,69 @@ func (r *SlapdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 }
 
-// backupObjectKey computes a stable S3 object key from the backup's immutable
-// creation timestamp (so reconciles never produce a drifting key):
-// "<prefix>/<cluster>/<database>/<creationTimestamp>.ldif.gz".
-func backupObjectKey(sb *ldapv1alpha1.SlapdBackup, sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDatabase) string {
+// startBackupJob creates the backup Job, or fails the backup on a partSize it
+// cannot cut to.
+func (r *SlapdBackupReconciler) startBackupJob(ctx context.Context, sb *ldapv1alpha1.SlapdBackup, sd *ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCluster, jobName, manifestKey string) (ctrl.Result, error) {
+	if _, err := backupPartSize(sb.Spec.Storage); err != nil {
+		now := metav1.Now()
+		sb.Status.CompletedAt = &now
+		r.setTerminal(ctx, sb, ldapv1alpha1.BackupPhaseFailed, "", "", "InvalidPartSize", err.Error())
+		return ctrl.Result{}, nil
+	}
+	databases, err := r.clusterDatabases(ctx, sc)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// slapcat has to be able to open the volume it is dumping, so the
+	// backup Job takes the image the cluster runs (ADR-040, ADR-059),
+	// not the operator's current default.
+	images, err := clusterDataPlaneImages(ctx, r.Client, sc, r.OperatorImage, r.DefaultImageTag)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	job := buildBackupJob(sb, sd, sc, images.Images.Init, r.OperatorImage, manifestKey, databases)
+	if err := controllerutil.SetControllerReference(sb, job, r.Scheme); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
+		return ctrl.Result{}, fmt.Errorf("create backup Job: %w", err)
+	}
+	logf.FromContext(ctx).Info("created backup Job", "job", jobName, "key", manifestKey)
+	now := metav1.Now()
+	sb.Status.StartedAt = &now
+	r.setRunning(ctx, sb, jobName, manifestKey, "BackupStarted", "backup Job created")
+	return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+}
+
+// backupManifestKey computes the key of the backup set's manifest from the
+// backup's immutable creation timestamp (so reconciles never produce a
+// drifting key): "<prefix>/<cluster>/<database>/<creationTimestamp>/manifest.json".
+// The set's parts sit beside it (ADR-014 amendment 2026-12-14).
+func backupManifestKey(sb *ldapv1alpha1.SlapdBackup, sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDatabase) string {
 	ts := sb.CreationTimestamp.UTC().Format("20060102T150405Z")
-	key := sc.Name + "/" + sd.Name + "/" + ts + ".ldif.gz"
+	key := sc.Name + "/" + sd.Name + "/" + ts + "/" + backup.ManifestName
 	if p := strings.Trim(sb.Spec.Storage.Prefix, "/"); p != "" {
 		key = p + "/" + key
 	}
 	return key
+}
+
+// clusterDatabases lists the names of the cluster's SlapdDatabases, sorted,
+// for the manifest: a database left out of a backup then shows in the backup
+// record itself.
+func (r *SlapdBackupReconciler) clusterDatabases(ctx context.Context, sc *ldapv1alpha1.SlapdCluster) ([]string, error) {
+	var list ldapv1alpha1.SlapdDatabaseList
+	if err := r.List(ctx, &list, client.InNamespace(sc.Namespace)); err != nil {
+		return nil, fmt.Errorf("list SlapdDatabases: %w", err)
+	}
+	var names []string
+	for _, sd := range list.Items {
+		if sd.Spec.ClusterRef == sc.Name {
+			names = append(names, sd.Name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // recordSource stamps the backup's source circumstances into status: the pod

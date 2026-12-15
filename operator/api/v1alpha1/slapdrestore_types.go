@@ -95,7 +95,11 @@ type SlapdRestoreStatus struct {
 	// observedGeneration is the .metadata.generation the controller last reconciled.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// conditions holds standard Kubernetes condition entries.
+	// conditions holds standard Kubernetes condition entries. "Verified" says
+	// whether the source was checked before the restore: True for a backup set
+	// whose manifest and every part's size and sha256 matched, False with
+	// reason SingleObject for a backup taken before sets, which carries
+	// nothing to check against.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

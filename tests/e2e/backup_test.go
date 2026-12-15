@@ -81,10 +81,11 @@ var _ = Describe("backup", Label("backup"), Ordered, func() {
 		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(Equal(ldapv1alpha1.BackupPhaseCompleted),
 			"backup did not complete; check the %s-backup Job logs", backupName)
 
-		By("asserting the artifact path and size were recorded")
-		Expect(got.Status.Path).NotTo(BeEmpty(), "status.path should be the S3 object key")
-		Expect(got.Status.Path).To(HaveSuffix(".ldif.gz"))
+		By("asserting the backup is a set: parts within partSize (default 1Gi) and a manifest written last (ADR-014 amendment 2026-12-14)")
+		Expect(got.Status.Path).NotTo(BeEmpty(), "status.path should be the set's manifest key")
 		Expect(got.Status.SizeBytes).To(BeNumerically(">", 0), "status.sizeBytes should be the uploaded artifact size")
+		m := assertBackupSet(ctx, bucket, &got, 1<<30)
+		Expect(m.Parts).To(HaveLen(1), "a dump that fits in one part is a one-part set")
 
 		By("asserting the backup recorded WHERE it read from (ADR-014 amendment 2026-09-12)")
 		// A backup is one pod's view of the DIT. Which pod, and whether that pod

@@ -135,7 +135,7 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 		// RW pod: download the artifact, wipe the target DB files, slapadd offline.
 		volumes = append(volumes,
 			pvcVolume("config", t.configPVC),
-			corev1.Volume{Name: volumeStaging, EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			stagingVolume(st),
 		)
 		downloadArgs := []string{"restore-download", "--bucket", st.Bucket, "--key", objectKey, "--out", restoreLDIFFile}
 		if st.Endpoint != "" {
@@ -156,7 +156,7 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 		initContainers = []corev1.Container{{
 			Name:    "download",
 			Image:   operatorImage,
-			Command: []string{"/manager"},
+			Command: []string{operatorBinary},
 			Args:    downloadArgs,
 			Env: []corev1.EnvVar{
 				{Name: "AWS_ACCESS_KEY_ID", ValueFrom: secretRef("access-key-id")},

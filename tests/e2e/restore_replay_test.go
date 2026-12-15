@@ -65,9 +65,12 @@ func artifactGrepExitCode(ctx context.Context, bucket, objectKey, needle string)
 			Name:  ecName,
 			Image: "busybox:stable",
 			// Distinguish "not in the artifact" (grep's 1) from "no artifact"
-			// (3) — the second would mean the check itself is broken.
+			// (3) — the second would mean the check itself is broken. A backup
+			// set (status.path names its manifest) is read as its parts
+			// concatenated, which is one gzip stream of the dump.
 			Command: []string{"sh", "-c",
-				`test -f "$F" || { echo "artifact not found: $F" >&2; exit 3; }; gzip -dc "$F" | grep -q -- "$N"`},
+				`test -f "$F" || { echo "artifact not found: $F" >&2; exit 3; }
+if [ "${F##*/}" = manifest.json ]; then cat "${F%/*}"/part-*.ldif.gz; else cat "$F"; fi | gzip -dc | grep -q -- "$N"`},
 			Env: []corev1.EnvVar{
 				{Name: "F", Value: path},
 				{Name: "N", Value: needle},

@@ -166,7 +166,7 @@ func TestBackupAndRestoreJobsCarryTheLabels(t *testing.T) {
 	sb := &ldapv1alpha1.SlapdBackup{Name: "nightly", Namespace: sc.Namespace}
 	sc.Status.Restore = &ldapv1alpha1.SlapdClusterRestoreStatus{ID: "r1"}
 
-	assertJobLabels(t, buildBackupJob(sb, sd, sc, "init:1", goldenOperatorImage, "key"))
+	assertJobLabels(t, buildBackupJob(sb, sd, sc, "init:1", goldenOperatorImage, "key", nil))
 	assertJobLabels(t, buildRestoreJob(sc, sd, ldapv1alpha1.S3StorageSpec{}, "key", "init:1", goldenOperatorImage,
 		restorePodTarget{jobName: "slapd-0-restore", dataPVC: "data-slapd-0", loadData: true}))
 }

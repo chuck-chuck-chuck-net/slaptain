@@ -37,7 +37,7 @@ func TestBackupJobDumpsNoReplicationEntry(t *testing.T) {
 			Spec: ldapv1alpha1.SlapdDatabaseSpec{Suffix: testSuffix},
 		},
 		&ldapv1alpha1.SlapdCluster{Name: testClusterName, Namespace: "ns"},
-		"init:img", "operator:img", "key",
+		"init:img", "operator:img", "key", nil,
 	)
 	spec := job.Spec.Template.Spec
 	for _, c := range append(spec.InitContainers, spec.Containers...) {

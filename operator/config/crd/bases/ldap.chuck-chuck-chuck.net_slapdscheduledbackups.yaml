@@ -132,15 +132,37 @@ spec:
                       insecureTLS disables TLS certificate verification against the endpoint.
                       Use only for testing against a self-signed S3-compatible server. Default false.
                     type: boolean
+                  partSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      partSize bounds each part of a backup set: every part is a complete gzip
+                      stream of at most this many bytes, uploaded in one request. Unset means
+                      1Gi; the smallest accepted is 1Ki. Ignored by restores, which read the
+                      sizes from the set's manifest.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                   prefix:
                     description: |-
-                      prefix is an optional key prefix within the bucket. Backup objects are
-                      written under "<prefix>/<cluster>/<database>/<timestamp>.ldif.gz".
+                      prefix is an optional key prefix within the bucket. A backup is a set of
+                      objects under "<prefix>/<cluster>/<database>/<timestamp>/": the parts
+                      "part-NNNN.ldif.gz" and "manifest.json", written last.
                     type: string
                   region:
                     description: region is the S3 region. Some S3-compatible stores
                       ignore it.
                     type: string
+                  stagingSizeLimit:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      stagingSizeLimit is the size limit of the emptyDir the backup and restore
+                      Jobs stage the compressed dump in, which holds the whole compressed dump
+                      at once. Unset means no limit.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                 required:
                 - bucket
                 - credentialsSecretName

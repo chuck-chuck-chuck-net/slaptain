@@ -18,22 +18,28 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/chuck-chuck-chuck-net/slaptain/operator/internal/backup"
 )
 
 // s3Subcommands are the multi-call entrypoints the backup/restore Jobs invoke on
-// the operator image (ADR-014). They run a one-shot S3 transfer and exit, rather
-// than starting the controller manager.
+// the operator binary (ADR-014). They run one step and exit, rather than
+// starting the controller manager.
 var s3Subcommands = map[string]bool{
+	"copy-binary":      true,
+	"backup-cut":       true,
 	"backup-upload":    true,
 	"restore-download": true,
 }
 
-// maybeRunS3Subcommand dispatches to a one-shot S3 transfer when invoked as
+// maybeRunS3Subcommand dispatches to a one-shot step when invoked as
 // `manager <subcommand> ...`, then exits. It returns false (and does nothing)
 // for the normal manager invocation so main() proceeds to start the manager.
 func maybeRunS3Subcommand() bool {
@@ -44,53 +50,118 @@ func maybeRunS3Subcommand() bool {
 
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	var (
-		bucket   = fs.String("bucket", "", "S3 bucket (required)")
-		endpoint = fs.String("endpoint", "", "S3 endpoint URL (empty for AWS S3)")
-		region   = fs.String("region", "", "S3 region")
-		key      = fs.String("key", "", "S3 object key (required)")
-		file     = fs.String("file", "", "local file to upload (backup-upload)")
-		out      = fs.String("out", "", "local path to write (restore-download)")
-		insecure = fs.Bool("insecure-tls", false, "skip TLS verification against the endpoint (test-only)")
+		bucket    = fs.String("bucket", "", "S3 bucket")
+		endpoint  = fs.String("endpoint", "", "S3 endpoint URL (empty for AWS S3)")
+		region    = fs.String("region", "", "S3 region")
+		key       = fs.String("key", "", "restore source key: a set's manifest.json or a single object (restore-download)")
+		out       = fs.String("out", "", "local path to write (restore-download)")
+		setPrefix = fs.String("set-prefix", "", "key prefix of the backup set (backup-upload)")
+		dir       = fs.String("dir", "", "staging directory holding the parts and manifest.json (backup-cut, backup-upload)")
+		to        = fs.String("to", "", "path to copy this binary to (copy-binary)")
+		insecure  = fs.Bool("insecure-tls", false, "skip TLS verification against the endpoint (test-only)")
+		partSize  = fs.Int64("part-size", backup.DefaultPartSize, "largest part in bytes (backup-cut)")
+		m         backup.Manifest
+		databases string
 	)
+	fs.StringVar(&m.Cluster, "cluster", "", "cluster name, for the manifest (backup-cut)")
+	fs.StringVar(&m.Database, "database", "", "database name, for the manifest (backup-cut)")
+	fs.StringVar(&m.Suffix, "suffix", "", "database suffix, for the manifest (backup-cut)")
+	fs.StringVar(&m.SourcePod, "source-pod", "", "pod the dump is read from, for the manifest (backup-cut)")
+	fs.StringVar(&m.Timestamp, "timestamp", "", "the backup's timestamp, for the manifest (backup-cut)")
+	fs.StringVar(&databases, "databases", "", "comma-separated databases of the cluster, for the manifest (backup-cut)")
 	// flag.ExitOnError handles parse errors for us.
 	_ = fs.Parse(os.Args[2:])
 
-	if *bucket == "" || *key == "" {
-		fmt.Fprintln(os.Stderr, "Error: --bucket and --key are required")
-		os.Exit(2)
-	}
-
-	cfg := backup.S3Config{
-		Bucket:      *bucket,
-		Endpoint:    *endpoint,
-		Region:      *region,
-		InsecureTLS: *insecure,
-	}
+	cfg := backup.S3Config{Bucket: *bucket, Endpoint: *endpoint, Region: *region, InsecureTLS: *insecure}
 	ctx := context.Background()
 
+	var err error
 	switch name {
+	case "copy-binary":
+		err = copyBinary(*to)
+	case "backup-cut":
+		if databases != "" {
+			m.Databases = strings.Split(databases, ",")
+		}
+		err = cutDump(os.Stdin, *dir, *partSize, m)
 	case "backup-upload":
-		if *file == "" {
-			fmt.Fprintln(os.Stderr, "Error: --file is required for backup-upload")
-			os.Exit(2)
+		if *bucket == "" || *setPrefix == "" || *dir == "" {
+			err = fmt.Errorf("--bucket, --set-prefix and --dir are required")
+			break
 		}
-		size, err := backup.Upload(ctx, cfg, *key, *file)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Printf("uploaded %d bytes to s3://%s/%s\n", size, *bucket, *key)
+		_, err = backup.UploadSet(ctx, cfg, *setPrefix, *dir, os.Stdout)
 	case "restore-download":
-		if *out == "" {
-			fmt.Fprintln(os.Stderr, "Error: --out is required for restore-download")
-			os.Exit(2)
+		if *bucket == "" || *key == "" || *out == "" {
+			err = fmt.Errorf("--bucket, --key and --out are required")
+			break
 		}
-		if err := backup.Download(ctx, cfg, *key, *out); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
+		var verified bool
+		if verified, err = backup.Download(ctx, cfg, *key, *out); err == nil {
+			if verified {
+				fmt.Printf("downloaded and verified the backup set s3://%s/%s to %s\n", *bucket, *key, *out)
+			} else {
+				fmt.Printf("downloaded s3://%s/%s to %s: a single-object backup, not verified\n", *bucket, *key, *out)
+			}
 		}
-		fmt.Printf("downloaded s3://%s/%s to %s\n", *bucket, *key, *out)
 	}
-
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	return true
+}
+
+// copyBinary copies this executable to dst, so a container whose image lacks
+// it (the backup Job's slapcat container) can run the cutter.
+func copyBinary(dst string) error {
+	if dst == "" {
+		return fmt.Errorf("--to is required")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(self)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// cutDump cuts the LDIF on r into parts in dir and writes the set's
+// manifest.json there, completed from what the cutter learned.
+func cutDump(r io.Reader, dir string, partSize int64, m backup.Manifest) error {
+	if dir == "" {
+		return fmt.Errorf("--dir is required")
+	}
+	res, err := backup.Cut(r, partSize, func(name string) (io.WriteCloser, error) {
+		return os.Create(filepath.Join(dir, name))
+	})
+	if err != nil {
+		return err
+	}
+	m.FormatVersion = backup.ManifestFormatVersion
+	m.Parts, m.EntryCount, m.LDIFBytes, m.SourceContextCSN = res.Parts, res.EntryCount, res.LDIFBytes, res.ContextCSN
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, backup.ManifestName), append(raw, '\n'), 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "cut %d entries, %d LDIF bytes into %d part(s) of at most %d bytes\n",
+		res.EntryCount, res.LDIFBytes, len(res.Parts), partSize)
+	return nil
 }

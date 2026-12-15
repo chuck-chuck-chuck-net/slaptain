@@ -56,8 +56,8 @@ func init() {
 
 // nolint:gocyclo
 func main() {
-	// Multi-call binary: `manager backup-upload|restore-download ...` runs a
-	// one-shot S3 transfer (used by the backup/restore Jobs, ADR-014) and exits
+	// Multi-call binary: `manager copy-binary|backup-cut|backup-upload|restore-download ...`
+	// runs one step of a backup or restore Job (ADR-014) and exits
 	// before any manager flags are parsed.
 	if maybeRunS3Subcommand() {
 		return

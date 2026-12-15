@@ -17,17 +17,48 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
+	"strings"
+	"time"
+
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
+	"github.com/chuck-chuck-chuck-net/slaptain/operator/internal/backup"
 )
 
 const (
 	backupStagingPath = "/staging"
-	backupDumpFile    = "/staging/dump.ldif.gz"
+	// The backup Job's init containers share the operator binary through this
+	// volume: the cutter runs in slapcat's container, on slapcat's stdout.
+	volumeTools     = "tools"
+	backupToolsPath = "/tools"
+	backupCutter    = backupToolsPath + operatorBinary
+	// operatorBinary is the operator image's entrypoint; its subcommands run
+	// the Jobs' S3 steps.
+	operatorBinary = "/manager"
 )
+
+// backupPartSize resolves storage.s3.partSize: unset is 1Gi, below 1Ki is
+// refused (ADR-014 amendment 2026-12-14).
+func backupPartSize(st ldapv1alpha1.S3StorageSpec) (int64, error) {
+	if st.PartSize == nil {
+		return backup.DefaultPartSize, nil
+	}
+	n := st.PartSize.Value()
+	if n < backup.MinPartSize {
+		return 0, fmt.Errorf("storage.partSize %s is below the minimum 1Ki", st.PartSize.String())
+	}
+	return n, nil
+}
+
+// stagingVolume is the emptyDir the backup and restore Jobs stage the
+// compressed dump in, bounded by storage.s3.stagingSizeLimit when set.
+func stagingVolume(st ldapv1alpha1.S3StorageSpec) corev1.Volume {
+	return corev1.Volume{Name: volumeStaging, EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: st.StagingSizeLimit}}
+}
 
 // backupPodSecurityContext mirrors the StatefulSet's pod security context so the
 // backup Job can read the slapd-owned PVC files (fsGroup) and stays admissible
@@ -48,15 +79,30 @@ func backupPodSecurityContext(sc *ldapv1alpha1.SlapdCluster) *corev1.PodSecurity
 	}
 }
 
-// buildBackupJob constructs the two-step backup Job (ADR-014 Phase 3): an init
-// container (slapd-init image) runs `slapcat | gzip` into an emptyDir staging
-// volume, then the main container (operator image) uploads it to S3 via the
-// `manager backup-upload` subcommand. The Job is co-located with pod-0
-// (required PodAffinity) so it can mount that pod's ReadWriteOnce config/data
-// PVCs while slapd holds them (RWO permits same-node co-mount; slapcat is safe
-// online on back-mdb — see ADR-014).
-func buildBackupJob(sb *ldapv1alpha1.SlapdBackup, sd *ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCluster, initImage, operatorImage, objectKey string) *batchv1.Job {
+// buildBackupJob constructs the backup Job (ADR-014; the set layout is the
+// amendment of 2026-12-14). Three steps, in order:
+//
+//   - "tools" (operator image) copies the operator binary into a shared
+//     emptyDir, because the cutter is Go and the slapd-init image is not;
+//   - "slapcat" (slapd-init image) pipes `slapcat` into that binary's
+//     `backup-cut`, which writes the parts and manifest.json into staging;
+//   - "upload" (operator image) puts every part with one request, the
+//     manifest last.
+//
+// Dump and upload stay sequential, so staging holds the whole compressed dump.
+// The Job is co-located with pod-0 (required PodAffinity) so it can mount that
+// pod's ReadWriteOnce config/data PVCs while slapd holds them (RWO permits
+// same-node co-mount; slapcat is safe online on back-mdb — see ADR-014).
+//
+// manifestKey is the set's manifest key (backupManifestKey); databases are the
+// cluster's databases at the time, recorded in the manifest.
+func buildBackupJob(sb *ldapv1alpha1.SlapdBackup, sd *ldapv1alpha1.SlapdDatabase, sc *ldapv1alpha1.SlapdCluster, initImage, operatorImage, manifestKey string, databases []string) *batchv1.Job {
 	st := sb.Spec.Storage
+	// The controller refuses an invalid partSize before it builds the Job.
+	partSize, err := backupPartSize(st)
+	if err != nil {
+		partSize = backup.DefaultPartSize
+	}
 	configPVC := "config-" + sc.Name + "-0"
 	dataPVC := "data-" + sc.Name + "-0"
 
@@ -72,27 +118,46 @@ func buildBackupJob(sb *ldapv1alpha1.SlapdBackup, sd *ldapv1alpha1.SlapdDatabase
 		{Name: volumeData, MountPath: dataMountPath},
 		{Name: volumeStaging, MountPath: backupStagingPath},
 	})
+	mounts = append(mounts, corev1.VolumeMount{Name: volumeTools, MountPath: backupToolsPath, ReadOnly: true})
 	volumes := volumesWithAccesslog(sc, []corev1.Volume{
 		pvcVolume("config", configPVC),
 		pvcVolume("data", dataPVC),
-		{Name: volumeStaging, EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		stagingVolume(st),
+		{Name: volumeTools, EmptyDir: &corev1.EmptyDirVolumeSource{}},
 	})
 
-	// slapcat → gzip into staging. bash + pipefail so a slapcat failure isn't
-	// masked by gzip's exit 0. Config is read-only; data is RW because LMDB
-	// registers a reader slot in the lock file even for a read transaction.
+	tools := corev1.Container{
+		Name:            "tools",
+		Image:           operatorImage,
+		Command:         []string{operatorBinary},
+		Args:            []string{"copy-binary", "--to", backupCutter},
+		VolumeMounts:    []corev1.VolumeMount{{Name: volumeTools, MountPath: backupToolsPath}},
+		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &noEsc, Capabilities: dropAll},
+	}
+
+	// slapcat → cutter into staging. bash + pipefail so a slapcat failure isn't
+	// masked by the cutter's exit 0. Config is read-only; data is RW because
+	// LMDB registers a reader slot in the lock file even for a read
+	// transaction. The names are Kubernetes object names, so they need no
+	// quoting; the suffix travels in the environment.
+	cut := fmt.Sprintf(`set -eo pipefail
+slapcat -F /config/slapd.d -b "$SUFFIX" | %s backup-cut --dir %s --part-size %d \
+  --cluster %s --database %s --suffix "$SUFFIX" --source-pod %s \
+  --timestamp %s --databases %s`,
+		backupCutter, backupStagingPath, partSize, sc.Name, sd.Name, backupSourcePod(sc),
+		sb.CreationTimestamp.UTC().Format(time.RFC3339), strings.Join(databases, ","))
 	slapcat := corev1.Container{
 		Name:            "slapcat",
 		Image:           initImage,
 		ImagePullPolicy: sc.Spec.Images.Init.PullPolicy,
-		Command: []string{jobShell, "-c", `set -eo pipefail
-slapcat -F /config/slapd.d -b "$SUFFIX" | gzip -c > ` + backupDumpFile},
+		Command:         []string{jobShell, "-c", cut},
 		Env:             []corev1.EnvVar{{Name: "SUFFIX", Value: sd.Spec.Suffix}},
 		VolumeMounts:    mounts,
 		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &noEsc, Capabilities: dropAll},
 	}
 
-	uploadArgs := []string{"backup-upload", "--bucket", st.Bucket, "--key", objectKey, "--file", backupDumpFile}
+	uploadArgs := []string{"backup-upload", "--bucket", st.Bucket,
+		"--set-prefix", backup.SetPrefix(manifestKey), "--dir", backupStagingPath}
 	if st.Endpoint != "" {
 		uploadArgs = append(uploadArgs, "--endpoint", st.Endpoint)
 	}
@@ -112,7 +177,7 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | gzip -c > ` + backupDumpFile},
 	upload := corev1.Container{
 		Name:    "upload",
 		Image:   operatorImage,
-		Command: []string{"/manager"},
+		Command: []string{operatorBinary},
 		Args:    uploadArgs,
 		Env: []corev1.EnvVar{
 			{Name: "AWS_ACCESS_KEY_ID", ValueFrom: secretRef("access-key-id")},
@@ -149,7 +214,7 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | gzip -c > ` + backupDumpFile},
 					RestartPolicy:    corev1.RestartPolicyNever,
 					SecurityContext:  backupPodSecurityContext(sc),
 					ImagePullSecrets: sc.Spec.ImagePullSecrets,
-					InitContainers:   []corev1.Container{slapcat},
+					InitContainers:   []corev1.Container{tools, slapcat},
 					Containers:       []corev1.Container{upload},
 					Volumes:          volumes,
 				},
