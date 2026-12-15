@@ -180,7 +180,7 @@ func buildPreflightJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdData
 	backoff := int32(0)
 	deadline := int64(preflightDeadline.Seconds())
 	ttl := int32(600) // ADR-018 R4: a backstop; the restore reaps it by its id
-	return &batchv1.Job{
+	return withStoreIdentity(&batchv1.Job{
 		Name:      preflightJobName(sd, sc.Status.Restore.ID, st, key),
 		Namespace: sc.Namespace,
 		Labels: withOperatorLabels(sc.Name, map[string]string{
@@ -214,5 +214,5 @@ func buildPreflightJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdData
 				},
 			},
 		},
-	}
+	}, st)
 }

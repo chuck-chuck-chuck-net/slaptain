@@ -111,7 +111,7 @@ func buildPruneJob(ssb *ldapv1alpha1.SlapdScheduledBackup, sb *ldapv1alpha1.Slap
 	}
 	backoff := int32(2)
 	ttl := int32(600) // ADR-018 R4: a backstop; retention reaps it
-	return &batchv1.Job{
+	return withStoreIdentity(&batchv1.Job{
 		Name:      pruneJobName(sb),
 		Namespace: ssb.Namespace,
 		Labels:    labels,
@@ -138,5 +138,5 @@ func buildPruneJob(ssb *ldapv1alpha1.SlapdScheduledBackup, sb *ldapv1alpha1.Slap
 				},
 			},
 		},
-	}
+	}, sb.Spec.Storage)
 }

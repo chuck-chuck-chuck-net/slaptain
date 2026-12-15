@@ -18,6 +18,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -228,11 +229,13 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | %s backup-cut --dir %s --part-size %d 
 		}
 	}
 
-	return job
+	return withStoreIdentity(job, st)
 }
 
 // s3StoreArgs are the store flags every S3 step of the operator binary takes
-// after its own: bucket, endpoint, region, TLS.
+// after its own: bucket, endpoint, region, TLS, and the credential source,
+// addressing and encryption, each only when set to other than its default, so
+// an unset storage renders the arguments it always did.
 func s3StoreArgs(st ldapv1alpha1.S3StorageSpec) []string {
 	args := []string{"--bucket", st.Bucket}
 	if st.Endpoint != "" {
@@ -244,12 +247,55 @@ func s3StoreArgs(st ldapv1alpha1.S3StorageSpec) []string {
 	if st.InsecureTLS {
 		args = append(args, "--insecure-tls")
 	}
+	if !storeUsesSecret(st) {
+		args = append(args, "--credentials-source", st.CredentialsSource)
+	}
+	if st.Addressing != "" {
+		args = append(args, "--addressing", st.Addressing)
+	}
+	if sse := st.ServerSideEncryption; sse != nil {
+		args = append(args, "--sse", sse.Mode)
+		if sse.KMSKeyID != "" {
+			args = append(args, "--sse-kms-key-id", sse.KMSKeyID)
+		}
+	}
 	return args
 }
 
+// storeUsesSecret: the credential source is secret, which unset means.
+func storeUsesSecret(st ldapv1alpha1.S3StorageSpec) bool {
+	return st.CredentialsSource == "" || st.CredentialsSource == backup.CredentialsSecret
+}
+
+// withStoreIdentity gives a Job that talks to the store the identity its
+// storage names: the ServiceAccount, the extra pod labels and the pod
+// annotations, which is what pod-identity schemes bind to. The operator's
+// labels win over the user's (admission refuses those keys already).
+func withStoreIdentity(job *batchv1.Job, st ldapv1alpha1.S3StorageSpec) *batchv1.Job {
+	tmpl := &job.Spec.Template
+	if st.ServiceAccountName != "" {
+		tmpl.Spec.ServiceAccountName = st.ServiceAccountName
+	}
+	if len(st.PodLabels) > 0 {
+		labels := maps.Clone(st.PodLabels)
+		maps.Copy(labels, tmpl.Labels)
+		tmpl.Labels = labels
+	}
+	if len(st.PodAnnotations) > 0 {
+		annotations := maps.Clone(st.PodAnnotations)
+		maps.Copy(annotations, tmpl.Annotations)
+		tmpl.Annotations = annotations
+	}
+	return job
+}
+
 // s3CredentialEnv hands the storage's static keys to an S3 step, from the
-// Secret storage.credentialsSecretName names.
+// Secret storage.credentialsSecretName names. Any other source sets none: the
+// step finds the pod's identity itself.
 func s3CredentialEnv(st ldapv1alpha1.S3StorageSpec) []corev1.EnvVar {
+	if !storeUsesSecret(st) {
+		return nil
+	}
 	secretRef := func(key string) *corev1.EnvVarSource {
 		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			Name: st.CredentialsSecretName,

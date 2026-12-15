@@ -415,6 +415,10 @@ func runAWS(raw []string) error {
 		return err
 	}
 
+	if src := storage.CredentialsSource; src != "" && src != "secret" {
+		return fmt.Errorf("the storage's credentialsSource is %s: its credentials belong to the backup Jobs' "+
+			"pod identity, which slctl does not have; run aws with credentials of your own", src)
+	}
 	accessKey, secretKey, err := readS3Credentials(ctx, coreClient, ns, storage.CredentialsSecretName)
 	if err != nil {
 		return err

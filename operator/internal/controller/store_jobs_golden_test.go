@@ -89,20 +89,20 @@ func storeJobGoldenCases() map[string]*batchv1.Job {
 	sc.Spec.Replication.Enabled = true
 	sc.Status.Restore = &ldapv1alpha1.SlapdClusterRestoreStatus{ID: "r1"}
 
-	ssb := &ldapv1alpha1.SlapdScheduledBackup{Name: "nightly", Namespace: "ns"}
+	ssb := &ldapv1alpha1.SlapdScheduledBackup{Name: testScheduleName, Namespace: "ns"}
 	expired := sb.DeepCopy()
 	expired.Status.Path = testManifestKey
 	expired.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
 
-	rw := restorePodTarget{jobName: "restore-rw", dataPVC: "data-x-0", configPVC: "config-x-0",
+	rw := restorePodTarget{jobName: jobRestoreRW, dataPVC: "data-x-0", configPVC: "config-x-0",
 		accesslogPVC: "accesslog-x-0", loadData: true}
 	ro := restorePodTarget{jobName: "restore-ro", dataPVC: "data-x-readonly-0"}
 
 	return map[string]*batchv1.Job{
-		"backup": buildBackupJob(sb, sd, sc, "init:img", "op:img",
+		jobBackup: buildBackupJob(sb, sd, sc, "init:img", "op:img",
 			backupManifestKey(sb, sc, sd), []string{testDBName}),
-		"preflight":  buildPreflightJob(sc, sd, st, testManifestKey, "op:img"),
-		"restore-rw": buildRestoreJob(sc, sd, st, testManifestKey, "init:img", "op:img", rw),
+		jobPreflight: buildPreflightJob(sc, sd, st, testManifestKey, "op:img"),
+		jobRestoreRW: buildRestoreJob(sc, sd, st, testManifestKey, "init:img", "op:img", rw),
 		"restore-ro": buildRestoreJob(sc, sd, st, testManifestKey, "init:img", "op:img", ro),
 		"prune":      buildPruneJob(ssb, expired, sc, "op:img"),
 	}

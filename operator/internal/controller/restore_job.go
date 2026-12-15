@@ -218,7 +218,7 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 	// because until it fires the Job's pod holds a deletion lease on this pod's
 	// config/data/accesslog PVCs.
 	ttl := int32(600)
-	return &batchv1.Job{
+	job := &batchv1.Job{
 		Name:      t.jobName,
 		Namespace: sc.Namespace,
 		Labels: withOperatorLabels(sc.Name, map[string]string{
@@ -244,4 +244,10 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 			},
 		},
 	}
+	if t.loadData {
+		// Only the read-write pods' Jobs download; the wipe-only Job never
+		// talks to the store.
+		withStoreIdentity(job, st)
+	}
+	return job
 }

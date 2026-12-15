@@ -24,6 +24,9 @@ import (
 // S3StorageSpec configures an S3 (or S3-compatible) object store for backup
 // artifacts. Shared by SlapdBackup, SlapdScheduledBackup, and
 // SlapdDatabase.spec.bootstrapFrom (see ADR-014).
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.credentialsSource) && self.credentialsSource != 'secret') || has(self.credentialsSecretName)",message="credentialsSecretName is required when credentialsSource is secret (the default)."
+// +kubebuilder:validation:XValidation:rule="!has(self.credentialsSource) || self.credentialsSource == 'secret' || !has(self.credentialsSecretName)",message="credentialsSecretName is used only by credentialsSource secret; remove it, or set credentialsSource to secret."
 type S3StorageSpec struct {
 	// bucket is the S3 bucket name.
 	// +required
@@ -51,17 +54,73 @@ type S3StorageSpec struct {
 	// region is the S3 region. Some S3-compatible stores ignore it.
 	// +optional
 	Region string `json:"region,omitempty"`
+	// credentialsSource says where the Jobs that talk to the store get their
+	// credentials (ADR-014 amendment 2026-12-14, decision 4). Unset means
+	// "secret".
+	//   - secret: static keys from the Secret credentialsSecretName names.
+	//   - aws: the AWS SDK's default chain, which covers IRSA and EKS Pod
+	//     Identity; bind the identity to serviceAccountName. Not validated on
+	//     a real AWS platform yet.
+	//   - huawei-cce-pod-identity: a pod-identity endpoint the platform injects
+	//     into the pod (HC_CONTAINER_CREDENTIALS_FULL_URI with
+	//     HC_CONTAINER_AUTHORIZATION_TOKEN_FILE); bind the identity to
+	//     serviceAccountName and set the platform's injection label in
+	//     podLabels. Not validated on the real platform yet.
+	// +kubebuilder:validation:Enum=secret;aws;huawei-cce-pod-identity
+	// +optional
+	CredentialsSource string `json:"credentialsSource,omitempty"`
 	// credentialsSecretName references a Secret holding the S3 credentials.
 	// Required keys (plaintext): "access-key-id" and "secret-access-key".
-	// (IRSA / workload-identity credentials are a future addition; the MVP is
-	// static key-based only.)
-	// +required
-	CredentialsSecretName string `json:"credentialsSecretName"`
+	// Required when credentialsSource is secret (or unset), refused otherwise.
+	// +optional
+	CredentialsSecretName string `json:"credentialsSecretName,omitempty"`
+	// serviceAccountName runs every Job that talks to the store (backup,
+	// restore preflight, restore, retention prune) under this ServiceAccount,
+	// which is what pod-identity schemes bind an identity to. Unset means the
+	// namespace's default ServiceAccount.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	// podLabels are added to the pods of every Job that talks to the store.
+	// The operator's own label keys (app.kubernetes.io/name, instance,
+	// component, managed-by, and the ldap.chuck-chuck-chuck.net/ prefix) are
+	// refused.
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['app.kubernetes.io/name', 'app.kubernetes.io/instance', 'app.kubernetes.io/component', 'app.kubernetes.io/managed-by']) && !k.startsWith('ldap.chuck-chuck-chuck.net/'))",message="podLabels may not set the operator's own label keys: app.kubernetes.io/name, app.kubernetes.io/instance, app.kubernetes.io/component, app.kubernetes.io/managed-by, or any key under ldap.chuck-chuck-chuck.net/."
+	// +optional
+	PodLabels map[string]string `json:"podLabels,omitempty"`
+	// podAnnotations are added to the pods of every Job that talks to the
+	// store.
+	// +optional
+	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
+	// addressing selects the request style: "path" (bucket in the path) or
+	// "virtual" (bucket in the host name). Unset means path-style for a
+	// custom endpoint and virtual-hosted style for AWS S3, as before the
+	// field existed. Some stores refuse one of the two; a refusal of
+	// path-style can read like a credentials error.
+	// +kubebuilder:validation:Enum=path;virtual
+	// +optional
+	Addressing string `json:"addressing,omitempty"`
+	// serverSideEncryption is sent with every upload. Unset sends no
+	// encryption header, and the bucket's own default applies.
+	// +optional
+	ServerSideEncryption *S3ServerSideEncryption `json:"serverSideEncryption,omitempty"`
 	// insecureTLS disables TLS certificate verification against the endpoint.
 	// Use only for testing against a self-signed S3-compatible server. Default false.
 	// +kubebuilder:default=false
 	// +optional
 	InsecureTLS bool `json:"insecureTLS,omitempty"`
+}
+
+// S3ServerSideEncryption is the server-side encryption an upload asks for.
+type S3ServerSideEncryption struct {
+	// mode is the encryption: "kms" sends x-amz-server-side-encryption:
+	// aws:kms.
+	// +kubebuilder:validation:Enum=kms
+	// +required
+	Mode string `json:"mode"`
+	// kmsKeyID is sent as x-amz-server-side-encryption-aws-kms-key-id, as
+	// given. Unset sends no key id, and the store chooses the key.
+	// +optional
+	KMSKeyID string `json:"kmsKeyID,omitempty"`
 }
 
 // SlapdBackupPhase represents the lifecycle phase of a backup.

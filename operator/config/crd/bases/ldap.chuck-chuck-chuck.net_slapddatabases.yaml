@@ -108,6 +108,17 @@ spec:
                         description: storage configures the S3 bucket, endpoint, region,
                           and credentials.
                         properties:
+                          addressing:
+                            description: |-
+                              addressing selects the request style: "path" (bucket in the path) or
+                              "virtual" (bucket in the host name). Unset means path-style for a
+                              custom endpoint and virtual-hosted style for AWS S3, as before the
+                              field existed. Some stores refuse one of the two; a refusal of
+                              path-style can read like a credentials error.
+                            enum:
+                            - path
+                            - virtual
+                            type: string
                           bucket:
                             description: bucket is the S3 bucket name.
                             type: string
@@ -115,8 +126,26 @@ spec:
                             description: |-
                               credentialsSecretName references a Secret holding the S3 credentials.
                               Required keys (plaintext): "access-key-id" and "secret-access-key".
-                              (IRSA / workload-identity credentials are a future addition; the MVP is
-                              static key-based only.)
+                              Required when credentialsSource is secret (or unset), refused otherwise.
+                            type: string
+                          credentialsSource:
+                            description: |-
+                              credentialsSource says where the Jobs that talk to the store get their
+                              credentials (ADR-014 amendment 2026-12-14, decision 4). Unset means
+                              "secret".
+                                - secret: static keys from the Secret credentialsSecretName names.
+                                - aws: the AWS SDK's default chain, which covers IRSA and EKS Pod
+                                  Identity; bind the identity to serviceAccountName. Not validated on
+                                  a real AWS platform yet.
+                                - huawei-cce-pod-identity: a pod-identity endpoint the platform injects
+                                  into the pod (HC_CONTAINER_CREDENTIALS_FULL_URI with
+                                  HC_CONTAINER_AUTHORIZATION_TOKEN_FILE); bind the identity to
+                                  serviceAccountName and set the platform's injection label in
+                                  podLabels. Not validated on the real platform yet.
+                            enum:
+                            - secret
+                            - aws
+                            - huawei-cce-pod-identity
                             type: string
                           endpoint:
                             description: |-
@@ -140,6 +169,30 @@ spec:
                               sizes from the set's manifest.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
+                          podAnnotations:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              podAnnotations are added to the pods of every Job that talks to the
+                              store.
+                            type: object
+                          podLabels:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              podLabels are added to the pods of every Job that talks to the store.
+                              The operator's own label keys (app.kubernetes.io/name, instance,
+                              component, managed-by, and the ldap.chuck-chuck-chuck.net/ prefix) are
+                              refused.
+                            type: object
+                            x-kubernetes-validations:
+                            - message: 'podLabels may not set the operator''s own
+                                label keys: app.kubernetes.io/name, app.kubernetes.io/instance,
+                                app.kubernetes.io/component, app.kubernetes.io/managed-by,
+                                or any key under ldap.chuck-chuck-chuck.net/.'
+                              rule: self.all(k, !(k in ['app.kubernetes.io/name',
+                                'app.kubernetes.io/instance', 'app.kubernetes.io/component',
+                                'app.kubernetes.io/managed-by']) && !k.startsWith('ldap.chuck-chuck-chuck.net/'))
                           prefix:
                             description: |-
                               prefix is an optional key prefix within the bucket. A backup is a set of
@@ -149,6 +202,33 @@ spec:
                           region:
                             description: region is the S3 region. Some S3-compatible
                               stores ignore it.
+                            type: string
+                          serverSideEncryption:
+                            description: |-
+                              serverSideEncryption is sent with every upload. Unset sends no
+                              encryption header, and the bucket's own default applies.
+                            properties:
+                              kmsKeyID:
+                                description: |-
+                                  kmsKeyID is sent as x-amz-server-side-encryption-aws-kms-key-id, as
+                                  given. Unset sends no key id, and the store chooses the key.
+                                type: string
+                              mode:
+                                description: |-
+                                  mode is the encryption: "kms" sends x-amz-server-side-encryption:
+                                  aws:kms.
+                                enum:
+                                - kms
+                                type: string
+                            required:
+                            - mode
+                            type: object
+                          serviceAccountName:
+                            description: |-
+                              serviceAccountName runs every Job that talks to the store (backup,
+                              restore preflight, restore, retention prune) under this ServiceAccount,
+                              which is what pod-identity schemes bind an identity to. Unset means the
+                              namespace's default ServiceAccount.
                             type: string
                           stagingSizeLimit:
                             anyOf:
@@ -162,8 +242,16 @@ spec:
                             x-kubernetes-int-or-string: true
                         required:
                         - bucket
-                        - credentialsSecretName
                         type: object
+                        x-kubernetes-validations:
+                        - message: credentialsSecretName is required when credentialsSource
+                            is secret (the default).
+                          rule: (has(self.credentialsSource) && self.credentialsSource
+                            != 'secret') || has(self.credentialsSecretName)
+                        - message: credentialsSecretName is used only by credentialsSource
+                            secret; remove it, or set credentialsSource to secret.
+                          rule: '!has(self.credentialsSource) || self.credentialsSource
+                            == ''secret'' || !has(self.credentialsSecretName)'
                     required:
                     - key
                     - storage
