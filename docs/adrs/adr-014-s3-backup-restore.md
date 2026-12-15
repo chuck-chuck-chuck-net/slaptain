@@ -50,7 +50,8 @@ reasons and the history.
   VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
   API on enhanced clusters: a second backend); whether any store rejects the SDK's default
   request checksums; cross-site restore orchestration (undecided). The 2026-12-14 amendment is
-  proposed; its Decisions 1, 2, 3 and 6 are built (2026-12-15), 4 and 5 are not.
+  proposed; all six Decisions are built (2026-12-15); `aws` and
+  `huawei-cce-pod-identity` await a run on a real platform (tier 2, ADR-039).
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
   ADR-026, ADR-027.
 
@@ -1203,4 +1204,39 @@ no allowed sites) enforces it.
   against stubs, with mutations of the owner and key checks and the prune
   decision; e2e on versitygw, 8 specs: preflight refusal through a Job's
   termination message, retention pruning a set record and objects.
+
+### As built, 2026-12-15: Decisions 4 and 5
+
+- **Fields on `storage.s3`** (shared by SlapdBackup, SlapdScheduledBackup and
+  restore sources): `credentialsSource` `secret|aws|huawei-cce-pod-identity`;
+  `credentialsSecretName` required for `secret` and refused for the others
+  (ADR-024: it would be ignored); `serviceAccountName`, `podLabels` (the
+  operator's own label keys refused; the operator's labels win), `podAnnotations`
+  on every Job that talks to the store; `addressing` `path|virtual`;
+  `serverSideEncryption{mode: kms, kmsKeyID}`.
+- **No CRD defaults** for the source or the addressing: the code defaults them,
+  as with `partSize`, so stored objects (and the preflight Job's source hash) do
+  not change on upgrade.
+- **Unset addressing keeps what it did before**: path-style for a configured
+  endpoint, the SDK's virtual-hosted style for AWS S3. Decision 5's "path
+  default" holds for custom endpoints; `path` set explicitly forces it everywhere.
+- **`kmsKeyID` is optional**: without it `aws:kms` is sent and the store picks
+  its default key. Only `PutObject` carries the headers.
+- **`secret` reads both keys explicitly** and fails naming them when one is
+  missing, instead of falling through to the SDK chain.
+- **The pod-identity provider**: `POST {}` with the token file's content as
+  `Authorization`, the response mapped to static credentials with expiry, five
+  attempts with 1 to 8 s backoff on connection errors, 5xx and 429, 10 s per
+  request, wrapped in the SDK's credentials cache with a 5 min expiry window.
+- **The principal line**: every store Job obtains credentials at start and logs
+  the source, the access key id's first four characters and the expiry; `aws`
+  adds one STS `GetCallerIdentity` (one attempt, 5 s, never fatal).
+  Credentials that cannot be obtained fail the Job at start, naming the source.
+- **The read-only pods' wipe-only restore Job takes no identity**: it never
+  talks to the store.
+- **Unset is unchanged**: goldens of every store Job, rendered before the change
+  from a storage with every older field set, stay byte-identical.
+- **Not validated**: virtual addressing on the lab (the fixture is reached by
+  Service DNS, which bucket subdomains cannot resolve); the request shape is
+  unit-tested. `aws` and the pod-identity provider await a real platform.
 

@@ -151,6 +151,18 @@ turns the requirements above into a design. Beyond them it decides:
   `PutObject` (requirement 4); a restore verifies the set before scaling down
   and refuses a missing manifest or a damaged part by name; a single-object
   backup still restores, reported unverified; retention deletes sets manifest
-  first; `storage.stagingSizeLimit` bounds staging. Open: the preflight in a
-  Job, credential sources and pod identity (requirement 1), addressing and
-  server-side encryption (requirements 2 and 3).
+  first; `storage.stagingSizeLimit` bounds staging. (The preflight moved into a
+  Job in milestone 2.)
+- **Milestone 2 (2026-12-15): every store operation in a Job.** The restore
+  preflight, a backup's size report and retention deletes run in Jobs; the
+  operator pod never talks to the store, enforced by a source scan.
+- **Milestone 3 (2026-12-15): credentials, identity, addressing, encryption.**
+  `credentialsSource` `secret|aws|huawei-cce-pod-identity` (requirement 1),
+  the Jobs' ServiceAccount, labels and annotations, `addressing`
+  (requirement 2), `serverSideEncryption` KMS (requirement 3). Validated on the
+  lab with static keys; `aws` and `huawei-cce-pod-identity` by unit tests and a
+  fake endpoint only.
+- **Open:** a real run of `aws` (EKS Pod Identity) and of
+  `huawei-cce-pod-identity` on its target platform: a multi-part, KMS-encrypted
+  backup and its verified restore. Until then both are tier 2 (ADR-039).
+

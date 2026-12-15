@@ -44,11 +44,16 @@ release namespace. Every reference a CR follows resolves in that CR's own namesp
   reason says whether that is ever right: `WitnessesMissing` names who could
   not be asked; on `Behind` a reachable copy is ahead, so wait.
 - Backup/restore (ADR-014, `docs/BACKUP.md`): `SlapdBackup` runs an on-demand
-  `slapcat`→gzip→S3 backup via a co-located Job; `SlapdScheduledBackup` emits
+  `slapcat`→gzip→S3 backup set (parts + `manifest.json`) via a co-located Job; `SlapdScheduledBackup` emits
   them on a cron schedule with `retention{maxCount,maxAge}`; `SlapdDatabase.spec.bootstrapFrom`
   restores a backup into a fresh DB (cluster enters `status.phase=Restoring`,
-  scales to 0, runs offline `slapadd`, scales back up). S3 creds via a Secret
-  with keys `access-key-id`/`secret-access-key`. A backup always takes a backup
+  scales to 0, runs offline `slapadd`, scales back up). Every store
+  operation runs in a Job (backup, restore preflight, restore download, prune);
+  the operator pod never talks to the store. Credentials per
+  `storage.s3.credentialsSource`: `secret` (default; keys
+  `access-key-id`/`secret-access-key`), `aws` (SDK default chain),
+  `huawei-cce-pod-identity` (built-in provider); the Jobs take
+  `serviceAccountName`/`podLabels`/`podAnnotations`. A backup always takes a backup
   and records its circumstances unconditionally (`status.sourcePod`,
   `status.sourceContextCSN`, condition `SourceConverged` consumed from the
   cluster's `ReplicationConverged`) — 2026-09-12 amendment; a CSN-dominance
