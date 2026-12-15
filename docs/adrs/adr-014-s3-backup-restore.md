@@ -23,6 +23,8 @@ reasons and the history.
   for that endpoint's POST dialect). `credentialsSecretName` is required only for `secret`. The
   Jobs take a user-named ServiceAccount and extra pod labels and annotations. `addressing`
   (`path` default, `virtual`) and server-side encryption (`kms` with a key id) are fields.
+  Requests carry checksums only where an operation requires them (the SDK's pre-2025
+  behaviour); integrity is the manifest's sha256 per part.
 - **The executor is a co-located Job** (required PodAffinity to the source pod, `podAffinity`
   escape hatch): `slapcat` in an init container to an `emptyDir`, upload by the operator
   image. Every Job is reaped (ADR-018).
@@ -48,8 +50,7 @@ reasons and the history.
   replicated single-site rollback is verified manually only.
 - **Open:** opt-in `requireConverged` (designed, deferred); online `ldapadd` restore;
   VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
-  API on enhanced clusters: a second backend); whether any store rejects the SDK's default
-  request checksums; cross-site restore orchestration (undecided). The 2026-12-14 amendment is
+  API on enhanced clusters: a second backend); cross-site restore orchestration (undecided). The 2026-12-14 amendment is
   proposed; all six Decisions are built (2026-12-15); `aws` and
   `huawei-cce-pod-identity` await a run on a real platform (tier 2, ADR-039).
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
@@ -1232,6 +1233,14 @@ no allowed sites) enforces it.
   objects), so the bucket's default needs `serverSideEncryption` unset. Whether
   `mode: kms` should require the key id is open until a store that wants the
   bare header has been measured. Only `PutObject` carries the headers.
+- **Checksums only where required** (decided 2026-12-15): the client sets the SDK's
+  request checksum calculation and response checksum validation to "when required".
+  Since early 2025 the SDK otherwise adds a CRC32 to every upload, as a header or as an
+  `aws-chunked` body with a trailer, and asks for validation on every download; an
+  S3-compatible store that does not implement that refuses the upload with
+  `XAmzContentSHA256Mismatch`. A field was rejected: its only useful default is this one,
+  and the per-request CRC adds nothing the manifest's sha256 per part does not check end
+  to end, before any restore.
 - **`secret` reads both keys explicitly** and fails naming them when one is
   missing, instead of falling through to the SDK chain.
 - **The pod-identity provider**: `POST {}` with the token file's content as

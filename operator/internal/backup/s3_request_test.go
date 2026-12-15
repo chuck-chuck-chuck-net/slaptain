@@ -205,3 +205,42 @@ func TestNewStoreLogsThePrincipal(t *testing.T) {
 		}
 	})
 }
+
+// Since early 2025 the SDK adds a CRC32 to every upload by default, as a
+// header or as an aws-chunked body with a trailer, and asks for checksum
+// validation on every download. Some S3-compatible stores refuse such uploads
+// (XAmzContentSHA256Mismatch). The client asks for checksums only where an
+// operation requires them: integrity is the manifest's sha256 per part,
+// checked before any restore, end to end rather than per request.
+func TestNoChecksumUnlessRequired(t *testing.T) {
+	for _, endpoint := range []string{testEndpoint, "https://s3.example", ""} {
+		t.Run("endpoint "+endpoint, func(t *testing.T) {
+			st, ct := captureStore(t, S3Config{Endpoint: endpoint})
+			putOne(t, st)
+			put := ct.last(http.MethodPut).header
+			for k := range put {
+				if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Amz-Checksum-") {
+					t.Errorf("PUT sends %s: %q", k, put.Get(k))
+				}
+			}
+			for _, k := range []string{"X-Amz-Sdk-Checksum-Algorithm", "X-Amz-Trailer", "X-Amz-Decoded-Content-Length"} {
+				if v := put.Get(k); v != "" {
+					t.Errorf("PUT sends %s: %q", k, v)
+				}
+			}
+			if v := put.Get("Content-Encoding"); strings.Contains(v, "aws-chunked") {
+				t.Errorf("PUT body is aws-chunked (Content-Encoding %q)", v)
+			}
+			if v := put.Get("X-Amz-Content-Sha256"); strings.HasPrefix(v, "STREAMING-") {
+				t.Errorf("PUT payload is streamed with a trailer (X-Amz-Content-Sha256 %q)", v)
+			}
+
+			if rc, err := st.GetObject(context.Background(), "k/part-0001.ldif.gz"); err == nil {
+				_ = rc.Close()
+			}
+			if v := ct.last(http.MethodGet).header.Get("X-Amz-Checksum-Mode"); v != "" {
+				t.Errorf("GET asks for checksum validation (X-Amz-Checksum-Mode %q)", v)
+			}
+		})
+	}
+}

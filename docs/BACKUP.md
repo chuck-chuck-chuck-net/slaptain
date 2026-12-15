@@ -207,6 +207,15 @@ store that requires virtual-hosted requests may answer path-style ones with a
 not cover bucket subdomains fails virtual-hosted requests at the TLS handshake.
 `virtual` also needs the bucket's host name to resolve from the Job's pod.
 
+### Checksums
+
+The Jobs ask the AWS SDK for request checksums only where an operation requires
+them, as the SDK did before 2025. Its newer default adds a CRC32 to every
+upload, which a store that does not implement it refuses with
+`XAmzContentSHA256Mismatch`. Integrity does not depend on it: the manifest
+records a sha256 per part, and a restore checks every part before it scales
+anything down.
+
 ### Server-side encryption
 
 ```yaml

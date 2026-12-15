@@ -136,6 +136,13 @@ func newClient(ctx context.Context, cfg S3Config) (*s3.Client, error) {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
 		}
 		o.UsePathStyle = usePathStyle(cfg.Addressing, cfg.Endpoint)
+		// Checksums only where an operation requires them, as the SDK did
+		// before 2025: its default CRC32 on every upload (a header, or an
+		// aws-chunked body with a trailer) is refused by some S3-compatible
+		// stores. Integrity is the manifest's sha256 per part, verified end
+		// to end before any restore.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	}), nil
 }
 
