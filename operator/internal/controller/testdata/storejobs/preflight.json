@@ -1,0 +1,93 @@
+{
+  "metadata": {
+    "name": "example-db-preflight-r1-85d12bc9",
+    "namespace": "ns",
+    "labels": {
+      "app.kubernetes.io/component": "restore-preflight",
+      "app.kubernetes.io/instance": "slapd",
+      "app.kubernetes.io/managed-by": "slaptain",
+      "app.kubernetes.io/name": "slapd",
+      "ldap.chuck-chuck-chuck.net/cluster": "slapd",
+      "ldap.chuck-chuck-chuck.net/database": "example-db",
+      "ldap.chuck-chuck-chuck.net/restore-id": "r1"
+    }
+  },
+  "spec": {
+    "activeDeadlineSeconds": 3600,
+    "backoffLimit": 0,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/managed-by": "slaptain",
+          "ldap.chuck-chuck-chuck.net/cluster": "slapd"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "preflight",
+            "image": "op:img",
+            "command": [
+              "/manager"
+            ],
+            "args": [
+              "restore-preflight",
+              "--key",
+              "p/c/d/T/manifest.json",
+              "--suffix",
+              "dc=example,dc=org",
+              "--bucket",
+              "golden-bucket",
+              "--endpoint",
+              "http://s3:7070",
+              "--region",
+              "region-1",
+              "--insecure-tls"
+            ],
+            "env": [
+              {
+                "name": "AWS_ACCESS_KEY_ID",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "s3-credentials",
+                    "key": "access-key-id"
+                  }
+                }
+              },
+              {
+                "name": "AWS_SECRET_ACCESS_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "s3-credentials",
+                    "key": "secret-access-key"
+                  }
+                }
+              }
+            ],
+            "resources": {},
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "securityContext": {
+          "runAsUser": 1024,
+          "runAsGroup": 1024,
+          "runAsNonRoot": true,
+          "fsGroup": 1024,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      }
+    },
+    "ttlSecondsAfterFinished": 600
+  },
+  "status": {}
+}

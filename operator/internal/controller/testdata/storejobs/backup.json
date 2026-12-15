@@ -1,0 +1,218 @@
+{
+  "metadata": {
+    "name": "bk-backup",
+    "namespace": "ns",
+    "labels": {
+      "app.kubernetes.io/component": "backup",
+      "app.kubernetes.io/instance": "slapd",
+      "app.kubernetes.io/managed-by": "slaptain",
+      "app.kubernetes.io/name": "slapd",
+      "ldap.chuck-chuck-chuck.net/backup": "bk",
+      "ldap.chuck-chuck-chuck.net/cluster": "slapd"
+    }
+  },
+  "spec": {
+    "backoffLimit": 2,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/managed-by": "slaptain",
+          "ldap.chuck-chuck-chuck.net/cluster": "slapd"
+        }
+      },
+      "spec": {
+        "volumes": [
+          {
+            "name": "config",
+            "persistentVolumeClaim": {
+              "claimName": "config-slapd-0"
+            }
+          },
+          {
+            "name": "data",
+            "persistentVolumeClaim": {
+              "claimName": "data-slapd-0"
+            }
+          },
+          {
+            "name": "staging",
+            "emptyDir": {}
+          },
+          {
+            "name": "tools",
+            "emptyDir": {}
+          },
+          {
+            "name": "accesslog",
+            "persistentVolumeClaim": {
+              "claimName": "accesslog-slapd-0"
+            }
+          }
+        ],
+        "initContainers": [
+          {
+            "name": "tools",
+            "image": "op:img",
+            "command": [
+              "/manager"
+            ],
+            "args": [
+              "copy-binary",
+              "--to",
+              "/tools/manager"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "tools",
+                "mountPath": "/tools"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          },
+          {
+            "name": "slapcat",
+            "image": "init:img",
+            "command": [
+              "bash",
+              "-c",
+              "set -eo pipefail\nslapcat -F /config/slapd.d -b \"$SUFFIX\" | /tools/manager backup-cut --dir /staging --part-size 1073741824 \\\n  --cluster slapd --database example-db --suffix \"$SUFFIX\" --source-pod slapd-0 \\\n  --timestamp 2026-12-15T10:00:00Z --databases example-db"
+            ],
+            "env": [
+              {
+                "name": "SUFFIX",
+                "value": "dc=example,dc=org"
+              }
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "config",
+                "readOnly": true,
+                "mountPath": "/config"
+              },
+              {
+                "name": "data",
+                "mountPath": "/data"
+              },
+              {
+                "name": "staging",
+                "mountPath": "/staging"
+              },
+              {
+                "name": "accesslog",
+                "mountPath": "/accesslog"
+              },
+              {
+                "name": "tools",
+                "readOnly": true,
+                "mountPath": "/tools"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "upload",
+            "image": "op:img",
+            "command": [
+              "/manager"
+            ],
+            "args": [
+              "backup-upload",
+              "--set-prefix",
+              "backups/slapd/example-db/20261215T100000Z/",
+              "--dir",
+              "/staging",
+              "--bucket",
+              "golden-bucket",
+              "--endpoint",
+              "http://s3:7070",
+              "--region",
+              "region-1",
+              "--insecure-tls"
+            ],
+            "env": [
+              {
+                "name": "AWS_ACCESS_KEY_ID",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "s3-credentials",
+                    "key": "access-key-id"
+                  }
+                }
+              },
+              {
+                "name": "AWS_SECRET_ACCESS_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "s3-credentials",
+                    "key": "secret-access-key"
+                  }
+                }
+              }
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "staging",
+                "readOnly": true,
+                "mountPath": "/staging"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "securityContext": {
+          "runAsUser": 1024,
+          "runAsGroup": 1024,
+          "runAsNonRoot": true,
+          "fsGroup": 1024,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "affinity": {
+          "podAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": [
+              {
+                "labelSelector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/instance": "slapd",
+                    "statefulset.kubernetes.io/pod-name": "slapd-0"
+                  }
+                },
+                "topologyKey": "kubernetes.io/hostname"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "ttlSecondsAfterFinished": 600
+  },
+  "status": {}
+}

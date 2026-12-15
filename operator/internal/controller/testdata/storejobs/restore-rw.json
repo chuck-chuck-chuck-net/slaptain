@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "name": "restore-rw",
+    "namespace": "ns",
+    "labels": {
+      "app.kubernetes.io/component": "restore",
+      "app.kubernetes.io/instance": "slapd",
+      "app.kubernetes.io/managed-by": "slaptain",
+      "app.kubernetes.io/name": "slapd",
+      "ldap.chuck-chuck-chuck.net/cluster": "slapd",
+      "ldap.chuck-chuck-chuck.net/database": "example-db",
+      "ldap.chuck-chuck-chuck.net/restore-id": "r1"
+    }
+  },
+  "spec": {
+    "backoffLimit": 2,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/managed-by": "slaptain",
+          "ldap.chuck-chuck-chuck.net/cluster": "slapd"
+        }
+      },
+      "spec": {
+        "volumes": [
+          {
+            "name": "data",
+            "persistentVolumeClaim": {
+              "claimName": "data-x-0"
+            }
+          },
+          {
+            "name": "config",
+            "persistentVolumeClaim": {
+              "claimName": "config-x-0"
+            }
+          },
+          {
+            "name": "staging",
+            "emptyDir": {}
+          },
+          {
+            "name": "accesslog",
+            "persistentVolumeClaim": {
+              "claimName": "accesslog-x-0"
+            }
+          }
+        ],
+        "initContainers": [
+          {
+            "name": "download",
+            "image": "op:img",
+            "command": [
+              "/manager"
+            ],
+            "args": [
+              "restore-download",
+              "--key",
+              "p/c/d/T/manifest.json",
+              "--out",
+              "/staging/restore.ldif.gz",
+              "--bucket",
+              "golden-bucket",
+              "--endpoint",
+              "http://s3:7070",
+              "--region",
+              "region-1",
+              "--insecure-tls"
+            ],
+            "env": [
+              {
+                "name": "AWS_ACCESS_KEY_ID",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "s3-credentials",
+                    "key": "access-key-id"
+                  }
+                }
+              },
+              {
+                "name": "AWS_SECRET_ACCESS_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "s3-credentials",
+                    "key": "secret-access-key"
+                  }
+                }
+              }
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "staging",
+                "mountPath": "/staging"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "restore",
+            "image": "init:img",
+            "command": [
+              "bash",
+              "-c",
+              "set -eo pipefail\nrm -f \"/data/$DATADIR/data.mdb\" \"/data/$DATADIR/lock.mdb\"\nrm -f \"/accesslog/example-db/data.mdb\" \"/accesslog/example-db/lock.mdb\"\nif [ -f /usr/local/bin/authorship_stamp.py ]; then\n  printf '%s\\n' \"$DATADIR\" \u003e /tmp/authorship-dirs\n  python3 /usr/local/bin/authorship_stamp.py /config/slapd.d /data /tmp/authorship-dirs\nelse\n  echo \"WARNING: this init image cannot stamp the restored database read-only; it starts writable (ADR-036)\"\nfi\ngunzip -c /staging/restore.ldif.gz | slapadd -q -F /config/slapd.d -b \"$SUFFIX\"\nrm -f \"/data/$DATADIR/.slaptain-refill\""
+            ],
+            "env": [
+              {
+                "name": "SUFFIX",
+                "value": "dc=example,dc=org"
+              },
+              {
+                "name": "DATADIR",
+                "value": "example-db"
+              }
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "config",
+                "mountPath": "/config"
+              },
+              {
+                "name": "data",
+                "mountPath": "/data"
+              },
+              {
+                "name": "staging",
+                "readOnly": true,
+                "mountPath": "/staging"
+              },
+              {
+                "name": "accesslog",
+                "mountPath": "/accesslog"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "securityContext": {
+          "runAsUser": 1024,
+          "runAsGroup": 1024,
+          "runAsNonRoot": true,
+          "fsGroup": 1024,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      }
+    },
+    "ttlSecondsAfterFinished": 600
+  },
+  "status": {}
+}

@@ -1,0 +1,80 @@
+{
+  "metadata": {
+    "name": "restore-ro",
+    "namespace": "ns",
+    "labels": {
+      "app.kubernetes.io/component": "restore",
+      "app.kubernetes.io/instance": "slapd",
+      "app.kubernetes.io/managed-by": "slaptain",
+      "app.kubernetes.io/name": "slapd",
+      "ldap.chuck-chuck-chuck.net/cluster": "slapd",
+      "ldap.chuck-chuck-chuck.net/database": "example-db",
+      "ldap.chuck-chuck-chuck.net/restore-id": "r1"
+    }
+  },
+  "spec": {
+    "backoffLimit": 2,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/managed-by": "slaptain",
+          "ldap.chuck-chuck-chuck.net/cluster": "slapd"
+        }
+      },
+      "spec": {
+        "volumes": [
+          {
+            "name": "data",
+            "persistentVolumeClaim": {
+              "claimName": "data-x-readonly-0"
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "wipe",
+            "image": "init:img",
+            "command": [
+              "bash",
+              "-c",
+              "set -eo pipefail\nrm -f \"/data/$DATADIR/data.mdb\" \"/data/$DATADIR/lock.mdb\""
+            ],
+            "env": [
+              {
+                "name": "DATADIR",
+                "value": "example-db"
+              }
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "data",
+                "mountPath": "/data"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "securityContext": {
+          "runAsUser": 1024,
+          "runAsGroup": 1024,
+          "runAsNonRoot": true,
+          "fsGroup": 1024,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      }
+    },
+    "ttlSecondsAfterFinished": 600
+  },
+  "status": {}
+}
