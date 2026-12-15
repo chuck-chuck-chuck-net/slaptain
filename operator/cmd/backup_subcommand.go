@@ -38,6 +38,7 @@ var s3Subcommands = map[string]bool{
 	"backup-upload":     true,
 	"restore-download":  true,
 	"restore-preflight": true,
+	"backup-delete":     true,
 }
 
 // maybeRunS3Subcommand dispatches to a one-shot step when invoked as
@@ -55,9 +56,9 @@ func maybeRunS3Subcommand() bool {
 		endpoint = fs.String("endpoint", "", "S3 endpoint URL (empty for AWS S3)")
 		region   = fs.String("region", "", "S3 region")
 		key      = fs.String("key", "",
-			"restore source key: a set's manifest.json or a single object (restore-download, restore-preflight)")
+			"a backup's key: a set's manifest.json or a single object (restore-download, restore-preflight, backup-delete)")
 		termLog = fs.String("termination-log", "/dev/termination-log",
-			"where the verdict is written for the operator (restore-preflight)")
+			"where the result is written for the operator (backup-upload, restore-preflight)")
 		out       = fs.String("out", "", "local path to write (restore-download)")
 		setPrefix = fs.String("set-prefix", "", "key prefix of the backup set (backup-upload)")
 		dir       = fs.String("dir", "", "staging directory holding the parts and manifest.json (backup-cut, backup-upload)")
@@ -94,7 +95,23 @@ func maybeRunS3Subcommand() bool {
 			err = fmt.Errorf("--bucket, --set-prefix and --dir are required")
 			break
 		}
-		_, err = backup.UploadSet(ctx, cfg, *setPrefix, *dir, os.Stdout)
+		var res backup.UploadResult
+		if res, err = backup.UploadSet(ctx, cfg, *setPrefix, *dir, os.Stdout); err == nil {
+			// The operator reads the backup's size from here, never from the
+			// store. The upload itself succeeded, so a report that cannot be
+			// written costs only the size in status.
+			if werr := os.WriteFile(*termLog, []byte(res.Encode()), 0o644); werr != nil {
+				fmt.Fprintf(os.Stderr, "warning: write the upload report to %s: %v\n", *termLog, werr)
+			}
+		}
+	case "backup-delete":
+		if *bucket == "" || *key == "" {
+			err = fmt.Errorf("--bucket and --key are required")
+			break
+		}
+		if err = backup.DeleteBackup(ctx, cfg, *key); err == nil {
+			fmt.Printf("deleted the backup s3://%s/%s\n", *bucket, *key)
+		}
 	case "restore-download":
 		if *bucket == "" || *key == "" || *out == "" {
 			err = fmt.Errorf("--bucket, --key and --out are required")

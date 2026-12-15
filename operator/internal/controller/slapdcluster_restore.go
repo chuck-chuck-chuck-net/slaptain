@@ -37,25 +37,6 @@ import (
 	"github.com/chuck-chuck-chuck-net/slaptain/operator/internal/backup"
 )
 
-// s3ConfigFromStorage reads the credentials Secret referenced by an
-// S3StorageSpec and returns a static-credential S3Config for the operator's
-// remaining inline S3 operations: a completed backup's size and retention
-// deletes. The restore path makes none (its preflight runs in a Job).
-func s3ConfigFromStorage(ctx context.Context, c client.Client, ns string, st ldapv1alpha1.S3StorageSpec) (backup.S3Config, error) {
-	secret := &corev1.Secret{}
-	if err := c.Get(ctx, client.ObjectKey{Name: st.CredentialsSecretName, Namespace: ns}, secret); err != nil {
-		return backup.S3Config{}, fmt.Errorf("read S3 credentials secret %q: %w", st.CredentialsSecretName, err)
-	}
-	return backup.S3Config{
-		Bucket:          st.Bucket,
-		Endpoint:        st.Endpoint,
-		Region:          st.Region,
-		InsecureTLS:     st.InsecureTLS,
-		AccessKeyID:     string(secret.Data["access-key-id"]),
-		SecretAccessKey: string(secret.Data["secret-access-key"]),
-	}, nil
-}
-
 const (
 	// conditionVerified is SlapdRestore's verdict on its source.
 	conditionVerified = "Verified"

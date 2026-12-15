@@ -217,20 +217,17 @@ func (r *SlapdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		case batchv1.JobComplete:
 			now := metav1.Now()
 			sb.Status.CompletedAt = &now
-			// Record the artifact size from the set's manifest. Best-effort: a
-			// failed read must not flip a successful backup to Failed, so we log
-			// and leave sizeBytes unset rather than erroring.
-			if cfg, err := s3ConfigFromStorage(ctx, r.Client, sb.Namespace, sb.Spec.Storage); err != nil {
-				log.Info("backup completed but reading S3 credentials for size failed; sizeBytes unset", "err", err)
-			} else if backup.ClassifyKey(objectKey) != backup.KeySet {
+			// Record the artifact size from the Job's own report; the operator
+			// reads nothing from the store (ADR-014 amendment 2026-12-14,
+			// decision 3). Best-effort: a missing report must not flip a
+			// successful backup to Failed, so we log and leave sizeBytes unset.
+			if backup.ClassifyKey(objectKey) != backup.KeySet {
 				log.Info("backup completed as a single object (an older operator started it); sizeBytes unset", "key", objectKey)
-			} else if m, err := backup.FetchManifest(ctx, cfg, objectKey); err != nil {
-				log.Info("backup completed but reading its manifest failed; sizeBytes unset", "err", err)
+			} else if res, err := uploadReport(job, jobPods(ctx, r.Client, sb.Namespace, jobName), objectKey); err != nil {
+				log.Info("backup completed without a readable upload report; sizeBytes unset", "err", err)
 			} else {
-				sb.Status.SizeBytes = 0
-				for _, p := range m.Parts {
-					sb.Status.SizeBytes += p.Size
-				}
+				sb.Status.SizeBytes = res.SizeBytes
+				log.Info("backup uploaded", "key", res.ManifestKey, "parts", res.Parts, "entries", res.Entries, "bytes", res.SizeBytes)
 			}
 			r.setTerminal(ctx, sb, ldapv1alpha1.BackupPhaseCompleted, jobName, objectKey, "BackupCompleted", "backup uploaded to S3")
 			return ctrl.Result{}, nil

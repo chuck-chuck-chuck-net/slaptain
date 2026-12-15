@@ -56,7 +56,8 @@ func init() {
 
 // nolint:gocyclo
 func main() {
-	// Multi-call binary: `manager copy-binary|backup-cut|backup-upload|restore-download|restore-preflight ...`
+	// Multi-call binary: `manager <subcommand> ...` (copy-binary, backup-cut, backup-upload,
+	// backup-delete, restore-download, restore-preflight)
 	// runs one step of a backup or restore Job (ADR-014) and exits
 	// before any manager flags are parsed.
 	if maybeRunS3Subcommand() {
@@ -282,8 +283,9 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.SlapdScheduledBackupReconciler{
-		Client: kubeClient,
-		Scheme: mgr.GetScheme(),
+		Client:        kubeClient,
+		Scheme:        mgr.GetScheme(),
+		OperatorImage: os.Getenv("OPERATOR_IMAGE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SlapdScheduledBackup")
 		os.Exit(1)

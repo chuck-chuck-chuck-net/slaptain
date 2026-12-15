@@ -174,7 +174,7 @@ func jobFinishedAt(job *batchv1.Job, now time.Time) time.Time {
 // volume: the set streams through the check and is discarded.
 func buildPreflightJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDatabase, st ldapv1alpha1.S3StorageSpec, key, operatorImage string) *batchv1.Job {
 	noEsc := false
-	args := append([]string{"restore-preflight", "--key", key, "--suffix", sd.Spec.Suffix}, s3StoreArgs(st)...)
+	args := append([]string{"restore-preflight", argKey, key, "--suffix", sd.Spec.Suffix}, s3StoreArgs(st)...)
 	// A refusal is the Job's answer, not a fault to retry: the operator
 	// replaces the Job after preflightRetryAfter.
 	backoff := int32(0)

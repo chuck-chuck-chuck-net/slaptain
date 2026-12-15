@@ -150,51 +150,42 @@ func (s *store) putFile(ctx context.Context, key, localPath string) (int64, erro
 
 // UploadSet uploads the set staged in dir (the parts and the manifest.json
 // the cutter wrote) under setPrefix: every part, one request each, in manifest
-// order, then the manifest, last, which marks the set complete. Returns the
-// manifest key.
-func UploadSet(ctx context.Context, cfg S3Config, setPrefix, dir string, log io.Writer) (string, error) {
+// order, then the manifest, last, which marks the set complete. Returns what
+// was uploaded.
+func UploadSet(ctx context.Context, cfg S3Config, setPrefix, dir string, log io.Writer) (UploadResult, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, ManifestName))
 	if err != nil {
-		return "", fmt.Errorf("read staged manifest: %w", err)
+		return UploadResult{}, fmt.Errorf("read staged manifest: %w", err)
 	}
 	m := &Manifest{}
 	if err := json.Unmarshal(raw, m); err != nil {
-		return "", fmt.Errorf("staged manifest does not parse: %w", err)
+		return UploadResult{}, fmt.Errorf("staged manifest does not parse: %w", err)
 	}
 	if err := m.Validate(); err != nil {
-		return "", fmt.Errorf("staged manifest: %w", err)
+		return UploadResult{}, fmt.Errorf("staged manifest: %w", err)
 	}
 	st, err := newStore(ctx, cfg)
 	if err != nil {
-		return "", err
+		return UploadResult{}, err
 	}
 	setPrefix = strings.TrimSuffix(setPrefix, "/") + "/"
 	for _, p := range m.Parts {
 		n, err := st.putFile(ctx, setPrefix+p.Name, filepath.Join(dir, p.Name))
 		if err != nil {
-			return "", err
+			return UploadResult{}, err
 		}
 		if n != p.Size {
-			return "", fmt.Errorf("staged part %s is %d bytes, the manifest records %d", p.Name, n, p.Size)
+			return UploadResult{}, fmt.Errorf("staged part %s is %d bytes, the manifest records %d", p.Name, n, p.Size)
 		}
 		_, _ = fmt.Fprintf(log, "uploaded %s (%d bytes)\n", setPrefix+p.Name, n)
 	}
 	manifestKey := setPrefix + ManifestName
 	if _, err := st.putFile(ctx, manifestKey, filepath.Join(dir, ManifestName)); err != nil {
-		return "", err
+		return UploadResult{}, err
 	}
 	_, _ = fmt.Fprintf(log, "uploaded %s: %d part(s), %d entries, %d LDIF bytes\n",
 		manifestKey, len(m.Parts), m.EntryCount, m.LDIFBytes)
-	return manifestKey, nil
-}
-
-// FetchManifest reads and validates the manifest of a set.
-func FetchManifest(ctx context.Context, cfg S3Config, manifestKey string) (*Manifest, error) {
-	st, err := newStore(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return ReadManifest(ctx, st, manifestKey)
+	return NewUploadResult(manifestKey, m), nil
 }
 
 // openSource opens a restore source for reading the gzipped LDIF: a set's
@@ -304,8 +295,18 @@ func Preflight(ctx context.Context, cfg S3Config, key, suffix string) (verified 
 	return verified, entries, nil
 }
 
+// DeleteBackup removes an expired backup, in retention's prune Job: a set
+// whole, manifest first (DeleteSet); a single object from before sets as it
+// is.
+func DeleteBackup(ctx context.Context, cfg S3Config, key string) error {
+	if ClassifyKey(key) == KeySet {
+		return DeleteSet(ctx, cfg, key)
+	}
+	return Delete(ctx, cfg, key)
+}
+
 // Delete removes s3://<bucket>/<key>: retention pruning of a single-object
-// backup. A small control-plane call, so the operator runs it inline.
+// backup.
 func Delete(ctx context.Context, cfg S3Config, key string) error {
 	st, err := newStore(ctx, cfg)
 	if err != nil {

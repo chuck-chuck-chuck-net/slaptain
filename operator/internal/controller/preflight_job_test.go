@@ -172,9 +172,9 @@ func TestBuildPreflightJob(t *testing.T) {
 	sc := &ldapv1alpha1.SlapdCluster{Name: testClusterName, Namespace: "ns"}
 	sc.Status.Restore = &ldapv1alpha1.SlapdClusterRestoreStatus{ID: "abc123"}
 	sd := &ldapv1alpha1.SlapdDatabase{Name: "preflight-db", Spec: ldapv1alpha1.SlapdDatabaseSpec{Suffix: "dc=preflight,dc=example"}}
-	st := ldapv1alpha1.S3StorageSpec{Bucket: "b", Endpoint: "http://s3:7070", Region: "us-east-1",
+	st := ldapv1alpha1.S3StorageSpec{Bucket: "b", Endpoint: testS3Endpoint, Region: "us-east-1",
 		InsecureTLS: true, CredentialsSecretName: "s3"}
-	key := "p/c/d/T/manifest.json"
+	key := testManifestKey
 	job := buildPreflightJob(sc, sd, st, key, "op:img")
 
 	if job.Name != preflightJobName(sd, "abc123", st, key) || job.Namespace != "ns" {
@@ -203,7 +203,7 @@ func TestBuildPreflightJob(t *testing.T) {
 		t.Errorf("container %s %s %v", c.Name, c.Image, c.Command)
 	}
 	want := []string{"restore-preflight", "--key", key, "--suffix", sd.Spec.Suffix, "--bucket", "b",
-		"--endpoint", "http://s3:7070", "--region", "us-east-1", "--insecure-tls"}
+		"--endpoint", testS3Endpoint, "--region", "us-east-1", "--insecure-tls"}
 	if !slices.Equal(c.Args, want) {
 		t.Errorf("args\n got %q\nwant %q", c.Args, want)
 	}

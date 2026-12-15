@@ -39,6 +39,8 @@ const (
 	// operatorBinary is the operator image's entrypoint; its subcommands run
 	// the Jobs' S3 steps.
 	operatorBinary = "/manager"
+	// argKey is the S3 steps' flag naming a backup's key.
+	argKey = "--key"
 )
 
 // backupPartSize resolves storage.s3.partSize: unset is 1Gi, below 1Ki is
@@ -67,6 +69,12 @@ func backupPodSecurityContext(sc *ldapv1alpha1.SlapdCluster) *corev1.PodSecurity
 	if sc.Spec.SecurityContext != nil {
 		return sc.Spec.SecurityContext
 	}
+	return defaultJobPodSecurityContext()
+}
+
+// defaultJobPodSecurityContext is the StatefulSet's default pod security
+// context: UID/GID 1024, non-root, RuntimeDefault seccomp.
+func defaultJobPodSecurityContext() *corev1.PodSecurityContext {
 	uid := int64(1024)
 	gid := int64(1024)
 	nonRoot := true
@@ -159,7 +167,7 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | %s backup-cut --dir %s --part-size %d 
 	uploadArgs := append([]string{"backup-upload",
 		"--set-prefix", backup.SetPrefix(manifestKey), "--dir", backupStagingPath}, s3StoreArgs(st)...)
 	upload := corev1.Container{
-		Name:    "upload",
+		Name:    uploadContainerName,
 		Image:   operatorImage,
 		Command: []string{operatorBinary},
 		Args:    uploadArgs,

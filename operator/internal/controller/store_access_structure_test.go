@@ -102,38 +102,29 @@ func storeCallSites(t *testing.T, store map[string]bool) map[string][]string {
 	return out
 }
 
-// TestRestorePathMakesNoStoreCall pins ADR-014's amendment of 2026-12-14,
-// decision 3: the restore preflight runs in a Job, so the operator pod talks
-// to the object store nowhere on the restore path. The scan sees which
-// functions of this package call a store function of package backup, and
-// nothing else: it does not see a store reached some other way (no other
-// package here holds an S3 client today).
-//
-// The allowlist is what is left outside the restore path; each entry is a
-// call the decision says should move into a Job too, and is not yet built.
-func TestRestorePathMakesNoStoreCall(t *testing.T) {
+// TestOperatorMakesNoStoreCall pins ADR-014's amendment of 2026-12-14,
+// decision 3: the operator pod never talks to the object store. Every store
+// operation runs in a Job (backup, restore, preflight, retention), which is
+// also the only workload a store's credentials are granted to. The scan sees
+// which functions of this package call a store function of package backup,
+// and nothing else: it does not see a store reached some other way (no other
+// package here holds an S3 client).
+func TestOperatorMakesNoStoreCall(t *testing.T) {
 	store := storeFunctions(t)
-	for _, anchor := range []string{"Preflight", "Download", "FetchManifest", "DeleteSet"} {
+	for _, anchor := range []string{"Preflight", "Download", "UploadSet"} {
 		if !store[anchor] {
 			t.Fatalf("backup.%s is not recognised as a store function: the scan's anchor is gone, so it would pass on anything (found %v)", anchor, store)
 		}
 	}
-	allowed := map[string]string{
-		"slapdbackup_controller.go:Reconcile":                 "a completed backup's sizeBytes, read from its manifest",
-		"slapdscheduledbackup_controller.go:enforceRetention": "retention deletes",
-	}
 	var offenders []string
 	for site, calls := range storeCallSites(t, store) {
-		if _, ok := allowed[site]; ok {
-			continue
-		}
 		for _, c := range calls {
 			offenders = append(offenders, site+": backup."+c)
 		}
 	}
 	sort.Strings(offenders)
 	if len(offenders) > 0 {
-		t.Errorf("%d object-store call(s) from the operator outside the allowlist; the restore path runs them in its preflight Job:\n  %s",
+		t.Errorf("%d object-store call(s) from the operator; run them in a Job:\n  %s",
 			len(offenders), strings.Join(offenders, "\n  "))
 	}
 }

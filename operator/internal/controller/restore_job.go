@@ -137,7 +137,7 @@ func buildRestoreJob(sc *ldapv1alpha1.SlapdCluster, sd *ldapv1alpha1.SlapdDataba
 			pvcVolume("config", t.configPVC),
 			stagingVolume(st),
 		)
-		downloadArgs := append([]string{"restore-download", "--key", objectKey, "--out", restoreLDIFFile},
+		downloadArgs := append([]string{"restore-download", argKey, objectKey, "--out", restoreLDIFFile},
 			s3StoreArgs(st)...)
 		initContainers = []corev1.Container{{
 			Name:            "download",

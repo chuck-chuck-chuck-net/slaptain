@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,7 +33,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
-	"github.com/chuck-chuck-chuck-net/slaptain/operator/internal/backup"
 )
 
 const (
@@ -50,11 +50,16 @@ const (
 type SlapdScheduledBackupReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// OperatorImage runs the prune Jobs, which delete expired backups from
+	// the store.
+	OperatorImage string
 }
 
 // +kubebuilder:rbac:groups=ldap.chuck-chuck-chuck.net,resources=slapdscheduledbackups,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=ldap.chuck-chuck-chuck.net,resources=slapdscheduledbackups/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=ldap.chuck-chuck-chuck.net,resources=slapdbackups,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 
 func (r *SlapdScheduledBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -109,7 +114,8 @@ func (r *SlapdScheduledBackupReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	// Prune old backups (best-effort; a failure here must not block scheduling).
-	if err := r.enforceRetention(ctx, ssb, now); err != nil {
+	pruning, err := r.enforceRetention(ctx, ssb, now)
+	if err != nil {
 		log.Error(err, "retention pruning failed")
 	}
 
@@ -118,8 +124,16 @@ func (r *SlapdScheduledBackupReconciler) Reconcile(ctx context.Context, req ctrl
 	ssb.Status.NextScheduleTime = &nt
 	r.patchStatus(ctx, ssb, metav1.ConditionTrue, "Scheduled", fmt.Sprintf("next backup at %s", next.Format(time.RFC3339)))
 
-	return ctrl.Result{RequeueAfter: time.Until(next)}, nil
+	requeue := time.Until(next)
+	if pruning && requeue > pruneRequeue {
+		// A prune Job is not watched; look again soon.
+		requeue = pruneRequeue
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
 }
+
+// pruneRequeue is how soon retention looks at a prune Job again.
+const pruneRequeue = 10 * time.Second
 
 // dueTime returns the most recent scheduled time in (lastRun, now], or the zero
 // time if no backup is due. Immediate fires once on first reconcile.
@@ -147,10 +161,10 @@ func (r *SlapdScheduledBackupReconciler) dueTime(ssb *ldapv1alpha1.SlapdSchedule
 // enforceRetention deletes Completed backups (and their S3 objects) beyond
 // maxCount or older than maxAge. Running/Pending/Failed backups are left alone:
 // in-progress ones must not be touched, and failed ones are kept for inspection.
-func (r *SlapdScheduledBackupReconciler) enforceRetention(ctx context.Context, ssb *ldapv1alpha1.SlapdScheduledBackup, now time.Time) error {
+func (r *SlapdScheduledBackupReconciler) enforceRetention(ctx context.Context, ssb *ldapv1alpha1.SlapdScheduledBackup, now time.Time) (bool, error) {
 	ret := ssb.Spec.Retention
 	if ret.MaxCount == 0 && ret.MaxAge == "" {
-		return nil
+		return false, nil
 	}
 
 	var list ldapv1alpha1.SlapdBackupList
@@ -158,7 +172,7 @@ func (r *SlapdScheduledBackupReconciler) enforceRetention(ctx context.Context, s
 		client.InNamespace(ssb.Namespace),
 		client.MatchingLabels{scheduledBackupLabel: ssb.Name},
 	); err != nil {
-		return fmt.Errorf("list scheduled backups: %w", err)
+		return false, fmt.Errorf("list scheduled backups: %w", err)
 	}
 
 	completed := make([]ldapv1alpha1.SlapdBackup, 0, len(list.Items))
@@ -187,40 +201,86 @@ func (r *SlapdScheduledBackupReconciler) enforceRetention(ctx context.Context, s
 				}
 			}
 		} else {
-			return fmt.Errorf("invalid retention.maxAge %q: %w", ret.MaxAge, err)
+			return false, fmt.Errorf("invalid retention.maxAge %q: %w", ret.MaxAge, err)
 		}
 	}
 
+	pending := false
 	for _, sb := range prune {
-		// Delete the S3 objects first — they are not garbage-collected with the CR.
-		if sb.Status.Path != "" {
-			cfg, err := r.s3Config(ctx, sb)
-			if err != nil {
-				logf.FromContext(ctx).Error(err, "skipping prune: cannot build S3 config", "backup", sb.Name)
-				continue
-			}
-			// A set goes whole, manifest first (ADR-014 decision 6); a
-			// single object from before sets goes as before.
-			del := backup.Delete
-			if backup.ClassifyKey(sb.Status.Path) == backup.KeySet {
-				del = backup.DeleteSet
-			}
-			if err := del(ctx, cfg, sb.Status.Path); err != nil {
-				logf.FromContext(ctx).Error(err, "skipping prune: S3 delete failed", "backup", sb.Name, "key", sb.Status.Path)
-				continue
-			}
+		busy, err := r.prune(ctx, ssb, sb)
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "pruning a backup failed; retrying on a later pass", "backup", sb.Name)
 		}
-		if err := r.Delete(ctx, sb); err != nil && !apierrors.IsNotFound(err) {
-			logf.FromContext(ctx).Error(err, "failed to delete pruned backup", "backup", sb.Name)
-		}
+		pending = pending || busy || err != nil
 	}
-	return nil
+	return pending, nil
 }
 
-// s3Config builds an S3 config for a backup, reading static credentials from its
-// referenced Secret (keys access-key-id / secret-access-key).
-func (r *SlapdScheduledBackupReconciler) s3Config(ctx context.Context, sb *ldapv1alpha1.SlapdBackup) (backup.S3Config, error) {
-	return s3ConfigFromStorage(ctx, r.Client, sb.Namespace, sb.Spec.Storage)
+// prune takes one expired backup one step further: its objects are deleted
+// by a Job (the operator never talks to the store, ADR-014 amendment
+// 2026-12-14, decision 3), then the record goes, then the Job is reaped
+// (ADR-018). Returns whether the backup is still on its way out.
+func (r *SlapdScheduledBackupReconciler) prune(ctx context.Context, ssb *ldapv1alpha1.SlapdScheduledBackup, sb *ldapv1alpha1.SlapdBackup) (bool, error) {
+	log := logf.FromContext(ctx)
+	jobName := pruneJobName(sb)
+	var job *batchv1.Job
+	existing := &batchv1.Job{}
+	switch err := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: sb.Namespace}, existing); {
+	case err == nil:
+		job = existing
+	case !apierrors.IsNotFound(err):
+		return true, err
+	}
+
+	switch pruneStep(sb, job) {
+	case pruneStartJob:
+		if r.OperatorImage == "" {
+			return true, fmt.Errorf("operator image not configured (OPERATOR_IMAGE env); cannot run the prune Job")
+		}
+		job = buildPruneJob(ssb, sb, r.backupCluster(ctx, ssb), r.OperatorImage)
+		if err := controllerutil.SetControllerReference(ssb, job, r.Scheme); err != nil {
+			return true, err
+		}
+		if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
+			return true, fmt.Errorf("create prune Job %s: %w", jobName, err)
+		}
+		log.Info("created prune Job", "backup", sb.Name, "job", jobName, "key", sb.Status.Path)
+		return true, nil
+	case pruneWait:
+		return true, nil
+	case pruneRetry:
+		msg := jobFailureSummary(job, jobPods(ctx, r.Client, sb.Namespace, jobName))
+		if err := reapJob(ctx, r.Client, sb.Namespace, jobName); err != nil {
+			return true, err
+		}
+		return true, fmt.Errorf("prune Job %s failed, the backup is kept: %s", jobName, msg)
+	}
+	// pruneDeleteRecord: the store holds nothing of it any more.
+	if err := r.Delete(ctx, sb); err != nil && !apierrors.IsNotFound(err) {
+		return true, fmt.Errorf("delete pruned backup %s: %w", sb.Name, err)
+	}
+	if job != nil {
+		if err := reapJob(ctx, r.Client, sb.Namespace, jobName); err != nil {
+			return true, err
+		}
+	}
+	log.Info("pruned backup", "backup", sb.Name, "key", sb.Status.Path)
+	return false, nil
+}
+
+// backupCluster is the SlapdCluster the scheduled backup's database belongs
+// to, for the prune Job's pod security context and pull secrets; nil when it
+// cannot be read.
+func (r *SlapdScheduledBackupReconciler) backupCluster(ctx context.Context, ssb *ldapv1alpha1.SlapdScheduledBackup) *ldapv1alpha1.SlapdCluster {
+	sd := &ldapv1alpha1.SlapdDatabase{}
+	if err := r.Get(ctx, client.ObjectKey{Name: ssb.Spec.DatabaseRef, Namespace: ssb.Namespace}, sd); err != nil {
+		return nil
+	}
+	sc := &ldapv1alpha1.SlapdCluster{}
+	if err := r.Get(ctx, client.ObjectKey{Name: sd.Spec.ClusterRef, Namespace: ssb.Namespace}, sc); err != nil {
+		return nil
+	}
+	return sc
 }
 
 // backupTime is the timestamp used to order/age a backup: its completion time
