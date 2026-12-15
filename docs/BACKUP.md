@@ -98,9 +98,10 @@ spec:
     endpoint: ""                  # empty for AWS S3; set for S3-compatible stores
                                   # (must resolve from BOTH the backup/restore
                                   # Jobs' namespace AND the operator's namespace —
-                                  # the operator validates restores and prunes
-                                  # retention inline; for an in-cluster S3 service
-                                  # use an FQDN like svc.namespace.svc)
+                                  # the operator prunes retention and reads a
+                                  # finished backup's size inline; for an
+                                  # in-cluster S3 service use an FQDN like
+                                  # svc.namespace.svc)
     region: eu-central-1
     credentialsSecretName: my-s3-creds
     # partSize: 1Gi               # largest part; default 1Gi, minimum 1Ki
@@ -190,9 +191,25 @@ preflight failed for my-database: backup set prod/slapd/db/20261215T100000Z/:
 part part-0002.ldif.gz has sha256 …, the manifest records …
 ```
 
-The preflight runs in the operator pod and reads the whole set, so it takes as
-long as downloading the compressed dump once. Restore from a set by naming its
-`manifest.json` (a `backupRef` does that for you); naming one part is refused.
+The preflight runs in a Job, `<database>-preflight-<restore id>-<hash>`, on the
+operator image with the restore's storage settings and credentials; the
+operator pod does not talk to the store on the restore path. The Job reads the
+whole set, so it takes as long as downloading the compressed dump once, and
+reports its verdict (pass or refusal, the part refused, the manifest's entry
+count, whether the source was verified) through its termination message, which
+the operator copies into the restore's status:
+
+- a refused source is checked again by a new Job 30 seconds later, so the same
+  restore goes through once the set is repaired;
+- a Job that cannot start (an image it cannot pull, a missing credentials
+  Secret) is reported in `status.restore.message` while it waits, and fails
+  after an hour, the Job's deadline;
+- a Job deleted by hand is created again; only a verdict read from the Job the
+  operator created for this restore and this source counts.
+
+Nothing is scaled down until every database's Job has reported a pass. Restore
+from a set by naming its `manifest.json` (a `backupRef` does that for you);
+naming one part is refused.
 
 ### What an artifact actually is — and what the record tells you
 
@@ -343,15 +360,17 @@ just driven by the operator. The cluster, while restoring, reports
 `status.phase: Restoring` and `status.restore`:
 
 1. The empty database is created normally (in `cn=config`).
-2. The operator scales the StatefulSet(s) to **0** and waits for the data PVC to
+2. A preflight Job checks the source while the cluster still serves (see "A
+   restore verifies the set" above); a refusal stops here.
+3. The operator scales the StatefulSet(s) to **0** and waits for the data PVC to
    be released.
-3. A per-database restore Job downloads the set, checking every part against
+4. A per-database restore Job downloads the set, checking every part against
    the manifest again, wipes the (empty) target DB files, and runs offline
    `slapadd` into pod-0's data PVC.
-4. On success the operator marks the database restored and scales back up. The
+5. On success the operator marks the database restored and scales back up. The
    artifact is loaded into **every** pod directly, so all replicas come up
    identical and no syncrepl refresh is needed.
-5. If a restore Job fails, the cluster is **held at 0 replicas** with a loud
+6. If a restore Job fails, the cluster is **held at 0 replicas** with a loud
    status for inspection rather than scaling up a half-restored directory.
 
 **A restored database comes back read-only** on every pod

@@ -113,10 +113,13 @@ Nothing else needs doing, and nothing restarts for this:
   `s3:DeleteObject`.
 - **A backup running during the upgrade** completes under the single-object key
   its Job was created with.
-- **The restore preflight downloads the whole set** in the operator pod before
-  it scales anything down, where it used to read the first entry: a large
-  backup now takes as long as one download of the compressed dump to pass
-  preflight.
+- **The restore preflight runs in a Job** and downloads the whole set before
+  anything is scaled down, where it used to read the first entry in the
+  operator pod: a large backup now takes as long as one download of the
+  compressed dump to pass preflight. The Job runs in the restored cluster's
+  namespace with the restore's credentials Secret, like the restore Jobs; the
+  operator needs no path to the store for a restore. A restore in its
+  preflight while the operator is upgraded starts the Job on the next pass.
 
 ---
 

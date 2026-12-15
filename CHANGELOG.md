@@ -86,8 +86,14 @@ backup taken before this release still restores, and says it was not verified:
 database restored through `bootstrapFrom`. Retention deletes a set whole,
 manifest first, which needs `s3:ListBucket` on the prefix.
 `storage.stagingSizeLimit` bounds the staging `emptyDir` of the backup and
-restore Jobs. The restore preflight still runs in the operator pod, and now reads
-the whole set there. Layout and verification: [`docs/BACKUP.md`](docs/BACKUP.md).
+restore Jobs. Layout and verification: [`docs/BACKUP.md`](docs/BACKUP.md).
+
+The restore preflight runs in a Job, `<database>-preflight-<restore id>-<hash>`,
+on the operator image with the restore's storage settings, and reports its
+verdict through its termination message; the operator pod makes no S3 call on
+the restore path, and no reconcile worker waits on a download. A refused source
+is checked again by a new Job every 30 seconds; a Job that cannot start is
+reported while it waits and fails after an hour.
 
 **BREAKING** for anything else that reads the bucket: the object layout changed.
 See [`docs/UPGRADING.md`](docs/UPGRADING.md).
