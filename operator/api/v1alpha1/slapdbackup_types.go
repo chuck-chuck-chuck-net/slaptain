@@ -118,7 +118,9 @@ type S3ServerSideEncryption struct {
 	// +required
 	Mode string `json:"mode"`
 	// kmsKeyID is sent as x-amz-server-side-encryption-aws-kms-key-id, as
-	// given. Unset sends no key id, and the store chooses the key.
+	// given. Unset sends no key id, and the store chooses the key: AWS S3
+	// then uses the AWS-managed key aws/s3, not the bucket's default key. For
+	// the bucket's default, leave serverSideEncryption unset instead.
 	// +optional
 	KMSKeyID string `json:"kmsKeyID,omitempty"`
 }

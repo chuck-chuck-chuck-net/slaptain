@@ -1221,7 +1221,11 @@ no allowed sites) enforces it.
   endpoint, the SDK's virtual-hosted style for AWS S3. Decision 5's "path
   default" holds for custom endpoints; `path` set explicitly forces it everywhere.
 - **`kmsKeyID` is optional**: without it `aws:kms` is sent and the store picks
-  its default key. Only `PutObject` carries the headers.
+  the key. On AWS S3 that is the AWS-managed `aws/s3`, not the bucket's default
+  key (measured: a bucket defaulting to a customer managed key got `aws/s3`
+  objects), so the bucket's default needs `serverSideEncryption` unset. Whether
+  `mode: kms` should require the key id is open until a store that wants the
+  bare header has been measured. Only `PutObject` carries the headers.
 - **`secret` reads both keys explicitly** and fails naming them when one is
   missing, instead of falling through to the SDK chain.
 - **The pod-identity provider**: `POST {}` with the token file's content as
