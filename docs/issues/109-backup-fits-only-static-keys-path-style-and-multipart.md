@@ -172,5 +172,6 @@ turns the requirements above into a design. Beyond them it decides:
   default CRC is refused by stores that do not implement it), and `mode: kms`
   requires `kmsKeyID` (a bare `aws:kms` got the platform's key on both stores,
   not the bucket's). Found on the way: #115 to #120.
-- **Open:** the tier of the keyless sources (ADR-039 asks e2e of tier 1, and
-  CI reaches neither platform).
+- **Tier (decided 2026-12-15):** the keyless sources stay tier 2. ADR-039
+  asks e2e of tier 1, and CI reaches neither platform; they move to tier 1
+  once an e2e runs against each platform regularly.

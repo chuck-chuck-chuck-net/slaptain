@@ -53,7 +53,7 @@ reasons and the history.
   API on enhanced clusters: a second backend); cross-site restore orchestration (undecided). The 2026-12-14 amendment is
   proposed; all six Decisions are built (2026-12-15); `aws` (EKS Pod Identity; IRSA backup only) and
   `huawei-cce-pod-identity` ran on their real platforms on 2026-12-15 (backup set, verified
-  restore, prune); they stay tier 2 (ADR-039) until their tier is decided.
+  restore, prune); they stay tier 2 (ADR-039) until an e2e runs against each platform regularly.
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
   ADR-026, ADR-027.
 

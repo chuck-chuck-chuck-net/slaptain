@@ -87,7 +87,9 @@ retention pruning sets whole, and the Job logging the platform's role or
 temporary key. A pod without its identity binding failed at Job start, naming
 the source, and no node-level identity answered in its place. These were manual
 runs: the e2e covers the same Jobs, ServiceAccount, labels and principal line
-under `secret`, not the platform's identity binding itself.
+under `secret`, not the platform's identity binding itself. Both sources are
+therefore tier 2 (ADR-039: valid, documented, off unless set), and become
+tier 1 once an e2e runs against each platform regularly.
 
 ### `secret`
 
