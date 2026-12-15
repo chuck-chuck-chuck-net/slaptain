@@ -12,7 +12,9 @@ package backup
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -203,6 +205,51 @@ func TestPodIdentityProvider(t *testing.T) {
 		}
 		if tries != 4 {
 			t.Fatalf("%d backoffs, want 4 (5 attempts)", tries)
+		}
+	})
+	// Throttled, the endpoint has been seen to answer with bare text where the
+	// status line belongs ("The request is too frequent. Please try again
+	// later!"). net/http fails Do with "malformed HTTP response" and no
+	// response, which must be retried like any other transport error.
+	t.Run("a malformed throttle answer is retried", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		var conns atomic.Int32
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				n := conns.Add(1)
+				go func() {
+					defer func() { _ = c.Close() }()
+					buf := make([]byte, 4096)
+					_, _ = c.Read(buf) // the request; its content is checked elsewhere
+					if n == 1 {
+						_, _ = io.WriteString(c, "The request is too frequent. Please try again later!\r\n")
+						return
+					}
+					_, _ = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"+
+						"Content-Length: %d\r\nConnection: close\r\n\r\n%s", len(podIdentityOK), podIdentityOK)
+				}()
+			}
+		}()
+		p := newTestPodIdentity(t, &fakePodIdentity{statuses: []int{200}, body: podIdentityOK})
+		p.uri = "http://" + ln.Addr().String() + "/v1/credentials"
+		p.client = &http.Client{}
+		c, err := p.Retrieve(context.Background())
+		if err != nil {
+			t.Fatalf("Retrieve: %v", err)
+		}
+		if c.AccessKeyID != "HCAKID12345" {
+			t.Fatalf("AccessKeyID %q", c.AccessKeyID)
+		}
+		if n := conns.Load(); n != 2 {
+			t.Fatalf("%d connections, want 2 (one throttled, one answered)", n)
 		}
 	})
 	t.Run("a response without keys is an error", func(t *testing.T) {
