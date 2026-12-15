@@ -17,7 +17,7 @@ how-to.
 | Roll back a **replicated deployment** | mesh-wide runbook | every site, in the right order — the operator does not orchestrate it |
 
 All four use the same S3 `storage` block (bucket / endpoint / region /
-`credentialsSecretName`). A backup is a **set**: the gzipped `slapcat` LDIF cut
+credentials; see [S3 credentials](#s3-credentials-and-the-jobs-identity)). A backup is a **set**: the gzipped `slapcat` LDIF cut
 into parts of bounded size, plus a manifest written last; the concatenated parts
 are one gzip file, interchangeable with stock `slapcat`/`slapadd`. Restores are
 *destroy-last* (the set is verified before any data is touched) and load every
@@ -63,10 +63,35 @@ The artifact is a **gzipped `slapcat` LDIF**, stored as a set of parts (see
 the parts are the same format the legacy on-VM backup produces, so artifacts are
 mutually restorable with stock `slapcat`/`slapadd`.
 
-## S3 credentials
+## S3 credentials and the Jobs' identity
 
-All S3 access uses a Kubernetes Secret referenced by name, with two plaintext
-keys:
+The operator pod never talks to the store. Every operation that does runs in a
+Job: the backup upload, the restore preflight, the restore download on the
+read-write pods, and the retention prune. `storage.credentialsSource` says
+where those Jobs get their credentials:
+
+| `credentialsSource` | Credentials | Validated |
+|---|---|---|
+| `secret` (default) | static keys from the Secret `credentialsSecretName` names | e2e against versitygw |
+| `aws` | the AWS SDK's default chain: IRSA (web identity), EKS Pod Identity | unit tests only |
+| `huawei-cce-pod-identity` | the pod-identity endpoint that platform injects into the pod | unit tests against a fake endpoint only |
+
+`credentialsSecretName` is required for `secret` and refused for the other two,
+so a Secret that would be ignored cannot be set.
+
+**`aws` and `huawei-cce-pod-identity` have not run against their real
+platforms yet.** They are valid and documented, off unless you set them, and
+everything about them that can be checked without the platform is checked:
+which provider each source selects, that no static key reaches their Jobs, and
+for `huawei-cce-pod-identity` the request (method, header, body), the mapping
+of the answer, the retry on HTTP 500 and the expiry parsing, against a fake
+endpoint. What awaits a real platform: that the identity binding reaches the
+Job's pod, that the store accepts the temporary credentials, and the endpoint's
+behaviour under load.
+
+### `secret`
+
+A Secret with two plaintext keys, in the namespace of the backup or restore:
 
 ```yaml
 apiVersion: v1
@@ -79,9 +104,123 @@ stringData:
   secret-access-key: ...
 ```
 
-The MVP supports static key credentials against AWS S3 and any S3-compatible
-store (Ceph RGW, versitygw, …) via a custom endpoint. (IRSA / workload identity
-is a planned addition.)
+This works against AWS S3 and any S3-compatible store (Ceph RGW, versitygw,
+OCI's S3-compatible API with customer secret keys, …).
+
+### Which identity a Job runs as
+
+Pod-identity schemes bind an identity to a ServiceAccount, and some also select
+pods by a label. Three fields reach the pod of every Job that talks to the
+store:
+
+```yaml
+storage:
+  serviceAccountName: ldap-backup     # unset: the namespace's default
+  podLabels: {...}                    # the operator's own label keys are refused
+  podAnnotations: {...}
+```
+
+`podLabels` may not set `app.kubernetes.io/{name,instance,component,managed-by}`
+or any key under `ldap.chuck-chuck-chuck.net/`: the operator selects and reaps
+its Jobs by those. The read-only pods' restore Job only deletes files and takes
+none of the three.
+
+### `aws`: IRSA or EKS Pod Identity
+
+The Job sets no key; the SDK finds the identity the platform gave the pod.
+With **EKS Pod Identity**, associate the role with the ServiceAccount
+(`aws eks create-pod-identity-association --cluster-name <cluster> --namespace
+<ns> --service-account ldap-backup --role-arn <role-arn>`), then:
+
+```yaml
+storage:
+  bucket: my-ldap-backups
+  region: eu-central-1
+  credentialsSource: aws
+  serviceAccountName: ldap-backup
+```
+
+With **IRSA**, the role goes on the ServiceAccount itself:
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ldap-backup
+  annotations:
+    eks.amazonaws.com/role-arn: <role-arn>
+```
+
+### `huawei-cce-pod-identity`
+
+The platform injects `HC_CONTAINER_CREDENTIALS_FULL_URI` and
+`HC_CONTAINER_AUTHORIZATION_TOKEN_FILE` into a pod whose ServiceAccount has a
+pod-identity association and which carries the platform's injection label. The
+Job's built-in provider sends `POST {}` to that URI with the token file's
+content as the `Authorization` header, reads `accessKeyId`, `secretAccessKey`,
+`securityToken` and `expiration` from the `credentials` object of the answer,
+retries connection errors, HTTP 5xx and 429 five times with 1 to 8 s between
+attempts, and refreshes the credentials five minutes before they expire. (The
+SDK's own container provider cannot read this endpoint: it sends `GET` and
+expects other field names.)
+
+```yaml
+storage:
+  bucket: my-ldap-backups
+  endpoint: https://<the platform's regional object storage endpoint>
+  region: <region>
+  addressing: virtual
+  credentialsSource: huawei-cce-pod-identity
+  serviceAccountName: ldap-backup
+  podLabels:
+    <the platform's injection label>: "on"
+```
+
+A Job allowed egress only to the store also needs the pod-identity endpoint the
+injected URI names.
+
+### Each Job logs the principal it obtained
+
+Before it touches the store, every store Job obtains its credentials and logs
+one line, never a secret:
+
+```
+credentials: source=secret accessKeyID=AKIA… expires=never
+```
+
+the access key id cut to its first four characters, and the expiry of
+temporary credentials. With `aws` it also asks STS `GetCallerIdentity` once,
+within 5 s, and logs the role it answered with, or that it could not
+(`caller identity: not available (...)`); STS failing is never a Job failure.
+A node-level grant answering before the pod's own identity shows up here.
+Credentials that cannot be obtained fail the Job at this point, naming the
+source.
+
+### Addressing
+
+`storage.addressing` is `path` (the bucket in the URL path) or `virtual` (the
+bucket in the host name). Unset keeps the behaviour from before the field
+existed: path-style for a custom `endpoint`, which most S3-compatible stores
+need, and virtual-hosted style for AWS S3. Set it when the store refuses one: a
+store that requires virtual-hosted requests may answer path-style ones with a
+`403` that reads like a credentials error, and a store whose certificate does
+not cover bucket subdomains fails virtual-hosted requests at the TLS handshake.
+`virtual` also needs the bucket's host name to resolve from the Job's pod.
+
+### Server-side encryption
+
+```yaml
+storage:
+  serverSideEncryption:
+    mode: kms
+    kmsKeyID: <key id or ARN>   # optional; sent as given
+```
+
+sends `x-amz-server-side-encryption: aws:kms`, and the key id when set, with
+every upload. Unset sends no encryption header and the bucket's default
+applies. Reads need nothing: the store decrypts. A bucket that encrypts with
+KMS needs the Job's identity to be allowed to generate data keys with that key;
+every object is one request, so no per-part decrypt permission is needed.
 
 ## On-demand backup — `SlapdBackup`
 
@@ -277,7 +416,8 @@ Two properties worth knowing:
   does not resolve on your machine; slctl forwards to the Service's pod and
   rewrites the endpoint to `localhost`. An external endpoint is used as-is, and
   an empty one means real AWS S3. Credentials go into the `aws` process's
-  environment, never its command line. `--verbose` prints the port-forward and
+  environment, never its command line; only `credentialsSource: secret` has
+  credentials slctl can read, and it refuses the other sources. `--verbose` prints the port-forward and
   the full invocation, with the secret access key masked.
 
 ### Scheduling

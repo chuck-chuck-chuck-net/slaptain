@@ -127,6 +127,20 @@ Nothing else needs doing, and nothing restarts for this:
   policy or bucket policy that granted the operator's namespace access to the
   store can drop it; the backup and restore Jobs' namespace keeps it.
 
+### Backup credentials can come from a pod identity (ADR-014)
+
+Nothing changes unless you set the new `storage` fields: a storage block that
+sets none of them renders the same Jobs as before. Two things to know before
+you do:
+
+- **Apply the CRDs** (`make operator-crd-apply`): an older CRD prunes
+  `credentialsSource`, `serviceAccountName`, `podLabels`, `podAnnotations`,
+  `addressing` and `serverSideEncryption` silently, and the Jobs then run as
+  before, with the Secret.
+- **`credentialsSecretName` is now refused** next to `credentialsSource: aws`
+  or `huawei-cce-pod-identity`: remove it when you switch. Stored objects are
+  unaffected.
+
 ---
 
 ## v0.7.0 — one rolling restart, and a rebuilt pod stays read-only until its writes are back

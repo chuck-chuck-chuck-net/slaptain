@@ -103,6 +103,30 @@ it succeeded.
 **BREAKING** for anything else that reads the bucket: the object layout changed.
 See [`docs/UPGRADING.md`](docs/UPGRADING.md).
 
+### Backups take credentials from a pod identity, and addressing and encryption are settings (ADR-014)
+
+`storage.credentialsSource` chooses where the backup and restore Jobs get their
+credentials: `secret` (the default, static keys from `credentialsSecretName`,
+as before), `aws` (the AWS SDK's default chain, for IRSA and EKS Pod Identity)
+or `huawei-cce-pod-identity` (a built-in provider for that platform's
+pod-identity endpoint, which the SDK cannot read). `credentialsSecretName` is
+required only for `secret`, and refused for the others. `serviceAccountName`,
+`podLabels` and `podAnnotations` reach every Job that talks to the store, which
+is what pod-identity schemes bind to; the operator's own label keys are
+refused. Every such Job logs the principal it obtained before it touches the
+store: the source, the access key id's first four characters and the expiry,
+and for `aws` the role STS names.
+
+`storage.addressing` (`path` or `virtual`) replaces the path-style addressing
+forced on every custom endpoint; unset keeps it. `storage.serverSideEncryption`
+(`mode: kms`, optional `kmsKeyID`) sends the KMS headers with every upload;
+unset sends none, as before. Unset, all of it renders the Jobs of the previous
+release byte for byte.
+
+`aws` and `huawei-cce-pod-identity` are tested against fakes only and have not
+run on their platforms yet; [`docs/BACKUP.md`](docs/BACKUP.md) says what is
+validated and what is not. `slctl aws` works only with `secret`.
+
 ## v0.7.0
 
 ### One rolling restart, and what to check before it
