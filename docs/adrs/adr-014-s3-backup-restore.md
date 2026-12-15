@@ -50,7 +50,7 @@ reasons and the history.
   VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
   API on enhanced clusters: a second backend); whether any store rejects the SDK's default
   request checksums; cross-site restore orchestration (undecided). The 2026-12-14 amendment is
-  proposed; its Decisions 1, 2 and 6 are built (2026-12-15), 3 to 5 are not.
+  proposed; its Decisions 1, 2, 3 and 6 are built (2026-12-15), 4 and 5 are not.
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
   ADR-026, ADR-027.
 
@@ -1162,9 +1162,8 @@ addressing.
   `RestoreVerified` (SlapdDatabase `bootstrapFrom`): `True/ManifestVerified`, or
   `False/SingleObject` for a backup taken before sets.
 - **Preflight** also checks that the manifest's suffix is the target's, and
-  refuses a part key given as the source. Until Decision 3 it downloads the set
-  in the operator pod, which holds one reconcile worker for the length of the
-  download.
+  refuses a part key given as the source. (Run in the operator pod in this first
+  build; Decision 3 below moved it into a Job.)
 - **`stagingSizeLimit`** bounds the restore Jobs' staging too.
 - **Retention** lists the set's prefix, so it needs `s3:ListBucket` on it; it
   deletes only under a key that is a manifest, at least three levels deep.
@@ -1175,4 +1174,33 @@ addressing.
   a 15-part set restored and verified, a damaged part refused in preflight
   before any scale-down, a single-object backup restored and reported
   unverified.
+
+### As built, 2026-12-15: Decision 3, and further than it said
+
+The operator pod makes no call to the store at all, not only on the restore
+path; a source scan of the controller package (`TestOperatorMakesNoStoreCall`,
+no allowed sites) enforces it.
+
+- **Preflight** is a Job per database and restore attempt, on the operator image
+  (`manager restore-preflight`), with the restore's storage flags and
+  credentials and no volume. Its name carries a hash of the source, so a Job
+  for another source is never trusted. It reports
+  `{verdict, reason, part, entries, verified}` through its termination message;
+  the operator trusts a pass only from a pod the Job owns, of a Job that
+  completed. A refusal is retried 30 s after the Job finished. Phases are
+  unchanged: nothing scales down until every database's Job passed.
+- **A backup's size** comes from the upload container's termination message
+  (`{manifestKey, sizeBytes, parts, entries}`), accepted only from the Job's own
+  pod and for the recorded key; without it `sizeBytes` stays unset.
+- **Retention** decides what expired from the SlapdBackups the operator knows;
+  a `<backup>-prune` Job deletes each expired backup (a set whole, manifest
+  first, listing its prefix itself; a single object as before), then the
+  SlapdBackup goes and the Job is reaped. A failed prune keeps the backup and
+  retries.
+- So the operator's namespace needs no path to the store, and only the Jobs need
+  credentials: the premise for Decision 4's pod-bound identities.
+- Verified: the scan red against the previous tree (three call sites); seams red
+  against stubs, with mutations of the owner and key checks and the prune
+  decision; e2e on versitygw, 8 specs: preflight refusal through a Job's
+  termination message, retention pruning a set record and objects.
 
