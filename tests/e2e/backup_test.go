@@ -9,6 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -206,5 +207,96 @@ var _ = Describe("backup", Label("backup"), Ordered, func() {
 		defer mu.Unlock()
 		Expect(pruneJobs).To(HaveKeyWithValue(oldest.Name+"-prune", true),
 			"no prune Job for %s succeeded; seen: %v", oldest.Name, pruneJobs)
+	})
+
+	// ADR-014 amendment 2026-12-14, decisions 4 and 5: the storage's
+	// ServiceAccount, pod labels and annotations reach the Job's pod, an
+	// explicit addressing reaches the upload step, and the step logs the
+	// principal it obtained. The pod is found by the user's label alone, so
+	// finding it at all proves the label arrived.
+	It("runs the backup Job under the storage's identity and logs its principal", func(ctx SpecContext) {
+		const (
+			name       = "e2e-backup-identity"
+			sa         = "e2e-backup-identity"
+			labelKey   = "e2e.example/backup-identity"
+			annotation = "e2e.example/note"
+		)
+		_, err := k8sClient.CoreV1().ServiceAccounts(namespace).Create(ctx,
+			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: sa, Namespace: namespace}}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx SpecContext) {
+			_ = crdClient.Delete(ctx, &ldapv1alpha1.SlapdBackup{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}})
+			_ = k8sClient.CoreV1().ServiceAccounts(namespace).Delete(ctx, sa, metav1.DeleteOptions{})
+		})
+
+		// The operator reaps the Job, and its pod, once the backup completes:
+		// the pod is read, and its upload log fetched, as it goes by.
+		var (
+			mu     sync.Mutex
+			seen   *corev1.Pod
+			logOut string
+			logErr error
+		)
+		w, err := k8sClient.CoreV1().Pods(namespace).Watch(ctx, metav1.ListOptions{LabelSelector: labelKey + "=on"})
+		Expect(err).NotTo(HaveOccurred())
+		defer w.Stop()
+		go func() {
+			defer GinkgoRecover()
+			for ev := range w.ResultChan() {
+				pod, ok := ev.Object.(*corev1.Pod)
+				if !ok {
+					continue
+				}
+				for _, cs := range pod.Status.ContainerStatuses {
+					if cs.Name != "upload" || cs.State.Terminated == nil {
+						continue
+					}
+					raw, err := k8sClient.CoreV1().Pods(namespace).GetLogs(pod.Name,
+						&corev1.PodLogOptions{Container: "upload"}).DoRaw(ctx)
+					mu.Lock()
+					if seen == nil {
+						seen, logOut, logErr = pod.DeepCopy(), string(raw), err
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+
+		By("backing up with a ServiceAccount, a pod label, a pod annotation and explicit path addressing")
+		Expect(crdClient.Create(ctx, &ldapv1alpha1.SlapdBackup{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec: ldapv1alpha1.SlapdBackupSpec{
+				DatabaseRef: dbCRName,
+				Storage: ldapv1alpha1.S3StorageSpec{
+					Bucket: bucket, Endpoint: endpoint, Region: "us-east-1",
+					CredentialsSecretName: credSecret,
+					ServiceAccountName:    sa,
+					PodLabels:             map[string]string{labelKey: "on"},
+					PodAnnotations:        map[string]string{annotation: "identity"},
+					Addressing:            "path",
+				},
+			},
+		})).To(Succeed())
+		var got ldapv1alpha1.SlapdBackup
+		Eventually(ctx, func() ldapv1alpha1.SlapdBackupPhase {
+			if err := crdClient.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, &got); err != nil {
+				return ""
+			}
+			return got.Status.Phase
+		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(Equal(ldapv1alpha1.BackupPhaseCompleted),
+			"backup did not complete; check the %s-backup Job", name)
+		assertBackupSet(ctx, bucket, &got, 1<<30)
+
+		By("asserting the Job's pod ran under the identity and logged its principal")
+		mu.Lock()
+		defer mu.Unlock()
+		Expect(seen).NotTo(BeNil(), "no pod with %s=on and a terminated upload container was seen", labelKey)
+		Expect(seen.Spec.ServiceAccountName).To(Equal(sa))
+		Expect(seen.Annotations).To(HaveKeyWithValue(annotation, "identity"))
+		Expect(seen.Labels).To(HaveKeyWithValue("app.kubernetes.io/managed-by", "slaptain"))
+		Expect(logErr).NotTo(HaveOccurred())
+		Expect(logOut).To(MatchRegexp(`credentials: source=secret accessKeyID=\S{1,4}… expires=never`))
+		fmt.Fprintf(GinkgoWriter, "backup Job pod %s: serviceAccount=%s\nupload log:\n%s\n",
+			seen.Name, seen.Spec.ServiceAccountName, logOut)
 	})
 })
