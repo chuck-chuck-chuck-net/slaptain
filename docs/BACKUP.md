@@ -96,12 +96,9 @@ spec:
     bucket: my-ldap-backups
     prefix: prod                  # optional; the set is <prefix>/<cluster>/<db>/<ts>/
     endpoint: ""                  # empty for AWS S3; set for S3-compatible stores
-                                  # (must resolve from BOTH the backup/restore
-                                  # Jobs' namespace AND the operator's namespace —
-                                  # the operator prunes retention and reads a
-                                  # finished backup's size inline; for an
-                                  # in-cluster S3 service use an FQDN like
-                                  # svc.namespace.svc)
+                                  # (resolved from the backup/restore Jobs'
+                                  # namespace; for an in-cluster S3 service
+                                  # use an FQDN like svc.namespace.svc)
     region: eu-central-1
     credentialsSecretName: my-s3-creds
     # partSize: 1Gi               # largest part; default 1Gi, minimum 1Ki
@@ -178,7 +175,8 @@ The manifest records the set and the circumstances of the backup:
 the artifact's place in the replication timeline (empty for a database without
 replication). `databases` lists the cluster's databases when the backup ran, so a
 database that was not backed up shows in the backup record itself.
-`status.sizeBytes` on the `SlapdBackup` is the sum of the parts.
+`status.sizeBytes` on the `SlapdBackup` is the sum of the parts, as the backup
+Job reports it through its upload container's termination message.
 
 **A restore verifies the set.** Before anything is scaled down, the preflight
 downloads the manifest and every part and checks each part's size and sha256;
@@ -192,8 +190,8 @@ part part-0002.ldif.gz has sha256 …, the manifest records …
 ```
 
 The preflight runs in a Job, `<database>-preflight-<restore id>-<hash>`, on the
-operator image with the restore's storage settings and credentials; the
-operator pod does not talk to the store on the restore path. The Job reads the
+operator image with the restore's storage settings and credentials, like every
+store operation: the operator pod does not talk to the store. The Job reads the
 whole set, so it takes as long as downloading the compressed dump once, and
 reports its verdict (pass or refusal, the part refused, the manifest's entry
 count, whether the source was verified) through its termination message, which
@@ -312,10 +310,14 @@ spec:
 
 Each tick creates an owned `SlapdBackup`. Retention prunes **completed** backups
 beyond `maxCount` or older than `maxAge`, deleting the S3 objects first, then the
-`SlapdBackup` object. Running/pending/failed backups are never pruned.
+`SlapdBackup` object. Running/pending/failed backups are never pruned. The
+objects are deleted by a Job per expired backup, `<backup>-prune`, on the
+operator image with the backup's storage settings and credentials; the
+`SlapdBackup` goes once that Job succeeded, and a failed one is retried on a
+later pass.
 
 A set is deleted whole, **manifest first**, so a set whose deletion is
-interrupted can never pass as complete. The operator finds the set's objects by
+interrupted can never pass as complete. The prune Job finds the set's objects by
 listing its prefix, so pruning needs `s3:ListBucket` on the prefix besides
 `s3:DeleteObject`; a retry after a partial deletion finds the parts the manifest
 no longer names. A single-object backup from before sets is deleted as before.
@@ -492,11 +494,13 @@ ordering*.
 2. **Verify no slapd pod is running anywhere**, across all sites, before
    continuing. This is the step that enforces the invariant.
 3. **Keep `<db>-credentials`.** That Secret carries the `replication-password`
-   and deliberately has no owner reference, so it survives CR deletion. Preflight
-   verifies it against the hash stamped on the backup object, so if you *do*
-   delete it, pre-create it with the source's password before recreating the
-   database or the restore will (correctly) default-deny. (`<name>-config-password`
-   is owned and will simply be regenerated — that one is fine to lose.)
+   and deliberately has no owner reference, so it survives CR deletion. Every
+   site replicates with it, so it must stay identical at every site
+   ([`MULTI-SITE.md`](MULTI-SITE.md)); if you *do* delete it, re-create it with
+   the same password everywhere before recreating the database. The restore
+   itself does not read it: each pod's replication identity is converged from
+   the Secret, not taken from the artifact. (`<name>-config-password` is owned
+   and will simply be regenerated — that one is fine to lose.)
 4. **Recreate `SlapdCluster` + `SlapdDatabase` with `bootstrapFrom`** pointing at
    the same artifact, on every site.
 5. **Verify convergence**: `slctl inspect -n <ns> <cluster>` on each site, and

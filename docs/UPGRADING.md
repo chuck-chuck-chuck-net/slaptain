@@ -108,18 +108,24 @@ Nothing else needs doing, and nothing restarts for this:
   `SlapdRestore`, `RestoreVerified=False/SingleObject` on a database restored
   through `bootstrapFrom`.
 - **Retention** deletes the old single objects as before and the new sets by
-  listing their prefix, manifest first: grant `s3:ListBucket` on the prefix if
-  the bucket policy has only `s3:GetObject`, `s3:PutObject` and
-  `s3:DeleteObject`.
+  listing their prefix, manifest first, in a Job per expired backup
+  (`<backup>-prune`) rather than from the operator pod: grant `s3:ListBucket`
+  on the prefix if the bucket policy has only `s3:GetObject`, `s3:PutObject`
+  and `s3:DeleteObject`.
 - **A backup running during the upgrade** completes under the single-object key
-  its Job was created with.
+  its Job was created with, and records no `sizeBytes`: its Job does not report
+  one.
 - **The restore preflight runs in a Job** and downloads the whole set before
   anything is scaled down, where it used to read the first entry in the
   operator pod: a large backup now takes as long as one download of the
   compressed dump to pass preflight. The Job runs in the restored cluster's
-  namespace with the restore's credentials Secret, like the restore Jobs; the
-  operator needs no path to the store for a restore. A restore in its
-  preflight while the operator is upgraded starts the Job on the next pass.
+  namespace with the restore's credentials Secret, like the restore Jobs. A
+  restore in its preflight while the operator is upgraded starts the Job on the
+  next pass.
+- **The operator pod no longer talks to the store** at all: the restore
+  preflight, a finished backup's size and retention all run in Jobs. A network
+  policy or bucket policy that granted the operator's namespace access to the
+  store can drop it; the backup and restore Jobs' namespace keeps it.
 
 ---
 
