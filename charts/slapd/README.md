@@ -1,7 +1,9 @@
 # slapd
 
-Deploys one site's `SlapdCluster`, plus optional `SlapdDatabase` and
-`SlapdSchema` objects declared under `databases:` / `schemas:`. The slaptain
+Deploys one site's `SlapdCluster`, plus optional `SlapdDatabase`,
+`SlapdSchema` and `SlapdUser` objects declared under `databases:` / `schemas:` /
+`slapdUsers:`. The chart renders no password Secret for a `SlapdUser`; see
+`docs/SERVICE-ACCOUNTS.md`. The slaptain
 operator (`charts/operator`) must be installed first. For a multi-site mesh use
 `charts/slapd-mesh` instead.
 

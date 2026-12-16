@@ -440,7 +440,7 @@ cluster:
   accesslogPurge: {}
   #  interval: "24h"
 
-# -- Keep the SlapdDatabase and SlapdSchema objects when the release is removed
+# -- Keep the SlapdDatabase, SlapdSchema and SlapdUser objects when the release is removed
 # (`helm.sh/resource-policy: keep`). On by default: a database is the
 # declaration of a directory that holds data, and how much a `helm uninstall`
 # costs otherwise depends on each database's cleanupPolicy — Retain leaves it
@@ -528,3 +528,26 @@ schemas: []
 #            SUP inetOrgPerson
 #            STRUCTURAL
 #            MAY ( exampleContextId ) )
+
+# -- SlapdUsers: service accounts, one entry each (ADR-060). Same shape:
+# {name, spec}, spec passed through verbatim. There is no clusterRef:
+# spec.databaseRef names the SlapdDatabase in this namespace.
+#
+# ADR-060's contract is the same SlapdUser AND the same Secret at every site.
+# This bundle carries the first half. The chart creates no Secret: deliver the
+# one named by spec.password.secretRef to every site with your own tooling, and
+# deliver a rotation to every site within the hour, or a site still holding the
+# old password writes it back. Guide: docs/SERVICE-ACCOUNTS.md.
+slapdUsers: []
+#  - name: dovecot
+#    spec:
+#      databaseRef: example-db
+#      dn: "cn=dovecot,ou=config,dc=example,dc=org"   # the parent must exist
+#      objectClasses: [organizationalRole, simpleSecurityObject]
+#      attributes:
+#        description: ["Dovecot bind account"]
+#      password:
+#        secretRef:
+#          name: dovecot-ldap
+#          key: password
+#          previousKey: previous   # optional: the old password during a rotation

@@ -29,7 +29,8 @@ release namespace. Every reference a CR follows resolves in that CR's own namesp
 - Group: `ldap.chuck-chuck-chuck.net`
 - Version: `v1alpha1`, Scope: Namespaced
 - Kinds: `SlapdCluster` (`sc`), `SlapdDatabase` (`sd`), `SlapdSchema` (`ss`),
-  `SlapdBackup` (`sb`), `SlapdScheduledBackup` (`ssb`), `SlapdRestore` (`sr`)
+  `SlapdBackup` (`sb`), `SlapdScheduledBackup` (`ssb`), `SlapdRestore` (`sr`),
+  `SlapdUser` (`su`)
 - Authorship gate (ADR-036, `docs/AUTHORSHIP-GATE-PLAN.md`): a data database a
   pod has no history for is `olcReadOnly: TRUE` — created so by the operator,
   stamped so by the init container when its `data.mdb` is gone, and by the
@@ -70,6 +71,16 @@ release namespace. Every reference a CR follows resolves in that CR's own namesp
   status `phase` (Pending/Preflight/Restoring/Completed/Failed). Concurrent
   requests serialise (one restore per cluster at a time); does NOT set the DB's
   `restoreApplied` (that is the bootstrapFrom one-shot guard).
+- Service accounts (ADR-060, `docs/SERVICE-ACCOUNTS.md`): `SlapdUser` declares
+  one entry under a `SlapdDatabase`'s suffix (`databaseRef`, `dn`, both
+  immutable). Its own reconciler writes to one pod per site (the single
+  writer's, else the lowest-ordinal eligible RW pod) as the data rootDN: listed
+  object classes added, listed attributes converged, `userPassword` replaced by
+  `{SSHA}` hashes of `secretRef.key` (+ `previousKey`) unless they verify. No
+  Secret watch: the 5-minute resync picks up a rotation. A mismatch whose
+  `entryCSN` serverID lies outside this site's block and is under an hour old
+  defers (`ForeignWriteRecent`). Pure seams: `slapduser_decide.go`,
+  `slapduser_plan.go`. Single site validated live; the mesh cases are not.
 
 **CRD spec fields** (SlapdCluster manages infrastructure; database-level config lives on SlapdDatabase/SlapdSchema CRs — see ADR-004):
 

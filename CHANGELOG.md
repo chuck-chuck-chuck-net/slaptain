@@ -127,6 +127,38 @@ release byte for byte.
 run on their platforms yet; [`docs/BACKUP.md`](docs/BACKUP.md) says what is
 validated and what is not. `slctl aws` works only with `secret`.
 
+### Service accounts: SlapdUser (ADR-060)
+
+A new kind, `SlapdUser`, declares one service account: an entry under a
+`SlapdDatabase`'s suffix, in the same namespace. The spec owns what it lists:
+listed object classes are added if missing, listed attributes are converged to
+the listed values, and nothing else in the entry is touched. An entry already at
+the DN is adopted, so accounts that arrive with a migrated dump are taken over
+by declaring them. `ensure: absent` deletes the entry; deleting the resource
+leaves it.
+
+The password is a projection of a Secret: `password.secretRef.key` holds the
+current one, and an optional `previousKey`, in the same Secret, holds the old
+one during a rotation, while both bind. The operator writes salted `{SSHA}`
+hashes and generates no password. There is no Secret watch, so a rotation is
+picked up within the five-minute resync, or at once by any change to the
+`SlapdUser`. With the ppolicy overlay on the database `userPassword` is
+single-valued: a `previousKey` holding a value is refused
+(`OverlapUnavailable`), and so is a policy with `pwdMustChange: TRUE`
+(`MustChangePolicy`). A hard cut-over works. Two `SlapdUser`s naming the same
+entry are both refused (`DuplicateDN`). ACLs stay on `SlapdDatabase.spec.acls`.
+
+On a mesh every site converges the account on its own; the contract is the same
+`SlapdUser` and the same Secret at every site, delivered by your own tooling. A
+site defers to another site's password write for an hour
+(`ForeignWriteRecent`), then converges to its own Secret
+(`OverwroteForeignWrite`). Validated on a single site; the multi-site cases
+are not yet measured. `charts/slapd` and `charts/slapd-mesh` render
+`slapdUsers:` (empty by default). Guide:
+[`docs/SERVICE-ACCOUNTS.md`](docs/SERVICE-ACCOUNTS.md). The new CRD must be
+applied before the operator is upgraded:
+[`docs/UPGRADING.md`](docs/UPGRADING.md).
+
 ## v0.7.0
 
 ### One rolling restart, and what to check before it

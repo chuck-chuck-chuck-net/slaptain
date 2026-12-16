@@ -338,6 +338,7 @@ What each case does:
 | One site applies a rotation first | It writes; the lagging site sees a recent foreign write and defers until its own Secret changes, then is in sync |
 | A person edits the password through one site's pod | That site sees its own serverID and repairs it; other sites defer |
 | A site is gone for good and wrote last | After an hour its write is no longer recent; the others converge |
+| A rotation reaches one site's Secret but not another's within the hour | After the hour the lagging site writes its old password back; the rotation, including the revocation of a leaked password, holds only once every site has the new Secret. Deliver it everywhere within the hour |
 | The Secret differs between sites, permanently | The sites alternate, one write per site per hour at most, and report `ForeignWriteRecent` / `OverwroteForeignWrite`; churn is bounded and visible |
 | Sites create the entry within the replication lag | The older site falls back to refresh once and takes the newer entry |
 | A writer outside the mesh (a hot-migration source, ADR-011) changes the password | Every site defers for an hour, then converges to its Secret |

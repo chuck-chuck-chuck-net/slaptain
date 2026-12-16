@@ -203,6 +203,7 @@ rbac:
         - slapdbackups
         - slapdscheduledbackups
         - slapdrestores
+        - slapdusers
       verbs: ["list", "watch"]
 
 # This site's Prometheus scrapes it in-cluster; nothing outside needs to reach it.

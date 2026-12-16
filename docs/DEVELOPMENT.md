@@ -494,6 +494,7 @@ What each top-level file and directory holds; `tests/` is described in `tests/CL
 │   ├── its9398/                    # Runnable repro + controls: write, write, SIGKILL, start (podman; no k8s)
 │   ├── TLS.md                      # Certificates: where they come from, and how clients come to trust them (ADR-029)
 │   ├── TUNING.md                   # Tuning & sizing guide: defaults, placement classes, lab→prod sizing (ADR-024). Owns WHERE each half of olcAccessLogPurge lives and the string→object migration; points at PURGE-ROTATION.md for everything operational
+│   ├── SERVICE-ACCOUNTS.md         # USER guide (ADR-060): `SlapdUser` — a first account, what the spec owns, adoption, rotation with and without overlap, ppolicy, the multi-site contract, conditions by reason
 │   ├── WRITE-ENDPOINT.md           # USER guide (ADR-055): the single writer — `spec.singleWriter`, how the writer is chosen and moves, the re-dial contract, per-site scope, composing with the rotation
 │   ├── PURGE-ROTATION.md           # USER guide (ADR-037): the client-side precondition FIRST, then how to turn the rotation on, the sizing arithmetic (capacity condition, P = w·n·t/r, the lead window τ < d < t − P and how it closes as the write rate rises), what to observe, and the limits
 │   ├── PLACEMENT.md                # USER guide (ADR-043): where a cluster's pods land. The generated per-fleet spread and why `ScheduleAnyway`; the `DoNotSchedule`-plus-bound-local-PV deadlock; absent (generated default) vs `[]` (none) and why that needs a `*[]T`; and why cross-fleet separation is NOT expressible as a spread, with its `N >= n_w + n_r` bound
@@ -562,7 +563,11 @@ What each top-level file and directory holds; `tests/` is described in `tests/CL
 │       ├── adr-053-watched-namespaces.md
 │       ├── adr-054-image-supply-chain.md
 │       ├── adr-055-single-writer-endpoint.md
-│       └── adr-056-journal-session-log-at-pod-start.md
+│       ├── adr-056-journal-session-log-at-pod-start.md
+│       ├── adr-057-purge-off-the-write-path-as-built.md
+│       ├── adr-058-operator-control-channel-over-verified-tls.md
+│       ├── adr-059-operator-upgrades-do-not-restart-slapd.md
+│       └── adr-060-service-accounts-converged-at-every-site.md
 ├── charts/
 │   ├── operator/                   # Helm chart for deploying the operator itself
 │   │   ├── crds/                   # CRD YAML (synced from operator/config/crd/bases/ via make operator-manifests)
@@ -609,6 +614,7 @@ What each top-level file and directory holds; `tests/` is described in `tests/CL
 │   │   ├── slapdmesh_types.go      # SlapdMesh CRD — the site inventory a SlapdCluster resolves meshRef against (ADR-028)
 │   │   ├── slapdbackup_types.go    # SlapdBackup + SlapdScheduledBackup CRDs + shared S3StorageSpec (ADR-014)
 │   │   ├── slapdscheduledbackup_types.go
+│   │   ├── slapduser_types.go      # SlapdUser CRD — one service account, password from a Secret (ADR-060)
 │   │   └── zz_generated.deepcopy.go
 │   ├── internal/controller/
 │   │   ├── slapdcluster_controller.go
@@ -617,6 +623,9 @@ What each top-level file and directory holds; `tests/` is described in `tests/CL
 │   │   ├── slapdschema_controller.go
 │   │   ├── slapdbackup_controller.go        # on-demand backup → co-located Job
 │   │   ├── slapdscheduledbackup_controller.go # cron + retention
+│   │   ├── slapduser_controller.go          # SlapdUser: write pod, ppolicy read, one LDAP write per pass (ADR-060)
+│   │   ├── slapduser_decide.go              # pure: DN validation, duplicates, attribute diff, the password decision
+│   │   ├── slapduser_plan.go                # pure: one pass's write and conditions
 │   │   ├── backup_job.go           # backup Job builder (slapcat→gzip→S3)
 │   │   └── restore_job.go          # restore Job builder (download→wipe→slapadd)
 │   ├── config/

@@ -17,8 +17,8 @@ helm upgrade --install slaptain oci://ghcr.io/chuck-chuck-chuck-net/charts/slapt
 ```
 
 This installs the RBAC, the operator Deployment, and the CRDs: `SlapdCluster`,
-`SlapdDatabase`, `SlapdSchema`, `SlapdMesh`, `SlapdBackup`, `SlapdScheduledBackup`
-and `SlapdRestore`.
+`SlapdDatabase`, `SlapdSchema`, `SlapdMesh`, `SlapdBackup`, `SlapdScheduledBackup`,
+`SlapdRestore` and `SlapdUser`.
 
 The other charts are published to the same registry, and each answers a
 different question:
@@ -222,6 +222,7 @@ field, with the non-obvious ones explained inline:
 | [`ldap_v1alpha1_slapdbackup.yaml`](operator/config/samples/ldap_v1alpha1_slapdbackup.yaml) | `SlapdBackup` — one on-demand backup to S3 |
 | [`ldap_v1alpha1_slapdscheduledbackup.yaml`](operator/config/samples/ldap_v1alpha1_slapdscheduledbackup.yaml) | `SlapdScheduledBackup` — cron schedule plus retention |
 | [`ldap_v1alpha1_slapdrestore.yaml`](operator/config/samples/ldap_v1alpha1_slapdrestore.yaml) | `SlapdRestore` — in-place rollback of a populated database |
+| [`ldap_v1alpha1_slapduser.yaml`](operator/config/samples/ldap_v1alpha1_slapduser.yaml) | `SlapdUser` — one service account, its password from a Secret |
 
 Apply one directly, or copy it and edit:
 
@@ -321,6 +322,7 @@ you got: `slapd -VV` reports `+slaptain<N>` or `+pure<N>`.
 - **Data-plane image selection**: `spec.images.select` names the build by what it governs — the on-disk format its volumes are in, and whether it carries slaptain's patches — and drives both the slapd and slapd-init images from one declaration, so a mismatched pair is not a state you can reach.
 - **Accesslog purge rotation** (optional): stagger each pod's journal purge and move the write endpoint off the pod that is purging, so the purge never blocks the writes. See [The Accesslog Purge Rotation](#the-accesslog-purge-rotation).
 - **Backup & restore**: on-demand and scheduled `slapcat`→S3 backups with retention (`SlapdBackup` / `SlapdScheduledBackup`); restore into a fresh database (`SlapdDatabase.spec.bootstrapFrom`) or roll back an existing one in place (`SlapdRestore`). See [Backup & Restore](docs/BACKUP.md).
+- **Service accounts**: a `SlapdUser` declares one bind account; its object classes and listed attributes are converged, and its password is a projection of a Secret, rotated with or without an overlap. Every site of a mesh converges it on its own from the same objects. See [Service Accounts](docs/SERVICE-ACCOUNTS.md).
 - **Multi-site meshes**: describe the sites once in a `SlapdMesh` and apply one chart with one values file at every site; the operator derives each site's serverID stride slot, its cross-site peers, the network mode and the trust wiring from the mesh plus its own `siteName`. See [Multi-Site Deployments](docs/MULTI-SITE.md).
 - **Diagnostics**: `slctl` inspects every pod directly and judges what it finds — CSN convergence per database, topology, stanza counts, suffix visibility — and collects a full incident bundle with `debug-dump`. See [slctl](docs/slctl.md).
 - **Server-side apply**: all resource management uses SSA — no optimistic concurrency conflicts.
@@ -454,6 +456,7 @@ SlapdMesh  <--- meshRef ---  SlapdCluster  <--- clusterRef ---  SlapdDatabase
 | `SlapdBackup` | One-shot | A `slapcat` backup of one database to S3. |
 | `SlapdScheduledBackup` | Recurring | Cron-scheduled backups with retention. |
 | `SlapdRestore` | One-shot | In-place rollback of an existing, populated database. |
+| `SlapdUser` | Per-account | One service account in a database's data tree; its password is a projection of a Secret. |
 
 **Why this split rather than one big CR?** OpenLDAP natively supports multiple
 independent databases per process, each with its own suffix, credentials, and
@@ -486,6 +489,7 @@ Running a replicated OpenLDAP cluster on Kubernetes creates lifecycle problems t
 - [Multi-Site Deployments](docs/MULTI-SITE.md) — the mesh model, the cross-site invariants, a multi-site install, and how to check a mesh is healthy
 - [Bootstrap Internals](docs/BOOTSTRAP.md) — init container and operator bootstrap sequencing
 - [Backup & Restore](docs/BACKUP.md) — S3 backup, scheduled backups + retention, restore into a fresh DB, in-place rollback
+- [Service Accounts](docs/SERVICE-ACCOUNTS.md) — `SlapdUser`: declaring a bind account, adopting existing ones, rotating its password with or without overlap, ppolicy, and the multi-site contract
 - [Purge Rotation](docs/PURGE-ROTATION.md) — the client-connection contract first, then how to turn the rotation on, the sizing arithmetic, and what it cannot do
 - [Pod Placement](docs/PLACEMENT.md) — where a cluster's pods land: the generated per-fleet spread and why it is soft, the deadlock a hard constraint reaches with a bound local PV, and why cross-fleet separation is not expressible as a spread
 - [Monitoring](docs/MONITORING.md) — what slaptain exposes to Prometheus, the join keys, and what it still cannot tell you

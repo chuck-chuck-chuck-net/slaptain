@@ -351,7 +351,7 @@ accesslogPurge: {}
 # the field. Leave it unset.
 # replicasPerPeer: 1
 
-# -- Keep the SlapdDatabase and SlapdSchema objects when the release is removed
+# -- Keep the SlapdDatabase, SlapdSchema and SlapdUser objects when the release is removed
 # (`helm.sh/resource-policy: keep`).
 #
 # On by default, and it preserves the behaviour this chart had BEFORE it
@@ -425,3 +425,23 @@ schemas: []
 #            SUP inetOrgPerson
 #            STRUCTURAL
 #            MAY ( exampleContextId ) )
+
+# -- SlapdUsers: service accounts, one entry each (ADR-060). Same {name, spec}
+# shape and the same opt-in default; spec is passed through verbatim. There is
+# no clusterRef: spec.databaseRef names the SlapdDatabase in this namespace.
+#
+# The chart renders no Secret for the password. Create the one named by
+# spec.password.secretRef yourself. Guide: docs/SERVICE-ACCOUNTS.md.
+slapdUsers: []
+#  - name: dovecot
+#    spec:
+#      databaseRef: example-db
+#      dn: cn=dovecot,ou=config,dc=example,dc=org   # the parent must exist
+#      objectClasses: [organizationalRole, simpleSecurityObject]
+#      attributes:
+#        description: ["Dovecot bind account"]
+#      password:
+#        secretRef:
+#          name: dovecot-ldap
+#          key: password
+#          previousKey: previous   # optional: the old password during a rotation

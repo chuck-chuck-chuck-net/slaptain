@@ -1,0 +1,32 @@
+{{- /*
+The chart's SlapdUsers: service accounts, one entry each (ADR-060).
+
+spec is passed through verbatim, as for databases and schemas. A SlapdUser has
+no clusterRef to pin: it names its SlapdDatabase by spec.databaseRef, in the
+same namespace. The chart renders no Secret for the password; the Secret named
+by spec.password.secretRef is yours to create.
+
+Same opt-in default of [] and the same retainOnUninstall annotation as the
+databases: deleting a SlapdUser leaves its entry in the directory anyway, so
+keeping it on uninstall only keeps it managed.
+*/ -}}
+{{- $labels := include "slapd.labels" . -}}
+{{- $retain := include "slapd.retainAnnotations" . -}}
+{{- range $i, $u := .Values.slapdUsers }}
+{{- if not $u.name }}
+{{- fail (printf "slapd: slapdUsers[%d] has no name" $i) }}
+{{- end }}
+---
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: {{ $u.name }}
+  labels:
+    {{- $labels | nindent 4 }}
+  {{- with $retain }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- toYaml (default (dict) $u.spec) | nindent 2 }}
+{{- end }}

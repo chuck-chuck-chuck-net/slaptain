@@ -2,7 +2,7 @@
 
 Helm chart for the slaptain Kubernetes operator — manages `SlapdMesh`,
 `SlapdCluster`, `SlapdDatabase`, `SlapdSchema`, `SlapdBackup`,
-`SlapdScheduledBackup`, and `SlapdRestore` custom resources that make up a
+`SlapdScheduledBackup`, `SlapdRestore`, and `SlapdUser` custom resources that make up a
 multi-master OpenLDAP deployment. This chart installs the operator itself (CRDs,
 RBAC, and the manager Deployment) — it does not deploy an LDAP cluster. For
 that, see the `slapd` chart (one site) or `slapd-mesh` (a whole

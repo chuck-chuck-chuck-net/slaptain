@@ -37,8 +37,9 @@ the ADR only when the reasoning or history matters.
 - `scripts/` (mesh bootstrap from `lab.yaml`), `monitoring/` (off-the-shelf monitoring
   inputs), `hack/`, `Makefile`, `CHANGELOG.md`, `lab.yaml.sample`.
 - `docs/` — user guides: `MULTI-SITE`, `BACKUP`, `TLS`, `TUNING`, `PLACEMENT`,
-  `WRITE-ENDPOINT`, `PURGE-ROTATION`, `MONITORING`, `SLAPD-BEHAVIOUR`, `OPENLDAP-VERSIONS`,
-  `VERIFYING-IMAGES`, `DEBUG-IMAGES`, `UPGRADING`, `VERSIONING`, `slctl`. Internals:
+  `WRITE-ENDPOINT`, `SERVICE-ACCOUNTS`, `PURGE-ROTATION`, `MONITORING`, `SLAPD-BEHAVIOUR`,
+  `OPENLDAP-VERSIONS`, `VERIFYING-IMAGES`, `DEBUG-IMAGES`, `UPGRADING`, `VERSIONING`, `slctl`.
+  Internals:
   `BOOTSTRAP`, `REPLICATION`, `ONBOARDING`, `DEVELOPMENT` (dev guide, all Makefile targets).
   Plans: `*-PLAN.md`. Issues: `issues/`, indexed by `BACKLOG.md`. Bug log: `reconcile-loop-fixes.md`. Upstream
   write-ups: `ITS-9398-*`, `its9398/`, `adr036-refill/`.

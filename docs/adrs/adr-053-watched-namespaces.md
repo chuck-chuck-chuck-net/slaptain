@@ -60,6 +60,7 @@ Every reference the operator follows was traced to the namespace it is resolved 
 | `<db>-credentials`, `SlapdDatabase.spec.credentials.secretName` | the SlapdDatabase's namespace |
 | TLS Secret (`spec.ldap.tls.secretName`, ADR-029 gate) | the SlapdCluster's namespace |
 | S3 credentials (`SlapdBackup`, `SlapdScheduledBackup`, `bootstrapFrom`, `SlapdRestore`) | the referencing CR's namespace |
+| `SlapdUser.spec.password.secretRef` (ADR-060) | the SlapdUser's namespace |
 | `externalPeers[].bindPasswordSecretName` | the SlapdCluster's namespace |
 | `externalPeers[].discovery.kubeconfigSecret` | the SlapdCluster's namespace (documented on the type) |
 | `externalPeers[].discovery.namespace` | the **remote** cluster, through the remote kubeconfig — not this operator's grant. The remote side grants a namespaced Role (`pods: get, list`, `scripts/mesh-authorize-peers.sh`) |

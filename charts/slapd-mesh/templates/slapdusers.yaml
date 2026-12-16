@@ -1,0 +1,32 @@
+{{- /*
+The bundle's SlapdUsers: service accounts, one entry each (ADR-060).
+
+spec is passed through verbatim, as for databases and schemas. A SlapdUser
+names its SlapdDatabase by spec.databaseRef, in the same namespace; there is no
+clusterRef to pin.
+
+The same SlapdUser at every site is half of ADR-060's contract, and this bundle
+is what makes it one artifact. The other half, the same Secret at every site, is
+not the chart's: it creates no Secret (ADR-028 §7). Deliver the one named by
+spec.password.secretRef with your own tooling.
+*/ -}}
+{{- $labels := include "slapd-mesh.labels" . -}}
+{{- $retain := include "slapd-mesh.retainAnnotations" . -}}
+{{- range $i, $u := .Values.slapdUsers }}
+{{- if not $u.name }}
+{{- fail (printf "slapd-mesh: slapdUsers[%d] has no name" $i) }}
+{{- end }}
+---
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: {{ $u.name }}
+  labels:
+    {{- $labels | nindent 4 }}
+  {{- with $retain }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- toYaml (default (dict) $u.spec) | nindent 2 }}
+{{- end }}

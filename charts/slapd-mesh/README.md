@@ -1,8 +1,8 @@
 # slapd-mesh
 
 One chart for a whole multi-site slaptain deployment: the `SlapdMesh`, the
-`SlapdCluster` that references it, and the `SlapdDatabase` and `SlapdSchema`
-objects that live on it.
+`SlapdCluster` that references it, the `SlapdDatabase` and `SlapdSchema`
+objects that live on it, and the `SlapdUser` service accounts in its databases.
 
 **The same values file goes to every site, unchanged.** That is the point of
 the chart, not a convenience — see [Why identical](#why-identical) below.
@@ -34,8 +34,13 @@ helm upgrade --install slaptain ./charts/operator --set siteName=site-b
 | `SlapdCluster` | `cluster.name` | carries `meshRef`, and an optional `sites` subset selector |
 | `SlapdDatabase` × N | `databases[].name` | `spec` passed through verbatim; `clusterRef` pinned by the chart |
 | `SlapdSchema` × N | `schemas[].name` | same |
+| `SlapdUser` × N | `slapdUsers[].name` | `spec` passed through verbatim; `databaseRef` names the database |
 
 No Secrets. No generated passwords. Nothing derived from the Helm release name.
+
+A `SlapdUser`'s password comes from a Secret the chart does not render. ADR-060's
+contract is the same `SlapdUser` and the same Secret at every site: the chart
+carries the first, your Secret tooling the second (`docs/SERVICE-ACCOUNTS.md`).
 
 ## Why identical
 

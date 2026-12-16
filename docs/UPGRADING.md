@@ -141,6 +141,21 @@ you do:
   or `huawei-cce-pod-identity`: remove it when you switch. Stored objects are
   unaffected.
 
+### A new CRD: `SlapdUser` (ADR-060)
+
+This release adds the `slapdusers.ldap.chuck-chuck-chuck.net` CRD, and the
+operator watches it from start. `helm upgrade` does not install a CRD the
+release did not have before, so **apply the CRDs at every site before
+upgrading the operator**:
+
+```bash
+make operator-crd-apply CONTEXT=<ctx>
+```
+
+Nothing else changes for a running mesh: no `SlapdUser` exists until you
+create one, and no pod restarts for it. Declaring accounts:
+[`docs/SERVICE-ACCOUNTS.md`](SERVICE-ACCOUNTS.md).
+
 ---
 
 ## v0.7.0 — one rolling restart, and a rebuilt pod stays read-only until its writes are back
@@ -567,7 +582,6 @@ is not recommended here and not forbidden; see
 [TUNING.md](TUNING.md#both-syncprov-checkpoints-default-on-and-not-to-the-same-value).
 
 ---
-
 
 ## v0.5.0 — the default slapd image becomes PURE, and `spec.images.select` replaces pinning by tag
 
