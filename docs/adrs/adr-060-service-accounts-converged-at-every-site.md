@@ -274,8 +274,8 @@ writer is on, otherwise the lowest-ordinal Ready read-write pod. It reads from
 the pod it writes to, and on an error retries that pod rather than moving on
 within a pass. It binds as the data rootDN.
 
-1. **Duplicates.** List the `SlapdUser`s referencing the database (from the
-   cache, indexed by `databaseRef`) and normalise every `dn`. A DN claimed more
+1. **Duplicates.** List the namespace's `SlapdUser`s, keep those referencing
+   the database, and normalise every `dn`. A DN claimed more
    than once: `DuplicateDN=True` on each claimant, naming the others; stop.
 2. **Absent entry, `ensure: present`.** Add it with the listed object classes,
    attributes and password hashes. `ALREADY_EXISTS` is success; re-read.
@@ -294,8 +294,11 @@ site's own serverID range and the Secret's passwords:
   passwords and every Secret password verifies against a stored value.
   Verification recomputes the salted hash; hashes are never compared as
   strings. In sync: no write.
-- **Not in sync**, and the `entryCSN`'s serverID is outside this site's range
-  and its timestamp less than **one hour** old: **defer**.
+- **Not in sync**, and the `entryCSN`'s serverID is outside this site's block
+  and its timestamp less than **one hour** old: **defer**. The block is
+  `serverIDBase+1 … serverIDBase+16`, ADR-028's stride (or `+replicas` when
+  larger), not the pods that exist now: a pod removed by a scale-down still
+  counts as this site's.
   `PasswordInSync=False`, reason `ForeignWriteRecent`, naming the serverID.
 - **Not in sync otherwise**: replace `userPassword` with fresh `{SSHA}` hashes
   of the Secret's passwords. When the replaced value was a foreign write, the
@@ -364,8 +367,12 @@ the rest.
   alternation and two conditions, never a write loop.
 - **The deployer distributes Secrets.** slaptain does not; External Secrets or
   any equivalent does, as for every other Secret a mesh needs.
-- **Cost**: a CRD, a controller, a Secret watch, and the pure functions for
-  duplicates, attribute difference and the password decision. The connection,
+- **A rotation is picked up within the resync floor** (five minutes), or at
+  once by any change to the `SlapdUser`. There is no Secret watch: ADR-044
+  caches only Secrets the operator labels, and it never labels a user's. ADR-027
+  accepted the same floor for the replication identity.
+- **Cost**: a CRD, a controller, and the pure functions for duplicates,
+  attribute difference and the password decision. The connection,
   the credentials and the `{SSHA}` code exist (ADR-027).
 
 ### Evidence required before Accepted
