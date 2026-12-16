@@ -275,7 +275,7 @@ func passwordsInSync(stored, desired []string) bool {
 // effectivePolicy is ADR-060 "ppolicy": the password policy that governs the
 // entry. entrySubentry is its pwdPolicySubentry (the value the spec lists, or
 // the stored one), overlayDefault the database's olcPPolicyDefault, and
-// rulesConfigured whether any olcPPolicyRule is set.
+// rulesConfigured whether the ppolicy overlay has rule child entries (olcPPolicyScopedRule, olcPPolicyRegexRule).
 //
 // An explicit subentry wins. Without one, configured rules make the policy
 // undeterminable (false): the operator does not evaluate rules. Otherwise the

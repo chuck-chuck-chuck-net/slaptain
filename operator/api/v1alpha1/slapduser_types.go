@@ -121,7 +121,7 @@ type SlapdUserStatus struct {
 	//     hour ago, so this site defers); OverwroteForeignWrite; OverlapUnavailable
 	//     (ppolicy, and previousKey holds a value); MustChangePolicy (the
 	//     effective policy has pwdMustChange: TRUE); PolicyUndetermined
-	//     (olcPPolicyRule is configured and the entry names no pwdPolicySubentry);
+	//     (ppolicy rules are configured and the entry names no pwdPolicySubentry);
 	//     EntryCSNUnreadable (the entry's entryCSN does not parse, so who wrote
 	//     it is unknown and this site defers); Converged (this site replaced
 	//     userPassword); SecretNotFound (the Secret does not exist);

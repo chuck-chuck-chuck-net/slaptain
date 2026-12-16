@@ -333,7 +333,7 @@ func (p userPass) gate(pw *userPasswordInput, entry userEntry) {
 		pw.BlockedMessage = "the database has the ppolicy overlay, which allows one userPassword value; remove previousKey to write the new password"
 	case reasonPolicyUndetermined:
 		if policy == "" {
-			pw.BlockedMessage = "olcPPolicyRule is configured and the entry names no pwdPolicySubentry; list pwdPolicySubentry in attributes"
+			pw.BlockedMessage = "ppolicy rules are configured and the entry names no pwdPolicySubentry; list pwdPolicySubentry in attributes"
 		} else {
 			pw.BlockedMessage = fmt.Sprintf("password policy %s could not be read, so pwdMustChange is unknown", policy)
 		}

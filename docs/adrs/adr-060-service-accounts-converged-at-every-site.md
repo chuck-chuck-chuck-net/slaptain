@@ -352,7 +352,8 @@ The operator reads the database's `cn=config` on the write pod:
   the outage `previousKey` asks to avoid (ADR-024: never half-honour a field).
 - **Effective policy has `pwdMustChange: TRUE`:** reason `MustChangePolicy`;
   no password write. The effective policy is the entry's `pwdPolicySubentry`,
-  else `olcPPolicyDefault` when no `olcPPolicyRule` is configured. With rules
+  else `olcPPolicyDefault` when the overlay has no rules (child entries of
+  class `olcPPolicyScopedRule` or `olcPPolicyRegexRule`). With rules
   and no explicit subentry, the operator cannot tell which policy applies:
   reason `PolicyUndetermined`, resolved by listing `pwdPolicySubentry` in
   `attributes`.
