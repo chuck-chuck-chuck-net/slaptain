@@ -11,7 +11,7 @@ reasons and the history.
 - **A backup is a logical `slapcat` LDIF of one database's data DIT, gzipped to S3.** Never
   `cn=config`, which the CRs rebuild. `SlapdBackup` (on demand) and `SlapdScheduledBackup`
   (cron, `retention{maxCount,maxAge}`) share one `storage.s3` struct.
-- **A backup is a set, not an object** (amendment 2026-12-14, proposed):
+- **A backup is a set, not an object** (amendment 2026-12-14, accepted 2026-12-16):
   `<prefix>/<cluster>/<database>/<timestamp>/part-NNNN.ldif.gz`, each part a complete gzip
   stream of at most `partSize` (default 1Gi) uploaded in one request, and `manifest.json`
   written last (parts with size and sha256, entry count, LDIF bytes, source pod and
@@ -51,7 +51,7 @@ reasons and the history.
 - **Open:** opt-in `requireConverged` (designed, deferred); online `ldapadd` restore;
   VolumeSnapshot, PITR, GCS/Azure; keyless OCI (workload identity works only with OCI's native
   API on enhanced clusters: a second backend); cross-site restore orchestration (undecided). The 2026-12-14 amendment is
-  proposed; all six Decisions are built (2026-12-15); `aws` (EKS Pod Identity; IRSA backup only) and
+  accepted (2026-12-16); all six Decisions are built, e2e green on the slow tier; `aws` (EKS Pod Identity; IRSA backup only) and
   `huawei-cce-pod-identity` ran on their real platforms on 2026-12-15 (backup set, verified
   restore, prune); they stay tier 2 (ADR-039) until an e2e runs against each platform regularly.
 - **Related:** ADR-002, ADR-004, ADR-008, ADR-011, ADR-012, ADR-013, ADR-018, ADR-025,
@@ -1079,6 +1079,10 @@ with the target's password.
 ## Amendment 2026-12-14: backup sets, credential sources, preflight in a Job
 
 Proposed; nothing built. docs/issues/109 holds the requirements and their sources.
+
+**Accepted 2026-12-16.** All six Decisions are built and as-built below; the slow e2e tier is
+green with every backup and restore spec, and `aws` and `huawei-cce-pod-identity` ran on
+their real platforms (both tier 2, ADR-039). docs/issues/109 is closed.
 
 **Why.** A first production target and two other platforms showed four limits of the decision
 above: credentials only as static keys from a Secret; path-style addressing forced; the SDK's

@@ -1,7 +1,9 @@
 ---
 id: 109
 title: "Backup and restore fit only static keys, path-style addressing and multipart upload"
-state: open
+state: closed
+closed: 2026-12-16
+resolution: "merged at 444bdbc (PR #87); ADR-014 amendment 2026-12-14 accepted; keyless sources tier 2"
 labels: [kind::design, area::backup]
 milestone: "first production deployment"
 created: 2026-12-13
