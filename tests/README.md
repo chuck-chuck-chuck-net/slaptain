@@ -328,7 +328,10 @@ it labels `e2e.slaptain/slapduser`, and its own `ou=slapduser-*` subtree):
   Secrets that differ between sites leave the later sites at
   `ForeignWriteRecent` and nothing written over a ten-minute watch with a poke
   every two minutes; a creation race at every site leaves one entry with the
-  same content and `entryCSN` on every pod. The race's `entryUUID` per pod, the
+  same content and `entryCSN` on every pod. The race is provoked by parking the
+  SlapdUser at every site behind a missing Secret, then creating the Secret and
+  poking at every site at once, on fresh DNs up to five times until more than
+  one site's add is logged; the attempts are recorded (label `creation-race`). The race's `entryUUID` per pod, the
   `delta-sync lost sync` / `switching to REFRESH` lines and each site's
   conditions are *recorded* as report entries, not asserted: ADR-060 leaves them
   open. About 25 min.

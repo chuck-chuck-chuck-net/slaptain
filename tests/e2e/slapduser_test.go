@@ -670,6 +670,9 @@ const suMeshBudget = 5 * time.Minute
 // forced reconcile every two is two resync periods and five pokes.
 const suDivergeWatch = 10 * time.Minute
 
+// suRaceAttempts bounds the creation-race spec's attempts to provoke a race.
+const suRaceAttempts = 5
+
 var _ = Describe("SlapdUser across a mesh", Label("slapduser", "multisite"), Ordered, func() {
 	var (
 		sites    []suSite
@@ -857,61 +860,94 @@ var _ = Describe("SlapdUser across a mesh", Label("slapduser", "multisite"), Ord
 		}
 	}, NodeTimeout(30*time.Minute))
 
-	It("leaves one entry with the same content on every pod after a creation race", func(ctx SpecContext) {
-		const name, secret = "svc-mesh-race", "slapduser-mesh-race"
-		dn := "cn=" + name + "," + ou
-		pw := suPassword("race")
-		for _, s := range sites {
-			suMustPutSecret(ctx, s, secret, map[string]string{"password": pw})
-		}
-		journal := meshJournal(ctx, dn)
+	// A race needs two sites to add before either sees the other's entry
+	// replicated. One release of creations at every site was measured to leave
+	// one writer, the others finding the entry already there. So each attempt
+	// first parks the SlapdUser at every site behind a missing Secret
+	// (SecretNotFound writes nothing), then creates the Secret and pokes at
+	// every site at once, and attempts repeat on fresh DNs until the journals
+	// show adds from more than one site. Whether it was provoked is recorded;
+	// what is asserted, every attempt, is one entry with the same content on
+	// every pod.
+	It("leaves one entry with the same content on every pod after a creation race", Label("creation-race"), func(ctx SpecContext) {
 		// The runner's clock against the nodes': the log window starts early,
 		// and its readings are recorded, not asserted.
 		logSince := time.Now().Add(-30 * time.Second)
+		var attempts []string
+		var dn, name string
+		var writes []suJournalWrite
+		for i := 1; i <= suRaceAttempts; i++ {
+			name = fmt.Sprintf("svc-mesh-race-%d", i)
+			secret := "slapduser-" + name
+			dn = "cn=" + name + "," + ou
+			pw := suPassword("race")
+			journal := meshJournal(ctx, dn)
 
-		By("creating the SlapdUser at every site at once")
-		Expect(suAtEverySite(sites, func(s suSite) error {
-			return s.crd.Create(ctx, suUser(name, dn, nil, secret))
-		})).To(Succeed())
-
-		Eventually(ctx, func() error {
-			prints := map[string][]string{}
-			for _, p := range allPods {
-				e, err := suReadEntry(p, dn, "objectClass", "cn", "userPassword", "entryCSN")
-				if err != nil {
-					return fmt.Errorf("%s: %w", p, err)
-				}
-				if e == nil {
-					return fmt.Errorf("%s: absent", p)
-				}
-				fp := strings.Join([]string{
-					strings.Join(suValues(e, "objectClass"), ","), strings.Join(suValues(e, "cn"), ","),
-					strings.Join(suValues(e, "userPassword"), ","), e.GetAttributeValue("entryCSN"),
-				}, " | ")
-				prints[fp] = append(prints[fp], p.String())
+			By(fmt.Sprintf("attempt %d: parking %s at every site behind a missing Secret", i, name))
+			for _, s := range sites {
+				suCreate(ctx, s, suUser(name, dn, nil, secret))
 			}
-			if len(prints) != 1 {
-				return fmt.Errorf("%d different versions of the entry: %v", len(prints), prints)
-			}
-			return nil
-		}).WithTimeout(suMeshBudget).WithPolling(5*time.Second).Should(Succeed(),
-			"one entry with the same content on every pod of every site")
-		suBindsEverywhere(ctx, allPods, dn, pw, suStepBudget)
+			expectEverySite(ctx, name, "PasswordInSync", metav1.ConditionFalse, "SecretNotFound")
 
-		By("recording what the ADR leaves open")
+			By(fmt.Sprintf("attempt %d: providing the Secret and poking at every site at once", i))
+			Expect(suAtEverySite(sites, func(s suSite) error {
+				if err := suPutSecret(ctx, s, secret, map[string]string{"password": pw}); err != nil {
+					return err
+				}
+				return suPoke(ctx, s, name)
+			})).To(Succeed())
+
+			Eventually(ctx, func() error {
+				prints := map[string][]string{}
+				for _, p := range allPods {
+					e, err := suReadEntry(p, dn, "objectClass", "cn", "userPassword", "entryCSN")
+					if err != nil {
+						return fmt.Errorf("%s: %w", p, err)
+					}
+					if e == nil {
+						return fmt.Errorf("%s: absent", p)
+					}
+					fp := strings.Join([]string{
+						strings.Join(suValues(e, "objectClass"), ","), strings.Join(suValues(e, "cn"), ","),
+						strings.Join(suValues(e, "userPassword"), ","), e.GetAttributeValue("entryCSN"),
+					}, " | ")
+					prints[fp] = append(prints[fp], p.String())
+				}
+				if len(prints) != 1 {
+					return fmt.Errorf("%d different versions of the entry: %v", len(prints), prints)
+				}
+				return nil
+			}).WithTimeout(suMeshBudget).WithPolling(5*time.Second).Should(Succeed(),
+				"attempt %d: one entry with the same content on every pod of every site", i)
+			suBindsEverywhere(ctx, allPods, dn, pw, suStepBudget)
+
+			writes = meshWrites(journal, meshJournal(ctx, dn))
+			adders := map[string]bool{}
+			for _, w := range writes {
+				if w.reqType == "add" {
+					adders[sidSite[w.sid]] = true
+				}
+			}
+			attempts = append(attempts, fmt.Sprintf("attempt %d (%s): adds from %d site(s) %v", i, name, len(adders), adders))
+			if len(adders) > 1 {
+				break
+			}
+		}
+		suReport("SlapdUser creation race: attempts", attempts)
+
+		By("recording what the ADR leaves open, for the last attempt")
 		uuids := make([]string, 0, len(allPods)+1)
 		distinct := map[string]bool{}
 		for _, p := range allPods {
 			e, err := suReadEntry(p, dn, "entryUUID")
 			Expect(err).NotTo(HaveOccurred())
+			Expect(e).NotTo(BeNil(), "%s vanished from %s", dn, p)
 			u := e.GetAttributeValue("entryUUID")
 			distinct[u] = true
 			uuids = append(uuids, fmt.Sprintf("%-28s entryUUID %s", p, u))
 		}
 		uuids = append(uuids, fmt.Sprintf("distinct entryUUIDs: %d", len(distinct)))
 		suReport("SlapdUser creation race: entryUUID per pod", uuids)
-
-		writes := meshWrites(journal, meshJournal(ctx, dn))
 		suReport("SlapdUser creation race: logged writes", suFormatWrites(writes, sidSite))
 
 		var fallback []string
@@ -927,7 +963,7 @@ var _ = Describe("SlapdUser across a mesh", Label("slapduser", "multisite"), Ord
 				}
 			}
 		}
-		suReport("SlapdUser creation race: delta-sync fallback lines since the race", fallback)
+		suReport("SlapdUser creation race: delta-sync fallback lines since the first attempt", fallback)
 
 		conds := make([]string, 0, len(sites))
 		for _, s := range sites {
@@ -935,7 +971,7 @@ var _ = Describe("SlapdUser across a mesh", Label("slapduser", "multisite"), Ord
 			conds = append(conds, fmt.Sprintf("%s: %s", s.name, suDescribeConditions(su)))
 		}
 		suReport("SlapdUser creation race: conditions by site", conds)
-	}, NodeTimeout(20*time.Minute))
+	}, NodeTimeout(30*time.Minute))
 })
 
 // suAtEverySite runs f for every site at once, released together.
