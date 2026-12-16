@@ -254,8 +254,12 @@ status:
 
 - `dn` is parsed and must lie strictly under the database suffix; the suffix
   and the database's rootDN are refused.
-- `attributes` may not name `objectClass` or `userPassword`; those have their
-  own fields. It may name `pwdPolicySubentry`.
+- `attributes` may not name `objectClass` or `userPassword`, in any spelling
+  the server accepts (case, options, OID); those have their own fields. It may
+  name `pwdPolicySubentry`. A listed attribute with no values means absent.
+  At most 64 attributes.
+- The Secret's `key` must hold a non-empty value; an empty one is a condition,
+  never a write that removes the password.
 - **`key` is required and `previousKey` has no default.** The old password
   sits in the same Secret as the new one, so a rotation's two steps are each
   one apply of one object, and no sync can land the new password before the old
@@ -307,7 +311,11 @@ site's own serverID range and the Secret's passwords:
   another attribute defers a rotation too. The cost is a delay, bounded by the
   hour or by the other site converging its own Secret.
 - **An unparseable `entryCSN`** is not evidence of a local write: defer, as in
-  ADR-008.
+  ADR-008, reason `EntryCSNUnreadable`. An entry already in sync needs no
+  verdict on its CSN.
+- **The hour is exclusive**: a foreign write exactly one hour old is no longer
+  recent. A CSN dated in the future, another site's clock ahead of ours, counts
+  as recent; clocks that far apart break syncrepl's CSN order first.
 - A stored value in another scheme (`{CRYPT}`, `{ARGON2}`) does not verify and
   is rewritten as `{SSHA}` once.
 

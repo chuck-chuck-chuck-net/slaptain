@@ -113,7 +113,9 @@ type SlapdUserStatus struct {
 	//     hour ago, so this site defers); OverwroteForeignWrite; OverlapUnavailable
 	//     (ppolicy, and previousKey holds a value); MustChangePolicy (the
 	//     effective policy has pwdMustChange: TRUE); PolicyUndetermined
-	//     (olcPPolicyRule is configured and the entry names no pwdPolicySubentry).
+	//     (olcPPolicyRule is configured and the entry names no pwdPolicySubentry);
+	//     EntryCSNUnreadable (the entry's entryCSN does not parse, so who wrote
+	//     it is unknown and this site defers).
 	//   - DuplicateDN: another SlapdUser names the same normalised DN; neither
 	//     is written.
 	// +listType=map
