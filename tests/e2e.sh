@@ -1270,8 +1270,22 @@ run_tests() {
             peer_ips+="${NODE_ACCESS_IPS[$peer_ctx]} "
         done
 
+        # Every site, for specs that act at each site themselves (the SlapdUser
+        # mesh specs apply one SlapdUser and Secret at every site): one
+        # `name|kubeconfig|node-address` per site in CONTEXTS order, the shape
+        # E2E_BOOTSTRAP_SITES has. The kubeconfigs go with the suite's own.
+        local sites_spec="" site_ctx site_kc site_kubeconfigs=()
+        for site_ctx in "${CONTEXTS[@]}"; do
+            site_kc=$(mktemp /tmp/e2e-site-kubeconfig.XXXXXX)
+            kubectl config view --context="$site_ctx" --minify --flatten > "$site_kc"
+            site_kubeconfigs+=("$site_kc")
+            sites_spec+="${SITE_NAMES[$site_ctx]}|$site_kc|${NODE_ACCESS_IPS[$site_ctx]} "
+        done
+        trap "rm -f '$tmp_kubeconfig' ${site_kubeconfigs[*]}" EXIT
+
         test_env+=(
             "E2E_EXTERNAL_REPL=1"
+            "E2E_SITES=${sites_spec% }"
             "E2E_PEER_NODE_IPS=${peer_ips% }"
             "E2E_REMOTE_LDAP_ADDR=${remote_ip}:${NODEPORT_LDAP}"
             "E2E_REMOTE_ADMIN_PW=$admin_pw"

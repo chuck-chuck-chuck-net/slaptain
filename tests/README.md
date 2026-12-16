@@ -292,6 +292,50 @@ with `E2E_LABEL_FILTER=control-channel`. Red against images from before
 ADR-058: the old init container leaves the plaintext bind working, and the old
 operator publishes no such condition.
 
+**Service accounts (ADR-060).** `tests/e2e/slapduser_test.go` holds three
+`Ordered` containers, each cleaning up after itself (the SlapdUsers and Secrets
+it labels `e2e.slaptain/slapduser`, and its own `ou=slapduser-*` subtree):
+
+- **`slapduser`** (standard suite, ungated): create; adopt a hand-made entry
+  (same `entryUUID`, an unlisted attribute kept); change an attribute and remove
+  one listed with no values; rotate the Secret *without* touching the SlapdUser,
+  picked up by the five-minute resync alone (budget `authConvergenceBudget`, 8
+  min), the old password refused on every pod and exactly one journal write;
+  rotate with `previousKey` (both bind, emptying it revokes the old one);
+  three witnessed reconciles of a converged entry write nothing; `ensure:
+  absent` deletes on every pod, deleting the resource leaves the entry; one DN
+  in two spellings gives both `DuplicateDN` and no write until one is deleted; a
+  missing parent waits for the 30 s retry; a missing Secret or an empty key
+  writes nothing. Run it alone with
+  `E2E_LABEL_FILTER='slapduser && !ppolicy && !multisite'` (`slapduser` alone
+  selects all three containers), about 15 min.
+- **`slapduser && ppolicy`** (standard suite, ungated): loads `ppolicy`
+  (`olcModuleLoad`) and adds the overlay on every pod, read-write and read-only,
+  and puts both back at the end; the cleanup asserts the stored `cn=config` is
+  as it found it. slapd keeps the module loaded until its next restart, which
+  is harmless once the test data is gone. Skips if the fixture already has a
+  ppolicy overlay, and on a multi-site run, where the policy entries would
+  replicate into sites that do not load ppolicy. Asserts a hard cut-over, `OverlapUnavailable` with no write,
+  `MustChangePolicy` with no write, and `PolicyUndetermined` under a scoped rule
+  until `pwdPolicySubentry` is listed. About 7 min.
+- **`slapduser && multisite`** (gated like `external-replication`: needs
+  `E2E_EXTERNAL_REPL=1` and at least two sites in `E2E_SITES`, which `e2e.sh`
+  sets on a multi-site run): the same SlapdUser and Secret at every site. A
+  rotation applied at every site at once settles with at most one password write
+  per site, counted in each site's journal and attributed by the CSN's serverID;
+  Secrets that differ between sites leave the later sites at
+  `ForeignWriteRecent` and nothing written over a ten-minute watch with a poke
+  every two minutes; a creation race at every site leaves one entry with the
+  same content and `entryCSN` on every pod. The race's `entryUUID` per pod, the
+  `delta-sync lost sync` / `switching to REFRESH` lines and each site's
+  conditions are *recorded* as report entries, not asserted: ADR-060 leaves them
+  open. About 25 min.
+
+"No write" is read twice: the entry's `entryCSN` on every pod, and the change
+journal on a read-write pod (`cn=accesslog-<db>`, read as the `cn=config`
+admin). Every spec that asserts zero journal writes also shows the journal
+counting a write the spec caused.
+
 **ITS#9398 no-storm assertion.** `dataloss_recovery_test.go` also
 asserts that fewer than 50 `sync cookie is stale` lines follow the PVC-loss
 recovery across all RW pods (needs the `stats` log bit, 256 — the fixture's
@@ -328,6 +372,7 @@ three-site run went 104/0 with one pod storming the whole time.
 | `E2E_NODE_ACCESS_IPS` | *(node `InternalIP`)* | Multi-site map, e.g. `"<ctx1>=<ip1> <ctx2>=<ip2>"`. Per-context form of `E2E_NODE_ACCESS_IP`. |
 | `LDAP_ADDR` | *(set by script)* | `<node-access-ip>:<nodeport>` — required when invoking `go test` directly |
 | `E2E_REFILL_ENTRIES` | `5000` | Entries the `refill-interrupted` spec writes on the pod it rebuilds; large enough that the refill can be stopped in the middle. |
+| `E2E_SITES` | *(set by script, multi-site only)* | Every site as `name\|kubeconfig\|node-address`, space-separated, in context order (the shape of `E2E_BOOTSTRAP_SITES`), for specs that act at each site themselves: the `slapduser && multisite` specs. The kubeconfigs are temporary files removed when the run ends. |
 | `E2E_PEER_NODE_IPS` | *(set by script, multi-site only)* | Every peer site's node access address, space-separated, for specs that read each peer pod through its per-pod NodePort. |
 | `E2E_RESILIENCE` | *(unset)* | Set to `1` to enable the warm-restart resilience test |
 | `E2E_BACKUP` | *(unset)* | Set to `1` to enable the S3 backup/restore tests. `e2e.sh test` then deploys `tests/resources/versitygw.yaml` (a lean Apache-2.0 S3 server — not minio) and runs `backup_test.go` + `restore_test.go`. The restore spec spins up a second single-replica `slapd-restore` cluster and exercises the scale-to-0 restore machine. See `docs/BACKUP.md`. |
