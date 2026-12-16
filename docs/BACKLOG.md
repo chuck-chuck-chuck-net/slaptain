@@ -137,4 +137,4 @@ an issue file links to its GitHub number when there is one.
 | [#118](issues/118-a-new-slapddatabase-reports-phase-error-while-its-directories-are-being-created.md) | A new `SlapdDatabase` reports phase Error while its directories are being created | open | 2026-12-15 |
 | [#119](issues/119-a-successful-store-job-is-reaped-with-its-log-so-its-principal-line-cannot-be-read-afterwards.md) | A successful store Job is reaped with its log, so its principal line cannot be read afterwards | open | 2026-12-15 |
 | [#120](issues/120-a-missing-pod-identity-association-looks-like-the-endpoints-transient-errors.md) | A missing pod-identity association looks like the endpoint's transient errors | open | 2026-12-15 |
-| [#121](issues/121-a-config-admin-bind-on-a-read-only-pod-fails-when-starttls-follows-a-search.md) | A config-admin bind on a read-only pod fails when StartTLS follows a search on the same connection | open | 2026-12-15 |
+| [#121](issues/121-a-config-admin-bind-on-a-read-only-pod-fails-when-starttls-follows-a-search.md) | A config-admin bind on a read-only pod fails when StartTLS follows a search on the same connection | closed | 2026-12-15 |

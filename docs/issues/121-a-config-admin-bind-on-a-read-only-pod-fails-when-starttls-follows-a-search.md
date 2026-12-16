@@ -1,7 +1,9 @@
 ---
 id: 121
 title: "A config-admin bind on a read-only pod fails when StartTLS follows a search on the same connection"
-state: open
+state: closed
+closed: 2026-12-16
+resolution: "9f69a0d (PR #88): config-admin binds over ldaps; ADR-058 amendment 2026-12-15"
 labels: [kind::bug]
 created: 2026-12-15
 source: "CI e2e (smoke) on PR #87, 2026-12-15"
