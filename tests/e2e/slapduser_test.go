@@ -607,13 +607,16 @@ func ppIsPPolicyModule(v string) bool {
 	return base == "ppolicy"
 }
 
-// ppRestore puts every pod's cn=config back as the container found it: the
-// rules and the overlay entry removed, the olcModuleLoad value it added
-// deleted. slapd keeps a loaded module until it restarts — a module delete is
-// "change requires slapd restart" (bconfig.c) — which is harmless: the data
-// that used the ppolicy schema is gone by now. What is asserted is the stored
-// configuration, which is what a restart would read.
+// ppRestore puts every pod's cn=config back as far as slapd allows: the rules
+// and the overlay entry removed. The olcModuleLoad value it added stays: slapd
+// 2.7 refuses to delete one online (result 80, "cannot delete
+// olcModuleLoad"), so the value lives until the pod's config volume is
+// rebuilt. That is harmless: a loaded module with no overlay instance changes
+// nothing, and the data that used the ppolicy schema is gone by now. What is
+// asserted is that no overlay is left and that olcModuleLoad is what it was,
+// plus at most the one value this container added.
 func ppRestore(ctx SpecContext, states []*ppPodState) {
+	var kept []string
 	for _, st := range states {
 		conn := ppConfigConn(ctx, st.pod)
 		if st.overlayDN != "" {
@@ -628,15 +631,18 @@ func ppRestore(ctx SpecContext, states []*ppPodState) {
 				Expect(err).NotTo(HaveOccurred(), "delete %s on %s", st.overlayDN, st.pod)
 			}
 		}
-		if st.addedModule != "" {
-			mod := ldap.NewModifyRequest(st.moduleDN, nil)
-			mod.Delete("olcModuleLoad", []string{st.addedModule})
-			Expect(conn.Modify(mod)).To(Succeed(), "delete olcModuleLoad %s on %s", st.addedModule, st.pod)
-		}
 		Expect(ppOverlayDN(conn, st.dataDB)).To(BeEmpty(), "%s still carries a ppolicy overlay", st.pod)
 		_, mods := ppModules(conn)
-		Expect(mods).To(Equal(st.moduleBefore), "%s: olcModuleLoad is not as it was", st.pod)
+		want := st.moduleBefore
+		if st.addedModule != "" {
+			want = append(slices.Clone(st.moduleBefore), st.addedModule)
+			kept = append(kept, fmt.Sprintf("%s: olcModuleLoad %s kept", st.pod, st.addedModule))
+		}
+		Expect(mods).To(Equal(want), "%s: olcModuleLoad changed beyond the value this container added", st.pod)
 		conn.Close()
+	}
+	if len(kept) > 0 {
+		suReport("ppolicy module values slapd would not delete online", kept)
 	}
 }
 

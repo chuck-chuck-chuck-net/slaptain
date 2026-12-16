@@ -311,9 +311,11 @@ it labels `e2e.slaptain/slapduser`, and its own `ou=slapduser-*` subtree):
   selects all three containers), about 15 min.
 - **`slapduser && ppolicy`** (standard suite, ungated): loads `ppolicy`
   (`olcModuleLoad`) and adds the overlay on every pod, read-write and read-only,
-  and puts both back at the end; the cleanup asserts the stored `cn=config` is
-  as it found it. slapd keeps the module loaded until its next restart, which
-  is harmless once the test data is gone. Skips if the fixture already has a
+  and removes the overlay at the end. The `olcModuleLoad` value stays: slapd
+  2.7 refuses to delete one online (`80 cannot delete olcModuleLoad`), so it
+  lives until the pod's config volume is rebuilt, which is harmless with no
+  overlay and no data using the schema. The cleanup asserts no overlay is left
+  and `olcModuleLoad` is as it was plus at most that one value. Skips if the fixture already has a
   ppolicy overlay, and on a multi-site run, where the policy entries would
   replicate into sites that do not load ppolicy. Asserts a hard cut-over, `OverlapUnavailable` with no write,
   `MustChangePolicy` with no write, and `PolicyUndetermined` under a scoped rule
