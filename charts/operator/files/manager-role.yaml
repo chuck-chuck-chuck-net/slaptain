@@ -96,6 +96,7 @@ rules:
   - slapdrestores/status
   - slapdscheduledbackups/status
   - slapdschemas/status
+  - slapdusers/status
   verbs:
   - get
   - patch
@@ -113,6 +114,7 @@ rules:
   resources:
   - slapdmeshes
   - slapdrestores
+  - slapdusers
   verbs:
   - get
   - list

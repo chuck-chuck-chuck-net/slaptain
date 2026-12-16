@@ -668,6 +668,12 @@ func (r *SlapdDatabaseReconciler) reconcileCredentials(
 }
 
 func (r *SlapdDatabaseReconciler) credentialsSecretName(sd *ldapv1alpha1.SlapdDatabase) string {
+	return databaseCredentialsSecretName(sd)
+}
+
+// databaseCredentialsSecretName is the Secret holding a database's root and
+// replication passwords: spec.credentials.secretName, else <name>-credentials.
+func databaseCredentialsSecretName(sd *ldapv1alpha1.SlapdDatabase) string {
 	if sd.Spec.Credentials.SecretName != "" {
 		return sd.Spec.Credentials.SecretName
 	}
@@ -675,9 +681,15 @@ func (r *SlapdDatabaseReconciler) credentialsSecretName(sd *ldapv1alpha1.SlapdDa
 }
 
 func (r *SlapdDatabaseReconciler) getDatabaseRootPassword(ctx context.Context, sd *ldapv1alpha1.SlapdDatabase) (string, error) {
-	secretName := r.credentialsSecretName(sd)
+	return databaseRootPassword(ctx, r.Client, sd)
+}
+
+// databaseRootPassword reads the data rootDN's password from the database's
+// credentials Secret; a missing or empty root-password key is an error.
+func databaseRootPassword(ctx context.Context, c client.Reader, sd *ldapv1alpha1.SlapdDatabase) (string, error) {
+	secretName := databaseCredentialsSecretName(sd)
 	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Name: secretName, Namespace: sd.Namespace}, secret); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: secretName, Namespace: sd.Namespace}, secret); err != nil {
 		return "", fmt.Errorf("read database credentials secret %s: %w", secretName, err)
 	}
 	pw := string(secret.Data[secretKeyRootPassword])
@@ -697,12 +709,18 @@ func (r *SlapdDatabaseReconciler) getDatabaseReplPassword(ctx context.Context, s
 }
 
 func (r *SlapdDatabaseReconciler) getClusterConfigPassword(ctx context.Context, sc *ldapv1alpha1.SlapdCluster) (string, error) {
+	return clusterConfigPassword(ctx, r.Client, sc)
+}
+
+// clusterConfigPassword reads cn=config's admin password from the cluster's
+// config-password Secret; a missing or empty root-password key is an error.
+func clusterConfigPassword(ctx context.Context, c client.Reader, sc *ldapv1alpha1.SlapdCluster) (string, error) {
 	secretName := sc.Name + "-config-password"
 	if sc.Spec.LDAP.CnConfigCredentials.SecretName != "" {
 		secretName = sc.Spec.LDAP.CnConfigCredentials.SecretName
 	}
 	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Name: secretName, Namespace: sc.Namespace}, secret); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: secretName, Namespace: sc.Namespace}, secret); err != nil {
 		return "", fmt.Errorf("read config password secret %s: %w", secretName, err)
 	}
 	pw := string(secret.Data[secretKeyRootPassword])

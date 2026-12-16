@@ -231,10 +231,18 @@ func (r *SlapdClusterReconciler) reconcileWriteService(
 func (r *SlapdClusterReconciler) readWriteEligibility(
 	ctx context.Context, sc *ldapv1alpha1.SlapdCluster,
 ) ([]corev1.Pod, map[int32]bool, map[int32]bool) {
+	return readWriteEligibility(ctx, r.Client, sc)
+}
+
+// readWriteEligibility is the method above as a free function, so the
+// SlapdUser controller picks its write pod from the same evidence (ADR-060).
+func readWriteEligibility(
+	ctx context.Context, c client.Reader, sc *ldapv1alpha1.SlapdCluster,
+) ([]corev1.Pod, map[int32]bool, map[int32]bool) {
 	log := logf.FromContext(ctx)
 	ready := map[int32]bool{}
 	podList := &corev1.PodList{}
-	if err := r.List(ctx, podList,
+	if err := c.List(ctx, podList,
 		client.InNamespace(sc.Namespace),
 		client.MatchingLabels(selectorLabels(sc.Name)),
 	); err != nil {
@@ -245,7 +253,7 @@ func (r *SlapdClusterReconciler) readWriteEligibility(
 	}
 	held := map[int32]bool{}
 	dbs := &ldapv1alpha1.SlapdDatabaseList{}
-	if err := r.List(ctx, dbs, client.InNamespace(sc.Namespace)); err != nil {
+	if err := c.List(ctx, dbs, client.InNamespace(sc.Namespace)); err != nil {
 		log.Info("could not read the databases' authorship holds; no pod is excluded for one",
 			"cluster", sc.Name, "err", err)
 	} else {

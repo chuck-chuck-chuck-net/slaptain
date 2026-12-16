@@ -107,7 +107,15 @@ type SlapdUserStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// conditions are:
-	//   - Ready: the entry matches the spec at this site.
+	//   - Ready: the entry matches the spec at this site. Reasons: Converged;
+	//     Absent (ensure is absent and the entry is gone); DatabaseNotReady
+	//     (the SlapdDatabase is missing or not Running); InvalidDN; DuplicateDN;
+	//     NoWritePod (no read-write pod is eligible for writes); ParentMissing
+	//     (the parent entry does not exist; the operator never creates it);
+	//     PasswordNotInSync (see PasswordInSync); AttributeUnstable (the listed
+	//     attributes were written but a re-read still differs: use the
+	//     attribute's primary name and the value form slapd stores);
+	//     ReconcileError (a read or write failed; retried).
 	//   - PasswordInSync: userPassword verifies against the Secret's passwords.
 	//     Reasons: InSync; ForeignWriteRecent (another site wrote less than an
 	//     hour ago, so this site defers); OverwroteForeignWrite; OverlapUnavailable
@@ -115,7 +123,10 @@ type SlapdUserStatus struct {
 	//     effective policy has pwdMustChange: TRUE); PolicyUndetermined
 	//     (olcPPolicyRule is configured and the entry names no pwdPolicySubentry);
 	//     EntryCSNUnreadable (the entry's entryCSN does not parse, so who wrote
-	//     it is unknown and this site defers).
+	//     it is unknown and this site defers); Converged (this site replaced
+	//     userPassword); SecretNotFound (the Secret does not exist);
+	//     PasswordKeyEmpty (secretRef.key is missing or empty). Under
+	//     SecretNotFound and PasswordKeyEmpty userPassword is left alone.
 	//   - DuplicateDN: another SlapdUser names the same normalised DN; neither
 	//     is written.
 	// +listType=map
