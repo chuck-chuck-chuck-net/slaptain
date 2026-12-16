@@ -719,21 +719,30 @@ var _ = Describe("SlapdUser across a mesh", Label("slapduser", "multisite"), Ord
 		return out
 	}
 	// meshWrites is the writes after holds and before does not, at every site,
-	// one per CSN: a write is logged at every pod that applies it.
+	// one per CSN: a write is logged at every pod that applies it. The record
+	// kept is the originating site's, since a replica may log it differently:
+	// an add that reaches a site already holding the entry is logged there as
+	// a modify.
 	meshWrites := func(before, after map[string]map[string]suJournalWrite) []suJournalWrite {
-		seen := map[string]bool{}
-		var out []suJournalWrite
+		byKey := map[string]suJournalWrite{}
+		var order []string
 		for _, s := range sites {
 			for _, w := range suNewWrites(before[s.name], after[s.name]) {
 				key := w.csn
 				if key == "" {
 					key = s.name + "|" + w.logDN
 				}
-				if !seen[key] {
-					seen[key] = true
-					out = append(out, w)
+				if _, ok := byKey[key]; !ok {
+					order = append(order, key)
+					byKey[key] = w
+				} else if sidSite[w.sid] == s.name {
+					byKey[key] = w
 				}
 			}
+		}
+		out := make([]suJournalWrite, 0, len(order))
+		for _, k := range order {
+			out = append(out, byKey[k])
 		}
 		return out
 	}
