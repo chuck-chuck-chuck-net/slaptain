@@ -41,8 +41,12 @@ ADR-009 keeps the history; this record is the decision.
 - **Rejected:** ADR-009's marker and first-come ownership; a list inline in
   `SlapdDatabase`; DNs derived from the resource name; one writing site;
   creation staggered by site index; generated passwords; ACLs per account.
-- **Open:** the `entryUUID` outcome of a creation race; whether the fallback to
-  refresh is visible to monitoring; the cost of that refresh at size.
+- **Evidence:** single site and ppolicy by e2e, each spec shown red by a
+  product mutation; a three-site mesh: concurrent rotation, Secrets differing
+  between sites, and a provoked creation race, which converged to one entry
+  with one `entryUUID` on every pod.
+- **Open:** whether the fallback to refresh is visible to monitoring; the
+  cost of that refresh at size.
 - **Related:** ADR-001, ADR-004, ADR-008, ADR-009, ADR-024, ADR-025, ADR-026,
   ADR-027, ADR-028, ADR-033, ADR-052, ADR-055.
 
@@ -373,6 +377,9 @@ the rest.
 - **Revocation is not disconnection.** A leaked password stops binding once its
   removal replicates; connections already bound survive until they close.
   Containment of a leak needs `olcIdleTimeout` or a restart as well.
+- **A duplicate refuses from the moment both resources exist.** If the
+  first claimant was written before the second appeared, that write stays;
+  from then on neither is written until one is deleted.
 - **A Secret that differs between sites is visible, not fatal**: bounded
   alternation and two conditions, never a write loop.
 - **The deployer distributes Secrets.** slaptain does not; External Secrets or
@@ -384,6 +391,16 @@ the rest.
 - **Cost**: a CRD, a controller, and the pure functions for duplicates,
   attribute difference and the password decision. The connection,
   the credentials and the `{SSHA}` code exist (ADR-027).
+
+### Observed on a mesh
+
+A creation race provoked on three sites (three adds within about 8 ms, one
+from each site) ended with one entry on all twelve pods: the same content,
+the same `entryCSN`, and one `entryUUID`. Four pods logged the delta-sync
+fallback ("lost sync", "switching to REFRESH") once or twice; every site
+reported `Converged` and `InSync`. One race is an observation, not a bound:
+the outcome rests on syncrepl's newer-CSN-wins, which the source shows and
+this run did not contradict.
 
 ### Evidence required before Accepted
 
@@ -401,9 +418,6 @@ Red first, per the test discipline; the mesh cases need a mesh before merge.
 
 ## Open
 
-- **`entryUUID` after a creation race.** The source says the older entry's
-  content is replaced; whether `entryUUID` is replaced too is to be measured.
-  Two UUIDs for one DN across sites would matter at the next refresh.
 - **Seeing the fallback.** slapd logs "delta-sync lost sync on (<dn>),
   switching to REFRESH". Whether the exporter (ADR-033) can count it decides
   whether a creation race is alerted or only logged.
