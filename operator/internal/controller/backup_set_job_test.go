@@ -170,3 +170,46 @@ func TestRestoreJobStagingLimit(t *testing.T) {
 		t.Fatal("restore Job has no staging volume")
 	}
 }
+
+// The live contextCSN recorded before the Job exists is the floor under the
+// manifest's position (the cutter merges it per serverID): it is the only
+// record of a delete since syncprov's last checkpoint. It travels in the
+// environment; without a record the Job carries no floor at all.
+func TestBackupJobCarriesTheRecordedSourceCSNAsFloor(t *testing.T) {
+	sb, sd, sc := setBackupFixture(ldapv1alpha1.S3StorageSpec{Bucket: "b"})
+	sb.Status.SourceContextCSN = []string{
+		"20261216074315.129215Z#000000#001#000000",
+		"20261216070000.000000Z#000000#002#000000",
+	}
+	job := buildBackupJob(sb, sd, sc, "init:x", "op:x", "k/manifest.json", []string{testDBName})
+	cut := containerByName(job.Spec.Template.Spec.Containers, "slapcat")
+	if cut == nil {
+		cut = containerByName(job.Spec.Template.Spec.InitContainers, "slapcat")
+	}
+	if cut == nil {
+		t.Fatal("no slapcat container")
+	}
+	var floor string
+	for _, e := range cut.Env {
+		if e.Name == "FLOOR_CSN" {
+			floor = e.Value
+		}
+	}
+	if want := strings.Join(sb.Status.SourceContextCSN, ","); floor != want {
+		t.Errorf("FLOOR_CSN = %q, want %q", floor, want)
+	}
+	if script := strings.Join(cut.Command, " "); !strings.Contains(script, `--floor-csn "$FLOOR_CSN"`) {
+		t.Errorf("the cutter is not given the floor:\n%s", script)
+	}
+
+	sb.Status.SourceContextCSN = nil
+	job = buildBackupJob(sb, sd, sc, "init:x", "op:x", "k/manifest.json", []string{testDBName})
+	cut = containerByName(job.Spec.Template.Spec.Containers, "slapcat")
+	if cut == nil {
+		cut = containerByName(job.Spec.Template.Spec.InitContainers, "slapcat")
+	}
+	if script := strings.Join(cut.Command, " "); strings.Contains(script, "--floor-csn") ||
+		slices.ContainsFunc(cut.Env, func(e corev1.EnvVar) bool { return e.Name == "FLOOR_CSN" }) {
+		t.Errorf("a backup without a recorded source CSN must carry no floor:\n%s\n%v", script, cut.Env)
+	}
+}

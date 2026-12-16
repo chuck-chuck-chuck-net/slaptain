@@ -38,11 +38,14 @@ type CutResult struct {
 	EntryCount int64
 	LDIFBytes  int64
 	// ContextCSN is the artifact's own position in the replication timeline:
-	// per serverID, the newer of the suffix entry's contextCSN (slapcat writes
-	// the suffix entry first) and the newest entryCSN in the dump, ordered by
-	// serverID. The persisted contextCSN alone trails the entries until
-	// syncprov's next checkpoint; the entries alone miss a serverID whose
-	// entries were all deleted. Empty for a database without syncprov.
+	// per serverID, the newest of the suffix entry's contextCSN (slapcat writes
+	// the suffix entry first), the newest entryCSN in the dump and the floor
+	// (CutWithFloor), ordered by serverID. The persisted contextCSN alone
+	// trails the entries until syncprov's next checkpoint; the entries alone
+	// miss a serverID whose entries were all deleted; and neither shows a
+	// delete since the last checkpoint, which only the floor carries. Empty
+	// when there is neither a persisted contextCSN nor a floor: a database
+	// without syncprov.
 	ContextCSN []string
 }
 
@@ -65,6 +68,14 @@ func worstCase(n int64) int64 { return n + n/1024 + cutSlack }
 // current part only if even its incompressible worst case still fits. A flush
 // costs a few bytes and keeps the compression window, so it costs little ratio.
 func Cut(r io.Reader, partSize int64, create func(name string) (io.WriteCloser, error)) (CutResult, error) {
+	return CutWithFloor(r, partSize, nil, create)
+}
+
+// CutWithFloor is Cut with a floor under the dump's position: the source's
+// live contextCSN, read from the running slapd before the dump began, so the
+// dump holds everything up to it. It is the one source that shows a delete
+// made since syncprov's last checkpoint.
+func CutWithFloor(r io.Reader, partSize int64, floor []string, create func(name string) (io.WriteCloser, error)) (CutResult, error) {
 	if partSize < MinPartSize {
 		return CutResult{}, fmt.Errorf("partSize %d is below the minimum %d", partSize, MinPartSize)
 	}
@@ -122,7 +133,7 @@ func Cut(r io.Reader, partSize int64, create func(name string) (io.WriteCloser, 
 		return res, err
 	}
 	stats.end()
-	res.EntryCount, res.LDIFBytes, res.ContextCSN = stats.entries, stats.bytes, stats.position()
+	res.EntryCount, res.LDIFBytes, res.ContextCSN = stats.entries, stats.bytes, stats.position(floor)
 	return res, nil
 }
 
@@ -192,12 +203,13 @@ type ldifStats struct {
 	firstDone      bool              // the first entry has ended
 }
 
-// position merges the persisted contextCSN with the entries' newest CSNs: per
-// serverID the newer one, ordered by serverID. CSNs of one serverID compare as
-// strings, their fields being fixed-width. Empty when the suffix entry had no
-// contextCSN: such a database is in no replication timeline.
-func (s *ldifStats) position() []string {
-	if len(s.contextCSN) == 0 {
+// position merges the persisted contextCSN, the entries' newest CSNs and floor:
+// per serverID the newest one, ordered by serverID. CSNs of one serverID
+// compare as strings, their fields being fixed-width. Empty when the suffix
+// entry had no contextCSN and there is no floor: such a database is in no
+// replication timeline.
+func (s *ldifStats) position(floor []string) []string {
+	if len(s.contextCSN) == 0 && len(floor) == 0 {
 		return nil
 	}
 	newest := map[string]string{}
@@ -214,6 +226,9 @@ func (s *ldifStats) position() []string {
 		keep(c)
 	}
 	for _, c := range s.newestEntryCSN {
+		keep(c)
+	}
+	for _, c := range floor {
 		keep(c)
 	}
 	sids := make([]string, 0, len(newest))

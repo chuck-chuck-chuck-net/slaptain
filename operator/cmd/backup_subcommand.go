@@ -74,6 +74,7 @@ func maybeRunS3Subcommand() bool {
 		partSize  = fs.Int64("part-size", backup.DefaultPartSize, "largest part in bytes (backup-cut)")
 		m         backup.Manifest
 		databases string
+		floorCSN  string
 	)
 	fs.StringVar(&m.Cluster, "cluster", "", "cluster name, for the manifest (backup-cut)")
 	fs.StringVar(&m.Database, "database", "", "database name, for the manifest (backup-cut)")
@@ -82,6 +83,8 @@ func maybeRunS3Subcommand() bool {
 	fs.StringVar(&m.SourcePod, "source-pod", "", "pod the dump is read from, for the manifest (backup-cut)")
 	fs.StringVar(&m.Timestamp, "timestamp", "", "the backup's timestamp, for the manifest (backup-cut)")
 	fs.StringVar(&databases, "databases", "", "comma-separated databases of the cluster, for the manifest (backup-cut)")
+	fs.StringVar(&floorCSN, "floor-csn", "",
+		"comma-separated contextCSN read from the source before the dump: a floor under the manifest's position (backup-cut)")
 	// flag.ExitOnError handles parse errors for us.
 	_ = fs.Parse(os.Args[2:])
 
@@ -98,7 +101,11 @@ func maybeRunS3Subcommand() bool {
 		if databases != "" {
 			m.Databases = strings.Split(databases, ",")
 		}
-		err = cutDump(os.Stdin, *dir, *partSize, m)
+		var floor []string
+		if floorCSN != "" {
+			floor = strings.Split(floorCSN, ",")
+		}
+		err = cutDump(os.Stdin, *dir, *partSize, floor, m)
 	case "backup-upload":
 		if *bucket == "" || *setPrefix == "" || *dir == "" {
 			err = fmt.Errorf("--bucket, --set-prefix and --dir are required")
@@ -196,11 +203,11 @@ func copyBinary(dst string) error {
 
 // cutDump cuts the LDIF on r into parts in dir and writes the set's
 // manifest.json there, completed from what the cutter learned.
-func cutDump(r io.Reader, dir string, partSize int64, m backup.Manifest) error {
+func cutDump(r io.Reader, dir string, partSize int64, floor []string, m backup.Manifest) error {
 	if dir == "" {
 		return fmt.Errorf("--dir is required")
 	}
-	res, err := backup.Cut(r, partSize, func(name string) (io.WriteCloser, error) {
+	res, err := backup.CutWithFloor(r, partSize, floor, func(name string) (io.WriteCloser, error) {
 		return os.Create(filepath.Join(dir, name))
 	})
 	if err != nil {

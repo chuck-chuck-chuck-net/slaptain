@@ -155,12 +155,22 @@ slapcat -F /config/slapd.d -b "$SUFFIX" | %s backup-cut --dir %s --part-size %d 
   --timestamp %s --databases %s`,
 		backupCutter, backupStagingPath, partSize, sc.Name, sd.Name, backupSourcePod(sc),
 		sb.CreationTimestamp.UTC().Format(time.RFC3339), strings.Join(databases, ","))
+	env := []corev1.EnvVar{{Name: "SUFFIX", Value: sd.Spec.Suffix}}
+	// The source's live contextCSN, recorded before this Job exists, is the
+	// floor under the manifest's position: the dump holds everything up to it,
+	// and it is the only record of a delete since syncprov's last checkpoint
+	// (neither the suffix entry nor any entry shows one). Without a record the
+	// Job is unchanged.
+	if len(sb.Status.SourceContextCSN) > 0 {
+		cut += ` --floor-csn "$FLOOR_CSN"`
+		env = append(env, corev1.EnvVar{Name: "FLOOR_CSN", Value: strings.Join(sb.Status.SourceContextCSN, ",")})
+	}
 	slapcat := corev1.Container{
 		Name:            "slapcat",
 		Image:           initImage,
 		ImagePullPolicy: sc.Spec.Images.Init.PullPolicy,
 		Command:         []string{jobShell, "-c", cut},
-		Env:             []corev1.EnvVar{{Name: "SUFFIX", Value: sd.Spec.Suffix}},
+		Env:             env,
 		VolumeMounts:    mounts,
 		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &noEsc, Capabilities: dropAll},
 	}

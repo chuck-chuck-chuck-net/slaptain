@@ -264,6 +264,56 @@ func TestCutContextCSNEmptyWithoutSyncprov(t *testing.T) {
 	}
 }
 
+// A delete leaves no entryCSN in a dump, and slapd persists contextCSN only at
+// a checkpoint, so after a trailing delete neither the suffix entry nor any
+// entry shows the position the source had reached. The floor is the source's
+// live contextCSN, read before the dump: per serverID the newest of floor,
+// persisted value and entries wins. As seen in CI on 2026-12-16: marker added
+// at …41:21.031, deleted at …43:15.129, dumped at …45:41 without a checkpoint.
+func TestCutFloorCoversATrailingDelete(t *testing.T) {
+	ldif := "dn: dc=example,dc=org\ndc: example\n" +
+		"entryCSN: 20261216074000.000000Z#000000#001#000000\n" +
+		"contextCSN: 20261216074121.031679Z#000000#001#000000\n\n" +
+		"dn: uid=a,dc=example,dc=org\nuid: a\n" +
+		"entryCSN: 20261216074500.000000Z#000000#002#000000\n\n"
+	floor := []string{
+		"20261216074315.129215Z#000000#001#000000", // the delete: newer than anything in the dump
+		"20261216074400.000000Z#000000#002#000000", // older than an entry written after the read
+		"20261216070000.000000Z#000000#003#000000", // a serverID the dump does not show at all
+	}
+	want := []string{
+		"20261216074315.129215Z#000000#001#000000",
+		"20261216074500.000000Z#000000#002#000000",
+		"20261216070000.000000Z#000000#003#000000",
+	}
+	var sink memParts
+	res, err := CutWithFloor(strings.NewReader(ldif), 64<<10, floor, sink.create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.ContextCSN, want) {
+		t.Fatalf("ContextCSN\n got %v\nwant %v", res.ContextCSN, want)
+	}
+}
+
+// A suffix entry that has not stored a contextCSN yet (no checkpoint since the
+// database was created) is still in a replication timeline when the live read
+// says so: the floor and the entries make the position.
+func TestCutFloorWithoutPersistedContextCSN(t *testing.T) {
+	ldif := "dn: dc=x\ndc: x\nentryCSN: 20261215102747.881319Z#000000#001#000000\n\n" +
+		"dn: cn=a,dc=x\ncn: a\nentryCSN: 20261215102748.000000Z#000000#001#000000\n\n"
+	floor := []string{"20261215102747.900000Z#000000#001#000000"}
+	var sink memParts
+	res, err := CutWithFloor(strings.NewReader(ldif), 64<<10, floor, sink.create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"20261215102748.000000Z#000000#001#000000"}
+	if !reflect.DeepEqual(res.ContextCSN, want) {
+		t.Fatalf("ContextCSN\n got %v\nwant %v", res.ContextCSN, want)
+	}
+}
+
 // iotestOneByte returns a reader that reads at most 7 bytes at a time.
 func iotestOneByte(r io.Reader) io.Reader { return &smallReader{r} }
 
