@@ -79,6 +79,11 @@ func (r *SlapdUserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	su.Status.ObservedGeneration = su.Generation
 	if serr := r.applyStatus(ctx, su); serr != nil {
+		if apierrors.IsNotFound(serr) {
+			// Deleted while this pass ran (the cache served it after the API
+			// server let it go): nothing is left to report on or requeue.
+			return ctrl.Result{}, nil
+		}
 		return ctrl.Result{}, errors.Join(err, serr)
 	}
 	if err != nil {

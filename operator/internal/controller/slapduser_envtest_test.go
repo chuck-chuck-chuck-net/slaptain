@@ -141,6 +141,18 @@ var _ = Describe("SlapdUser controller gates (ADR-060)", func() {
 		Expect(cond(got.Status, conditionReady).Reason).To(Equal(reasonReconcileError))
 	})
 
+	It("ends a pass quietly when the SlapdUser is gone by the time its status is applied", func() {
+		// The cache can still serve a SlapdUser the API server has deleted;
+		// the pass then runs on the stale copy and its status apply finds
+		// nothing. That is the deletion having won, not a failure.
+		su := user("gone", "cn=gone,"+suffix)
+		stale := su.DeepCopy()
+		Expect(k8sClient.Delete(ctx, su)).To(Succeed())
+		r.Client = staleUserClient{Client: k8sClient, user: stale}
+		_, err := reconcile(su)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("does not count a SlapdUser of another database as a claimant", func() {
 		database(ldapv1alpha1.DatabasePhaseRunning)
 		a := user("a", "cn=svc,"+suffix)
@@ -157,3 +169,18 @@ var _ = Describe("SlapdUser controller gates (ADR-060)", func() {
 		Expect(cond(got.Status, conditionDuplicateDN).Status).To(Equal(metav1.ConditionFalse))
 	})
 })
+
+// staleUserClient serves one SlapdUser from a copy taken before it was
+// deleted, as a lagging cache does; everything else reaches the API server.
+type staleUserClient struct {
+	client.Client
+	user *ldapv1alpha1.SlapdUser
+}
+
+func (c staleUserClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if su, ok := obj.(*ldapv1alpha1.SlapdUser); ok && key == client.ObjectKeyFromObject(c.user) {
+		c.user.DeepCopyInto(su)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}

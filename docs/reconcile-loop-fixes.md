@@ -2233,3 +2233,25 @@ reaches it.
 server breeds states nobody declared. When the reason for a mechanism is that a
 value must not change live, the cheaper fix is usually to stop offering the
 change.
+
+---
+
+## 2026-12-17: every SlapdUser deletion logged a reconcile error
+
+**Symptom:** after each `kubectl delete slapduser`, the operator logged
+`Reconciler error … apply SlapdUser status: slapdusers… not found`. Harmless,
+but it is an error line on a normal operation, and it retried with backoff.
+
+**Root cause:** `Reconcile` reads the SlapdUser through the cache, which can
+still return the copy from before the deletion. The pass runs on that copy, and
+its final server-side apply of the status subresource cannot create the object,
+so it fails with NotFound, which `Reconcile` returned.
+
+**Fix:** a NotFound from the status apply ends the pass with no error and no
+requeue: the object is gone, so there is nothing to report. Any other status
+error is still returned. The sibling controllers log every status error and
+never return it; this one stays narrower so a real status failure is retried.
+
+**Test:** envtest "ends a pass quietly when the SlapdUser is gone by the time
+its status is applied", reconciling through a client that returns the
+pre-deletion copy. Red before the fix with the logged message.
