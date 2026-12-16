@@ -268,15 +268,28 @@ var _ = Describe("SlapdUser service accounts", Label("slapduser"), Ordered, func
 
 	It("refuses both SlapdUsers naming one DN in two spellings, and writes neither", func(ctx SpecContext) {
 		journal := suJournalSnapshot(ctx, writer, site.configPW, dupDN)
-		dupPW = suPassword("dup")
-		suMustPutSecret(ctx, site, secretDup, map[string]string{"password": dupPW})
 		// The same entry to slapd: the type and every value is case-ignore, and
 		// a space after the comma is not part of the DN.
 		otherSpelling := "CN=Svc-Dup, " + strings.ToUpper(ou)
+		// Two creations are two events, and the first claimant's first pass runs
+		// before the second exists: alone, it is no duplicate, and it writes. So
+		// the Secret is withheld (SecretNotFound writes nothing) until both
+		// exist; only then can "neither is written" be observed.
+		suDeleteSecret(ctx, site, secretDup)
 		suCreate(ctx, site, suUser("svc-dup-a", dupDN, nil, secretDup))
 		suCreate(ctx, site, suUser("svc-dup-b", otherSpelling, nil, secretDup))
-
 		for _, name := range []string{"svc-dup-a", "svc-dup-b"} {
+			suExpectCondition(ctx, site, name, "DuplicateDN", metav1.ConditionTrue, suStepBudget, "DuplicateDN")
+		}
+
+		By("providing the Secret: both claimants exist, neither may write")
+		dupPW = suPassword("dup")
+		suMustPutSecret(ctx, site, secretDup, map[string]string{"password": dupPW})
+		for _, name := range []string{"svc-dup-a", "svc-dup-b"} {
+			Expect(suPoke(ctx, site, name)).To(Succeed())
+		}
+		for _, name := range []string{"svc-dup-a", "svc-dup-b"} {
+			suWipeStatus(ctx, site, name)
 			suExpectCondition(ctx, site, name, "DuplicateDN", metav1.ConditionTrue, suStepBudget, "DuplicateDN")
 			suExpectCondition(ctx, site, name, "Ready", metav1.ConditionFalse, suStepBudget, "DuplicateDN")
 		}
