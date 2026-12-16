@@ -241,6 +241,13 @@ kubectl delete pod <cluster>-<ordinal> -n <namespace>
 It came back Ready in under 15 s with every database intact. Repeat per stuck
 pod, lowest ordinal last.
 
+The same holds for any image change whose pod never becomes Ready, whatever the
+cause: a tag that does not pull, an init container that fails, a slapd that
+crashes. `kubectl describe pod` shows the kubelet's reason; with the monitoring
+stack in `monitoring/`, `KubeContainerWaiting`, `KubePodCrashLooping` and
+`KubeStatefulSetUpdateNotRolledOut` fire on it. slaptain deletes no pod on its
+own (#45).
+
 ## Pinning the 2.6 pair
 
 Set both image tags on the `SlapdCluster` — **both, or neither**. The init

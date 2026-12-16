@@ -61,7 +61,7 @@ an issue file links to its GitHub number when there is one.
 | [#42](issues/042-cross-site-orchestration-hub-and-spoke-explicitly-undecided.md) | Cross-site orchestration (hub-and-spoke) — explicitly undecided | open | 2026-08-25 |
 | [#43](issues/043-adr-022-follow-ups-the-persistent-sessionlog-source.md) | ADR-022 follow-ups: the persistent sessionlog source | open | 2026-09-13 |
 | [#44](issues/044-ridbase-cross-cr-uniqueness-is-documented-but-not-enforced.md) | ridBase cross-CR uniqueness is documented but not enforced | open | 2026-09-12 |
-| [#45](issues/045-an-unhealthy-pod-blocks-its-own-replacement-so-a-bad-image.md) | An unhealthy pod blocks its own replacement, so a bad image change is a one-way door | open | 2026-10-23 |
+| [#45](issues/045-an-unhealthy-pod-blocks-its-own-replacement-so-a-bad-image.md) | An unhealthy pod blocks its own replacement, so a bad image change is a one-way door | closed | 2026-10-23 |
 | [#46](issues/046-a-version-crossing-image-change-on-a-populated-cluster.md) | A version-crossing image change on a populated cluster fails without explanation | open | 2026-09-12 |
 | [#47](issues/047-kubectl-rollout-status-returns-before-readiness-on-slaptain.md) | `kubectl rollout status` returns before readiness on slaptain StatefulSets | open | 2026-09-12 |
 | [#48](issues/048-the-slapd-container-has-no-readinessprobe-readyreplicas-can.md) | The slapd container has no `readinessProbe` — `readyReplicas` can lie | closed | 2026-09-28 |

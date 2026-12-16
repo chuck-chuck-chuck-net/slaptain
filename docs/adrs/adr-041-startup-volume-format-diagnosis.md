@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-10-23
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-16)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -26,9 +26,11 @@ reasons and the history.
   (answers whether, not why; kept in reserve); `mdb_stat` of both formats
   (three answers instead of four; a missing binary reports corruption).
 - **Status:** accepted; the ADR records no implementation or validation.
-- **Open:** correcting the spec does not unstick a crashlooping pod
-  (`OrderedReady`); exit is `kubectl delete pod`, filed in `docs/BACKLOG.md`.
-  A 2.6 volume under a 2.7 image is unmeasured.
+- **A pod stuck on a bad image stays stuck** (amendment 2026-12-16): correcting
+  the spec does not replace it (`OrderedReady`), and the operator does not
+  either; the exit is `kubectl delete pod`, documented. It is reported through
+  standard signals only (#45).
+- **Open:** a 2.6 volume under a 2.7 image is unmeasured.
 - **Related:** ADR-018, ADR-021, ADR-029, ADR-030, ADR-031, ADR-040.
 
 Implements ADR-040 decision 5 ("detect to refuse, not to choose"), which named
@@ -308,3 +310,21 @@ and the operator still never reads a PVC.
   silence or one word; decision 2's four answers follow it.
 - ADR-021 — the LMDB format break this exists to make legible, and
   `docs/OPENLDAP-VERSIONS.md`, its runbook.
+
+## Amendment 2026-12-16: the stuck pod is reported, not healed
+
+This ADR left open that correcting the spec does not unstick a pod that never
+became Ready, because a StatefulSet under `OrderedReady` waits for that pod
+before replacing it. Decided: the operator keeps that behaviour. It does not
+delete the pod, and it does not copy the kubelet's reason into a condition. The
+pod shows as `Degraded`, one `readyReplicas` short and `PodsResponsive=False`;
+`kubectl describe pod` gives the reason, and the kubernetes-mixin alerts of the
+shipped monitoring stack (`KubeContainerWaiting`, `KubePodCrashLooping`,
+`KubeStatefulSetUpdateNotRolledOut`) fire on it. The recovery is Kubernetes' own
+for a forced rollback, `kubectl delete pod`, documented in
+`docs/OPENLDAP-VERSIONS.md`.
+
+Rejected: an operator that deletes a pod which is outdated and not Ready (what
+Crunchy PGO, ECK and Strimzi do, each replacing pods itself rather than through
+a StatefulSet's rolling update); a condition carrying the kubelet's reason (no
+comparable operator has one). The comparison of eleven operators is in #45.

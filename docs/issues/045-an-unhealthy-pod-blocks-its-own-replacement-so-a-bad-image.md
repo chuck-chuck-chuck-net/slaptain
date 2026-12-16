@@ -1,8 +1,10 @@
 ---
 id: 45
 title: "An unhealthy pod blocks its own replacement, so a bad image change is a one-way door"
-state: open
-labels: []
+state: closed
+closed: 2026-12-16
+resolution: "decided: report through standard Kubernetes signals, no healing; recovery documented (ADR-041 amendment 2026-12-16)"
+labels: [kind::design, area::operator]
 milestone: "first production deployment"
 created: 2026-10-23
 source: "docs/BACKLOG.md, split into this directory on 2026-12-13"
@@ -52,3 +54,39 @@ pattern. 3 wants evidence nobody has.
 
 Documented meanwhile in `docs/OPENLDAP-VERSIONS.md`, which now tells the reader
 that correcting the spec is necessary but not sufficient.
+
+## Decision (2026-12-16): report, do not heal
+
+slaptain keeps Kubernetes' StatefulSet behaviour for a pod that never becomes
+Ready after an image change: the roll halts at that pod, the rest of the fleet
+keeps serving, and correcting the spec does not replace it. The operator deletes
+nothing and copies nothing; the recovery is the one Kubernetes documents for a
+forced rollback, `kubectl delete pod`, in `docs/OPENLDAP-VERSIONS.md`.
+
+What reports it is already there:
+
+- on the SlapdCluster: `phase: Degraded`, `readyReplicas` one short,
+  `PodsResponsive=False` naming the pod;
+- the reason is the pod's own: `kubectl describe pod` shows the kubelet's
+  `ImagePullBackOff`, `CrashLoopBackOff` or the init container's exit;
+- with the monitoring stack in `monitoring/`, the default kubernetes-mixin
+  alerts fire on it: `KubeContainerWaiting` (the waiting reason as a label),
+  `KubePodCrashLooping`, `KubeStatefulSetUpdateNotRolledOut`. Read from the rules
+  deployed on a lab cluster.
+
+**Compared with eleven other operators (source read 2026-12-16):** none copies
+the kubelet's reason into a status condition. Only the two Percona operators
+copy its message, as free text; CloudNativePG, Zalando, mariadb-operator, Crunchy
+PGO, Strimzi, cass-operator, ECK, RabbitMQ and MongoDB Community report a ready
+count or a generic phase. Freeing the pod after a revert splits them: Crunchy,
+ECK, Strimzi, Zalando, Percona XtraDB and cass-operator do it, each because it
+replaces pods itself (`OnDelete` or no StatefulSet) or runs `Parallel`; the rule
+they share is "outdated and not Ready: delete". CloudNativePG, mariadb-operator
+and Percona MongoDB gate their roll on every pod being Ready and stay stuck like
+a StatefulSet; MongoDB Community runs the same `OrderedReady` StatefulSet as we
+do. Healing would mean taking pod replacement over from the StatefulSet, which
+slaptain's bootstrap sequencing relies on; reporting the reason as a condition
+would be a status surface no comparable operator has.
+
+Options 1 to 3 above are therefore not built. #110 (the format check) is
+separate: it improves the message for one cause and is decided on its own.

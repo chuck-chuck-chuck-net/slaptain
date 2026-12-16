@@ -212,7 +212,7 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-038: slaptain replicates with delta-syncrepl everywhere; deltaSync false is only a migration escape hatch; plain syncrepl stays at the boundary
 - ADR-039: a surface is tier 1 (measured, e2e, charted, upgrade-noted) or tier 2 (valid, off by default, labelled, evidence attached), never both
 - ADR-040: images are chosen by spec.images.select (storageFormat, flavour), default lmdb1.0 + pure, OpenLDAP 2.7; tags name <slaptain>-ol<version>[-slaptain]
-- ADR-041: the init container reads each data.mdb's LMDB meta page and refuses only a certain format mismatch; it must be able to clear the format
+- ADR-041: the init container reads each data.mdb's LMDB meta page and refuses only a certain format mismatch; it must be able to clear the format; a pod stuck on a bad image is reported, never healed
 - ADR-043: spec.placement passes raw k8s placement through; one ScheduleAnyway hostname spread per fleet is generated unless the user sets a list ([] = none)
 - ADR-044: the operator labels what it creates and caches six core kinds only by the cluster label; a cache miss falls back to an API read
 - ADR-045: the data DB's syncprov checkpoint defaults to "100 10", converged per pod; "none" is the only opt-out
