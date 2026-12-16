@@ -822,7 +822,7 @@ var _ = Describe("SlapdUser across a mesh", Label("slapduser", "multisite"), Ord
 		suExpectSameCSN(ctx, allPods, dn)
 	}, NodeTimeout(30*time.Minute))
 
-	It("defers to a recent foreign write when the Secret differs between sites", func(ctx SpecContext) {
+	It("defers to a recent foreign write when the Secret differs between sites", Label("diverging-secrets"), func(ctx SpecContext) {
 		const name, secret = "svc-mesh-diverge", "slapduser-mesh-diverge"
 		dn := "cn=" + name + "," + ou
 		passwords := map[string]string{}
