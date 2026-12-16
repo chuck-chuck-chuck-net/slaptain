@@ -1,0 +1,29 @@
+# SlapdUser — one service account in a SlapdDatabase's data tree (ADR-060).
+#
+# Apply the same SlapdUser and the same Secret at every site of a mesh; every
+# site converges on its own. The spec owns what it lists: listed attributes are
+# converged to the listed values, listed object classes are added if missing,
+# everything else in the entry is left alone. An entry already at the DN is
+# adopted. Deleting the SlapdUser leaves the entry; ensure: absent deletes it.
+#
+# Rotation without an outage (not under ppolicy): put the new password under
+# `password` and the old one under `previous` in the Secret, roll the clients,
+# then empty `previous`.
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: dovecot
+spec:
+  # The SlapdDatabase, in this namespace. Immutable.
+  databaseRef: example
+  # Strictly under the database's suffix; the parent entry must exist. Immutable.
+  dn: cn=dovecot,ou=config,o=example
+  ensure: present                       # present (default) | absent
+  objectClasses: [organizationalRole, simpleSecurityObject]
+  attributes:
+    description: ["Dovecot bind account"]
+  password:                             # optional: absent leaves userPassword alone
+    secretRef:
+      name: dovecot-ldap
+      key: password                     # required: the current password
+      previousKey: previous             # optional: the old password, same Secret
