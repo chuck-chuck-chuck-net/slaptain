@@ -1,7 +1,9 @@
 # ADR-009: SlapdUser Lifecycle
 
-**Status:** Proposed
+**Status:** Superseded by ADR-060 (2026-12-16); was Proposed, never built.
 **Date:** 2026-05-04
+
+> Superseded by [ADR-060](adr-060-service-accounts-converged-at-every-site.md), which states the decision as it stands. This record keeps the history.
 
 ## Decision as it stands (2026-12-13)
 

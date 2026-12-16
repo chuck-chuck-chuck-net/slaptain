@@ -180,7 +180,7 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-006: the schema controller only adds declared elements, never deletes or modifies; a differing definition is reported (today: created once by name, #112) *(Proposed; partly built)*
 - ADR-007: cross-site replication may use a Multus NIC; the operator discovers net1 IPs and writes one stanza per remote pod (uri/podAddresses/discovery)
 - ADR-008: CSN health is read per database as the node-local replication identity; unreadable evidence on either side is never a good verdict
-- ADR-009: a SlapdUser CR declares a service user, written to one RW pod and replicated; owned via a description marker, Retain by default; not built *(Proposed)*
+- ADR-009: a SlapdUser CR declares a service user, written to one RW pod and replicated; owned via a description marker; never built *(Superseded by ADR-060)*
 - ADR-010: consumer-only vs peer is an in-place cn=config mode; replication.enabled is a one-way on-ramp, and demotion goes through consumer-only
 - ADR-011: slaptain ships a hot-migration contract (syncMode plain/delta, serverIDBase, foreignServerIDs), never a schedule; stages are user actions
 - ADR-012: the seed is written once, by one founder site, and never re-created; a wipe deletes CR and PVCs together, lost pods refill by syncrepl behind ADR-036
@@ -228,3 +228,4 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-057: each pod purges on its own slot of an epoch grid; <name>-write moves a leadTime ahead of the purge (supersedes ADR-037) *(Proposed)*
 - ADR-058: with TLS on, the operator configures its pods over ldaps:// on 1025, verifying the client Service name, and slapd refuses plaintext cn=config admin binds; with TLS off it stays plaintext and says so; a rejected certificate shows as ControlChannelEncrypted=False/CertificateRejected *(Proposed)*
 - ADR-059: an operator upgrade restarts no slapd pod: default images are kept from the StatefulSet; a release that needs a roll raises the data-plane epoch *(Proposed)*
+- ADR-060: one SlapdUser per service account, owned per listed attribute; its password follows a Secret, with overlap unless ppolicy; every site converges alone under an identical-resources contract (supersedes ADR-009) *(Proposed)*

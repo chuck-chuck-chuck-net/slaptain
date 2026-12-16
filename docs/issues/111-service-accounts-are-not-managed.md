@@ -22,12 +22,14 @@ Wanted: declarative service accounts whose password is converged from a Secret,
 so a rotation is a Secret change (the way ADR-027 made the replication identity
 rotatable) and revokes the old password.
 
-Open in ADR-009 before building: whether an account lives in the replicated tree
-(one writer, replicated, the ADR's design) or node-locally like ADR-027's
-identity (no replication, every pod converged); how the operator recognises an
-account it owns without touching ones it does not (ADR-026 R2); and what deleting
-the resource does.
+ADR-060 (Proposed) supersedes ADR-009 and answers its open questions: the
+account lives in the replicated tree; the spec owns what it lists, attribute by
+attribute, and adopts an existing entry; deleting the resource leaves the entry,
+`ensure: absent` deletes it; every site converges on its own under a contract of
+identical resources and Secrets, with no writing site; overlapping rotation via
+`previousKey` where slapd allows two values, a hard cut-over under ppolicy.
 
-Done when: ADR-009 is accepted with those answers, a `SlapdUser` creates, rotates
-and (per policy) removes an account, and e2e shows the old password refused after
-a rotation, red first.
+Done when: ADR-060's "Evidence required before Accepted" is met: a `SlapdUser`
+creates, adopts, rotates (with and without overlap) and removes an account, e2e
+shows the old password refused after a rotation, red first, and the mesh cases
+have run on a mesh.

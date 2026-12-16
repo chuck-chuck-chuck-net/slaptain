@@ -50,7 +50,7 @@ sync or import:
 - **ACLs** — the source's access rules translated into `SlapdDatabase.spec.acls` (the
   same `access to …` syntax).
 - **Service accounts** — the bind identities your applications use, as `SlapdUser` CRs
-  (ADR-009).
+  (ADR-060).
 - **Indexes** — an index baseline matching the source's query patterns.
 - **Sizing** — `olcDbMaxSize` and container resources sized for the dataset, validated
   under load (Phase B).
