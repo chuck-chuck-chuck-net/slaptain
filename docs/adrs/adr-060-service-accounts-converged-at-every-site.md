@@ -1,10 +1,10 @@
 # ADR-060: Service accounts are SlapdUser resources, converged at every site from one contract
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-17; built, e2e green on a single site, with ppolicy, and on a three-site mesh)
 **Date:** 2026-12-16
 **Supersedes:** ADR-009
 
-## Decision as it stands (2026-12-16)
+## Decision as it stands (2026-12-17)
 
 ADR-009 keeps the history; this record is the decision.
 
@@ -402,7 +402,7 @@ reported `Converged` and `InSync`. One race is an observation, not a bound:
 the outcome rests on syncrepl's newer-CSN-wins, which the source shows and
 this run did not contradict.
 
-### Evidence required before Accepted
+### Evidence required before Accepted (met 2026-12-17)
 
 Red first, per the test discipline; the mesh cases need a mesh before merge.
 

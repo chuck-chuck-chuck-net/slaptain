@@ -229,4 +229,4 @@ The decision in one line each; read the ADR's opening block before relying on it
 - ADR-057: each pod purges on its own slot of an epoch grid; <name>-write moves a leadTime ahead of the purge (supersedes ADR-037) *(Proposed)*
 - ADR-058: with TLS on, the operator configures its pods over ldaps:// on 1025, verifying the client Service name, and slapd refuses plaintext cn=config admin binds; with TLS off it stays plaintext and says so; a rejected certificate shows as ControlChannelEncrypted=False/CertificateRejected *(Proposed)*
 - ADR-059: an operator upgrade restarts no slapd pod: default images are kept from the StatefulSet; a release that needs a roll raises the data-plane epoch *(Proposed)*
-- ADR-060: one SlapdUser per service account, owned per listed attribute; its password follows a Secret, with overlap unless ppolicy; every site converges alone under an identical-resources contract (supersedes ADR-009) *(Proposed)*
+- ADR-060: one SlapdUser per service account, owned per listed attribute; its password follows a Secret, with overlap unless ppolicy; every site converges alone under an identical-resources contract (supersedes ADR-009)
