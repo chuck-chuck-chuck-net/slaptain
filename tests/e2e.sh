@@ -715,12 +715,16 @@ MESH_VALUES_FILE=""
 #              the images. Read from that file rather than retyped here so the
 #              fixture has one definition, shared with every other consumer of
 #              it (charts/slapd still takes it directly).
-#   databases / schemas
+#   databases / schemas / slapdUsers
 #            — derived from tests/resources/<set>/*.yaml, transformed into the
 #              chart's {name, spec} passthrough shape. Those files stay the
 #              single source of truth for the fixture CRs. clusterRef is dropped:
 #              the chart pins it (slapd-mesh.childSpec), and leaving it in would
-#              be a second name to keep in sync.
+#              be a second name to keep in sync. A SlapdUser has none: its
+#              databaseRef names the SlapdDatabase. The fixture's service
+#              accounts take the chart's path so that path is exercised; the
+#              Secret they name is a plain manifest (apply_test_resources),
+#              because the chart creates none (ADR-060).
 build_mesh_values() {
     local resource_dir="$PROJECT_ROOT/tests/resources/$TEST_RESOURCES"
     local crs=()
@@ -801,6 +805,9 @@ build_mesh_values() {
         yq -N ea '[select(.kind == "SlapdSchema")
                    | {"name": .metadata.name, "spec": (.spec | del(.clusterRef))}]
                   | {"schemas": .}' "${crs[@]}"
+        yq -N ea '[select(.kind == "SlapdUser")
+                   | {"name": .metadata.name, "spec": .spec}]
+                  | {"slapdUsers": .}' "${crs[@]}"
     } > "$MESH_VALUES_FILE"
 
     log "Mesh values: $MESH_VALUES_FILE (sha256 $(sha256sum "$MESH_VALUES_FILE" | cut -c1-16)…)"
@@ -1023,9 +1030,10 @@ wait_for_clusters_ready() {
 
 apply_test_resources() {
     # The fixture's PLAIN manifests only — in practice the readpw password
-    # Secret the ACL specs bind with.
+    # Secret: the fixture's SlapdUsers take their passwords from it, and the
+    # ACL specs bind with it.
     #
-    # The SlapdDatabase and SlapdSchema objects are not applied here: they come
+    # The SlapdDatabase, SlapdSchema and SlapdUser objects are not applied here: they come
     # out of charts/slapd-mesh, in the same release as the SlapdCluster (ADR-028
     # §5, the packaging unit is a chart). The CR files under
     # tests/resources/<set>/ remain the single source of truth for them —
@@ -1049,7 +1057,7 @@ apply_test_resources() {
     for f in "$resource_dir"/*.yaml; do
         [[ -e "$f" ]] || continue
         # Skip anything the chart renders; keep plain manifests.
-        if yq -N ea 'select(.kind == "SlapdDatabase" or .kind == "SlapdSchema") | .kind' "$f" \
+        if yq -N ea 'select(.kind == "SlapdDatabase" or .kind == "SlapdSchema" or .kind == "SlapdUser") | .kind' "$f" \
              | grep -q .; then
             continue
         fi
@@ -1117,7 +1125,9 @@ wait_test_resources_ready() {
 # time, the journal session log source on every one of them. The work is the
 # gated Go spec in tests/e2e/sessionlog_bootstrap_test.go, run through
 # run_tests with only that spec selected; each site is handed over as
-# `name|kubeconfig|node-address`, the founder (CONTEXTS[0]) first.
+# `name|kubeconfig|node-address`, the founder (CONTEXTS[0]) first. run_tests
+# runs the post-suite gates after it, so setup ends with them too; the
+# fixture-accounts gate is then the wait for the fixture's service accounts.
 bootstrap_fixture_sessionlog() {
     local sites="" ctx kc kubeconfigs=()
     for ctx in "${CONTEXTS[@]}"; do
@@ -1134,13 +1144,47 @@ bootstrap_fixture_sessionlog() {
         run_tests
     ) || rc=$?
     rm -f "${kubeconfigs[@]}"
-    [[ $rc -eq 0 ]] || die "the fixture session log bootstrap failed (exit $rc); the fixture is left as it is"
+    [[ $rc -eq 0 ]] || die "the fixture session log bootstrap or a gate after it failed (exit $rc, see above); the fixture is left as it is"
     log "Fixture session logs bootstrapped in $((SECONDS - started))s."
+}
+
+# check_fixture_accounts_every_site runs the gated Go spec in
+# tests/e2e/fixture_accounts_test.go (ADR-060): every fixture SlapdUser at
+# every site is Ready and in sync from a fresh reconcile, binds on every pod
+# with its Secret's password, has one entryCSN everywhere, and has never been
+# modified since its add (modifyTimestamp == createTimestamp on every pod). It
+# waits for convergence, so at the end of setup it is the wait the readpw
+# specs rely on; after the suite, a modified fixture account fails the run,
+# naming the account, the site and the pod. Each site is handed over as
+# `name|kubeconfig|node-address`, CONTEXTS[0] first.
+#
+# A Go run of its own, so it calls run_go_suite: run_tests would run this gate
+# again.
+check_fixture_accounts_every_site() {
+    local sites="" ctx kc kubeconfigs=() rc=0
+    log "Checking every fixture service account at every site (ADR-060)..."
+    for ctx in "${CONTEXTS[@]}"; do
+        kc=$(mktemp /tmp/e2e-accounts-kubeconfig.XXXXXX)
+        kubectl config view --context="$ctx" --minify --flatten > "$kc"
+        kubeconfigs+=("$kc")
+        sites+="${SITE_NAMES[$ctx]}|$kc|${NODE_ACCESS_IPS[$ctx]} "
+    done
+    (
+        unset E2E_FIXTURE_BOOTSTRAP E2E_BOOTSTRAP_SITES
+        export E2E_FIXTURE_ACCOUNTS=1 E2E_FIXTURE_SITES="${sites% }"
+        export E2E_LABEL_FILTER=fixture-accounts FAIL_FAST=1 E2E_BACKUP=""
+        run_go_suite
+    ) || rc=$?
+    rm -f "${kubeconfigs[@]}"
+    [[ $rc -eq 0 ]] || die "a fixture service account is not converged, or was modified since its add (see above: account, site, pod). Leave it standing for evidence."
+    log "Every fixture service account converged and unmodified since its add, at every site."
 }
 
 # ── Test ─────────────────────────────────────────────────────────────────────
 
-run_tests() {
+# run_go_suite runs the Go suite once, with the environment it needs; the
+# post-suite gates are run_tests'.
+run_go_suite() {
     local ctx0="${CONTEXTS[0]}"
     local local_ip="${NODE_ACCESS_IPS[$ctx0]}"
 
@@ -1333,25 +1377,30 @@ run_tests() {
     log "Ginkgo seed: $seed  — replay this exact spec order with E2E_SEED=$seed"
 
     log "Running e2e tests..."
-    # The post-suite gates run whatever the suite's outcome. A red suite is
-    # exactly the run where a pod may be left in the ITS#9398 storm, and under
-    # set -e a failing `go test` used to end the script before either gate was
-    # reached. errexit is off only for these three steps; each runs in a
-    # subshell that turns it back on, so a gate's own `die` (and any command it
-    # does not guard) ends that gate alone. The run fails if any of them did.
-    local suite_rc gate_rc rc=0
-    set +e
     (
-        set -e
         cd "$PROJECT_ROOT/tests/e2e"
         env "${test_env[@]}" go test -v ./... \
             -timeout "$((suite_minutes + 5))m" \
             "${ginkgo_flags[@]}"
     )
+}
+
+run_tests() {
+    # The post-suite gates run whatever the suite's outcome. A red suite is
+    # exactly the run where a pod may be left in the ITS#9398 storm, and under
+    # set -e a failing `go test` used to end the script before any gate was
+    # reached. errexit is off only for these steps; each runs in a subshell
+    # that turns it back on, so a gate's own `die` (and any command it does not
+    # guard) ends that gate alone. The run fails if any of them did.
+    local suite_rc gate_rc rc=0
+    set +e
+    ( set -e; run_go_suite )
     suite_rc=$?
     ( set -e; check_data_present_every_site )
     gate_rc=$?; [[ $gate_rc -ne 0 ]] && rc=$gate_rc
     ( set -e; check_no_refresh_storm_every_site )
+    gate_rc=$?; [[ $gate_rc -ne 0 ]] && rc=$gate_rc
+    ( set -e; check_fixture_accounts_every_site )
     gate_rc=$?; [[ $gate_rc -ne 0 ]] && rc=$gate_rc
     set -e
 

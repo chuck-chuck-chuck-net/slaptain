@@ -78,18 +78,29 @@ spec:
         dn: ou=ServiceAccounts,dc=example,dc=org
         objectClass: organizationalUnit
         ou: ServiceAccounts
-      # Read-only service account for testing ACL enforcement.
-      # Password: "readonly-password" (plaintext in readpw-secret.yaml).
-      # SSHA hash generated with: slappasswd -h {SSHA} -s readonly-password
-      - |
-        dn: uid=readonly,ou=ServiceAccounts,dc=example,dc=org
-        objectClass: account
-        objectClass: posixAccount
-        cn: readonly
-        uid: readonly
-        uidNumber: 65534
-        gidNumber: 65534
-        homeDirectory: /dev/null
-        userPassword: {SSHA}2j4WPNfd7ak7xflOtFbCVKLHTO10Klay
 
   cleanupPolicy: Retain
+---
+# The suite's read-only service account (ADR-060): a SlapdUser rather than a
+# seed entry, so its password is the Secret's and every site converges it. The
+# parent, ou=ServiceAccounts, stays in the seed above: the operator never
+# creates a parent. readpw_test.go binds as it; the post-suite gate in e2e.sh
+# requires it unchanged at the end of the run.
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: readonly
+spec:
+  databaseRef: example-db
+  dn: uid=readonly,ou=ServiceAccounts,dc=example,dc=org
+  objectClasses: [account, posixAccount]
+  attributes:
+    uid: [readonly]
+    cn: [readonly]
+    uidNumber: ["65534"]
+    gidNumber: ["65534"]
+    homeDirectory: [/dev/null]
+  password:
+    secretRef:
+      name: slapd-test-passwords   # readpw-secret.yaml
+      key: readpw-readonly

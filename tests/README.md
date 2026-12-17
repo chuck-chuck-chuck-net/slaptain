@@ -57,10 +57,10 @@ Both `tests/e2e.sh` and `make cluster-helm-install` pass
 
 ## Deploy test resources
 
-Test fixtures (`SlapdDatabase`, `SlapdSchema`, `slapd-test-passwords` Secret) are plain
-manifests under `tests/resources/example/`. `tests/e2e.sh` turns the two CR kinds into
-`charts/slapd-mesh` values and applies only the plain manifests with `kubectl`; the `make`
-targets apply the directory as-is:
+Test fixtures (`SlapdDatabase`, `SlapdSchema`, `SlapdUser`, `slapd-test-passwords` Secret)
+are plain manifests under `tests/resources/example/`. `tests/e2e.sh` turns the three CR
+kinds into `charts/slapd-mesh` values and applies only the plain manifests with `kubectl`;
+the `make` targets apply the directory as-is:
 
 ```bash
 make testing-apply    # kubectl apply tests/resources/$TEST_RESOURCES/
@@ -194,6 +194,7 @@ restarted before its journal logged a write crashes (ADR-056 decision 8).
 (`E2E_FIXTURE_BOOTSTRAP=1`, `sessionlog_bootstrap_test.go`): one write per
 journal-backed database at the first site, `minCSN` on every RW pod of every
 site, then a restart of each RW pod one at a time. `test` alone never runs it.
+The post-suite gates (below) run after it.
 A new spec that creates a cluster or database with a journal and then asserts
 anything calls `bootstrapSessionlog` for it; a spec that rebuilds or restores a
 fixture pod calls `rebootstrapFixturePods` for it before it ends.
@@ -361,6 +362,25 @@ conclusive and ends the run red; a clean one only means clean now. Unlike the
 log-line count above, this one has been observed red: on 2026-10-11 a full
 three-site run went 104/0 with one pod storming the whole time.
 
+**Fixture service accounts (ADR-060), gated after every run.** The fixture's
+service accounts are `SlapdUser`s next to their `SlapdDatabase`
+(`tests/resources/<set>/database.yaml`), delivered through `charts/slapd-mesh`'s
+`slapdUsers`, so every site carries the same one; the password is a key of
+`slapd-test-passwords`, and the parent OU stays in the seed. No account is
+seeded with a password hash. `run_tests` runs the gated `fixture-accounts` spec
+(`E2E_FIXTURE_ACCOUNTS=1`, `fixture_accounts_test.go`) next to the two gates
+above, so it runs after every suite and at the end of `setup`, where it is the
+wait the readpw specs rely on. For every fixture `SlapdUser` (label
+`app.kubernetes.io/name=slapd-mesh`) at every site it wipes the status, so the
+verdict comes from a reconcile that starts then, and waits up to 5 minutes for
+`Ready=True/Converged`, `PasswordInSync=True/InSync`, a bind with the Secret's
+password on every pod, one `entryCSN` on every pod of every site, and
+`modifyTimestamp` equal to `createTimestamp` on every pod. slapd sets both
+timestamps from the add's CSN and replaces `modifyTimestamp` on every modify,
+replication carries both, and no spec writes a fixture account: a moved
+`modifyTimestamp` is a finding. The failure names the account, the site, the pod
+and both timestamps.
+
 ### Env vars
 
 | Env var | Default | Description |
@@ -388,7 +408,9 @@ three-site run went 104/0 with one pod storming the whole time.
 
 **Readpw ACL tests** require plaintext passwords for the readpw service accounts. The suite
 reads them from the `slapd-test-passwords` Secret (`readpw-*` keys), which is provided by
-`tests/resources/example/readpw-secret.yaml`. Tests skip gracefully when keys are absent.
+`tests/resources/example/readpw-secret.yaml`; the account `readpw-<name>` names is
+`uid=<name>,ou=<READPW_OU>,<suffix>`, a fixture `SlapdUser` whose `secretRef` names the same
+key. Tests skip gracefully when keys are absent.
 
 **Monitor specs** (`tunables_test.go`, `E2E_LABEL_FILTER=monitor`; ungated) check
 that every pod, RW and RO, has a `cn=Monitor` readable by the node-local
@@ -582,8 +604,8 @@ What that means in practice:
 - **The fixtures are the same files.** `tests/resources/<set>/*.yaml` stays the
   single source of truth: `build_mesh_values` reads those CRs and transforms
   them into chart values (`{name, spec}`, minus `clusterRef`, which the chart
-  pins). Non-CR manifests — the readpw Secret — are still applied with
-  `kubectl`.
+  pins; `SlapdUser`s become `slapdUsers`). Non-CR manifests — the readpw
+  Secret — are still applied with `kubectl`.
 - **Peers are named after mesh sites**, so their CA and kubeconfig Secrets are
   `site-N-ca` and `site-N-kubeconfig`: a peer's name is the directory component
   of its CA mount path and therefore ends up in every external stanza's

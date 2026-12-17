@@ -38,6 +38,7 @@ Loaded when Claude reads or edits a file under `tests/`. How to run the suite, i
         ├── restore_authorship_test.go # ADR-036: a site restored in place while cut off from the other sites is held, refuses a write, and gets back the entries written after the artifact once the cut heals (Labels restore, restore-authorship, authorship-gate; gated E2E_BACKUP=1 and E2E_EXTERNAL_REPL=1; needs `faults:` in lab.yaml)
         ├── accesslog_test.go        # Per-database accesslog: structure, no cross-DB lost-sync, convergence, ADR-020 ACL
         ├── sessionlog_test.go       # ADR-022/ADR-056: every journal-backed DB on every RW pod: syncprov carries olcSpSessionlogSource naming its own journal and no olcSpSessionlog; none on accesslog DBs
+        ├── fixture_accounts_test.go # ADR-060: the fixture's SlapdUsers, gated `E2E_FIXTURE_ACCOUNTS=1`, a post-suite gate in `run_tests` (so also the end of `e2e.sh setup`): after a status wipe, Ready/Converged, PasswordInSync/InSync, binds on every pod, one entryCSN everywhere, modifyTimestamp == createTimestamp on every pod; verdict `fixtureAccountProblems` unit-tested in fixture_accounts_unit_test.go
         ├── sessionlog_bootstrap_test.go # ADR-056 decision 8 runbook as `bootstrapSessionlog` (write, minCSN everywhere, restart one at a time); `e2e.sh setup` runs it on the fixture (gated `E2E_FIXTURE_BOOTSTRAP=1`); specs that create a journal-backed cluster/DB or rebuild a fixture pod call it
         ├── monitor_sidecar_test.go   # ADR-033 S3-c: `exporter` container Running + Ready on every RW/RO pod; /metrics via the API-server pod proxy carries `openldap_up 1`, the exporter counters, one representative per curated family group, no `dn`-labelled upstream family, and openldap_mdb_* for every data (and, RW, accesslog) suffix (Labels monitor-sidecar, monitor; ungated; the fixture enables monitoring unless E2E_MONITORING=0)
         ├── tunables_test.go         # ADR-024 degrades/hygiene tunables: cn=config posture per pod (ungated); + Label "monitor" (ADR-033 S3-a): monitor DB on every pod RW+RO, node-local readers only, olmMDB* per mdb (red by design on an upgraded cluster until its pods restart), zero writes at rest (`monitor-at-rest`, 90 s)
@@ -131,7 +132,7 @@ then re-run `test`.)
 3. Wait for SlapdDatabase to reach `Running` phase
 4. Read `adminPW` from `<dbname>-credentials` Secret (`root-password` key)
 5. Read `rootPW` from `slapd-config-password` Secret (`root-password` key)
-6. Read `readpwPWs` from `slapd-test-passwords` Secret — `map[string]string` built from all `readpw-*` keys
+6. Read `readpwPWs` from `slapd-test-passwords` Secret — `map[string]string` built from all `readpw-*` keys. The accounts themselves are fixture `SlapdUser`s (ADR-060) that name those keys; `e2e.sh setup` waits for them at every site, so the suite finds them bound-ready
 7. Dial `LDAP_ADDR` (NodePort, set by the e2e scripts) and query rootDSE (anonymous, `namingContexts`) → set `baseDN` (auto-discovered, no env var)
 8. Connect `ldapConn` as `cn=admin,<baseDN>` (data rootDN, bypasses ACLs)
 

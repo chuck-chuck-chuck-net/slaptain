@@ -75,10 +75,15 @@ func suLocalSite() suSite {
 // The shape is E2E_BOOTSTRAP_SITES' (sessionlog_bootstrap_test.go); the CRD
 // client is why this is not fixtureSites.
 func suMeshSites(ctx context.Context) []suSite {
+	return suSitesFrom(ctx, "E2E_SITES")
+}
+
+// suSitesFrom reads the sites from env, in E2E_SITES' shape.
+func suSitesFrom(ctx context.Context, env string) []suSite {
 	var sites []suSite
-	for s := range strings.FieldsSeq(os.Getenv("E2E_SITES")) {
+	for s := range strings.FieldsSeq(os.Getenv(env)) {
 		f := strings.Split(s, "|")
-		Expect(f).To(HaveLen(3), "E2E_SITES entry %q is not name|kubeconfig|address", s)
+		Expect(f).To(HaveLen(3), "%s entry %q is not name|kubeconfig|address", env, s)
 		cfg, err := clientcmd.BuildConfigFromFlags("", f[1])
 		Expect(err).NotTo(HaveOccurred(), "kubeconfig of %s", f[0])
 		k8s, err := kubernetes.NewForConfig(cfg)

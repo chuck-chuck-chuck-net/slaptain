@@ -333,7 +333,7 @@ make testing-apply CONTEXT=<context>
 `tests/values.slapd-persistent.yaml` (3 RW pods, 1 RO replica, replication on)
 and pins the slapd image tags to `$(GIT_TAG)$(SLAPD_TAG_SUFFIX)`.
 `testing-apply` applies `tests/resources/$(TEST_RESOURCES)/` — the `SlapdSchema`,
-`SlapdDatabase` and readpw Secret fixtures. `TEST_RESOURCES` defaults to
+`SlapdDatabase`, `SlapdUser` and readpw Secret fixtures. `TEST_RESOURCES` defaults to
 `example`, the open-source fixtures, in both the Makefile and `tests/e2e.sh`.
 
 Minimal hand-rolled alternative: the sample CRs under

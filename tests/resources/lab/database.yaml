@@ -77,38 +77,65 @@ spec:
         dn: ou=SecondaryAccount,dc=chuck-chuck-chuck,dc=net
         objectClass: organizationalUnit
         ou: SecondaryAccount
-      # Readpw service accounts.
-      # SSHA hashes must match the plaintext passwords in readpw-secret.yaml.
-      # Generate with: slappasswd -h {SSHA} -s <password>
-      - |
-        dn: uid=appsuite,ou=ServiceAccounts,dc=chuck-chuck-chuck,dc=net
-        objectClass: account
-        objectClass: posixAccount
-        cn: appsuite
-        uid: appsuite
-        uidNumber: 65534
-        gidNumber: 65534
-        homeDirectory: /dev/null
-        userPassword: REPLACE_WITH_SSHA_HASH
-      - |
-        dn: uid=dovecot,ou=ServiceAccounts,dc=chuck-chuck-chuck,dc=net
-        objectClass: account
-        objectClass: posixAccount
-        cn: dovecot
-        uid: dovecot
-        uidNumber: 65534
-        gidNumber: 65534
-        homeDirectory: /dev/null
-        userPassword: REPLACE_WITH_SSHA_HASH
-      - |
-        dn: uid=keycloak,ou=ServiceAccounts,dc=chuck-chuck-chuck,dc=net
-        objectClass: account
-        objectClass: posixAccount
-        cn: keycloak
-        uid: keycloak
-        uidNumber: 65534
-        gidNumber: 65534
-        homeDirectory: /dev/null
-        userPassword: REPLACE_WITH_SSHA_HASH
 
   cleanupPolicy: Retain
+---
+# The readpw service accounts (ADR-060): SlapdUsers, their passwords the
+# readpw-<name> keys of readpw-secret.yaml. The parent, ou=ServiceAccounts,
+# stays in the seed above: the operator never creates a parent.
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: appsuite
+spec:
+  databaseRef: slapd-db
+  dn: uid=appsuite,ou=ServiceAccounts,dc=chuck-chuck-chuck,dc=net
+  objectClasses: [account, posixAccount]
+  attributes:
+    uid: [appsuite]
+    cn: [appsuite]
+    uidNumber: ["65534"]
+    gidNumber: ["65534"]
+    homeDirectory: [/dev/null]
+  password:
+    secretRef:
+      name: slapd-test-passwords
+      key: readpw-appsuite
+---
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: dovecot
+spec:
+  databaseRef: slapd-db
+  dn: uid=dovecot,ou=ServiceAccounts,dc=chuck-chuck-chuck,dc=net
+  objectClasses: [account, posixAccount]
+  attributes:
+    uid: [dovecot]
+    cn: [dovecot]
+    uidNumber: ["65534"]
+    gidNumber: ["65534"]
+    homeDirectory: [/dev/null]
+  password:
+    secretRef:
+      name: slapd-test-passwords
+      key: readpw-dovecot
+---
+apiVersion: ldap.chuck-chuck-chuck.net/v1alpha1
+kind: SlapdUser
+metadata:
+  name: keycloak
+spec:
+  databaseRef: slapd-db
+  dn: uid=keycloak,ou=ServiceAccounts,dc=chuck-chuck-chuck,dc=net
+  objectClasses: [account, posixAccount]
+  attributes:
+    uid: [keycloak]
+    cn: [keycloak]
+    uidNumber: ["65534"]
+    gidNumber: ["65534"]
+    homeDirectory: [/dev/null]
+  password:
+    secretRef:
+      name: slapd-test-passwords
+      key: readpw-keycloak

@@ -183,8 +183,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// Last, so that it covers the waits above too: a slapd that crashed
 	// during bring-up has restarted by now and looks healthy
 	// (slapd_restarts_test.go).
-	By("Checking that no slapd container has restarted")
-	checkSlapdRestarts(ctx, "suite setup", false)
+	//
+	// Not in the post-suite fixture-accounts gate (fixture_accounts_test.go):
+	// a fresh process counts every restart since the pod started, so the
+	// restarts the suite itself caused, the exempt ones included, would fail it.
+	if os.Getenv("E2E_FIXTURE_ACCOUNTS") != "1" {
+		By("Checking that no slapd container has restarted")
+		checkSlapdRestarts(ctx, "suite setup", false)
+	}
 }, NodeTimeout(20*time.Minute))
 
 // Refresh the shared ldapConn before every test. Tests that restart pods or
