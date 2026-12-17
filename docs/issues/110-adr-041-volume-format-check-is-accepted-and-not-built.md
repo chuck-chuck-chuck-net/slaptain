@@ -3,7 +3,6 @@ id: 110
 title: "ADR-041's volume-format check is accepted and not built"
 state: open
 labels: [kind::design, area::images]
-milestone: "first production deployment"
 created: 2026-12-13
 source: "an adoption review of v0.6.0"
 ---
@@ -33,3 +32,17 @@ Done when: the init container refuses a certain mismatch with a message naming
 both formats and records the other three readings; the image build derives its
 format version from behaviour (ADR-041's gate); e2e puts a 2.6 image on a 2.7
 volume and sees the refusal, red first against today's images.
+
+## Measured 2026-12-17: not a launch condition
+
+Two things changed since this was filed. ADR-059 (#65) made an operator upgrade
+restart no pod, so the data-plane images no longer change under a cluster
+unless its spec changes them. And the direction a user takes by dropping a 2.6
+pin is now measured (ADR-041 amendment 2026-12-17): a 2.7 image on a 2.6 volume
+says `MDB_INVALID … Administrator intervention needed!`, not "Restore from
+backup!". The misleading restore advice remains only for a 2.6 image on a 2.7
+volume, which takes a deliberate selection of the tier-2 line.
+
+So the check stays accepted and unbuilt, with no milestone: it would name the
+cause where slapd names none, which is worth having, and no longer guards
+against an accident that an upgrade can cause by itself.

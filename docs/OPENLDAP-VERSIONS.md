@@ -219,6 +219,22 @@ Two more things that will confuse you if nobody has said them:
 - **The init container succeeds.** It only writes configuration, so a green
   init container says nothing about whether slapd can open the volumes.
 
+The other direction — a 2.6 volume under a 2.7 image, which is what you get by
+dropping the `lmdb0.9` selection or the `-ol26` pin — measured 2026-12-17 with
+the v0.7.0 images:
+
+```
+mdb_db_open: database "cn=slaptain-auth" cannot be opened:
+MDB_INVALID: File is not an LMDB file (-30793). Administrator intervention needed!
+backend_startup_one (type=mdb, suffix="cn=slaptain-auth"): bi_db_open failed! (-30793)
+slapd stopped.
+```
+
+The same `MDB_INVALID`, the same first database, the same green init container;
+only the advice differs, because OpenLDAP 2.7 changed back-mdb's wording. Your
+data is fine here too: put the selection back and delete the pod (below), and it
+comes back Ready with every entry.
+
 ### Getting out
 
 The roll stops at the first bad pod, so the rest of the fleet keeps serving —

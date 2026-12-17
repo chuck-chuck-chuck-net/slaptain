@@ -8,7 +8,7 @@ before any decision section. ADR-021's choice of OpenLDAP 2.7 as the default
 and the reason 2.7 is held.
 **Date:** 2026-10-22
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-17)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -38,7 +38,8 @@ reasons and the history.
 - **Open:** the 2.6 line still uses `-ol26`/`-ol26src`; the volume preflight
   (decision 5) is not built, and its instrument is ADR-041's meta-page read, not
   `slaptest`; the selector's e2e (`image_selector_test.go`) checks the pod template
-  only; 2.6 volume under 2.7 image unmeasured.
+  only; 2.6 volume under 2.7 image measured 2026-12-17 (ADR-041's amendment:
+  the same `MDB_INVALID`, without the restore advice).
 - **Related:** ADR-013, ADR-018, ADR-021, ADR-023, ADR-029, ADR-033, ADR-035,
   ADR-037, ADR-039.
 
@@ -770,3 +771,10 @@ reports `2.7.1-0+pure3` where the `slaptain` cell reports `2.7.1-0+slaptain3`.
 - Decision as it stands, "the patched pair `<tag>-ol2.7.1-slaptain`": the default line is
   OpenLDAP 2.7.2 and the patched suffix is `-ol2.7.2-slaptain`
   (`operator/internal/controller/imageselector.go:32`). The block is corrected.
+
+## Amendment 2026-12-17: the reverse direction
+
+The 2026-10-23 amendment left a 2.6 volume under a 2.7 image unmeasured. It is
+measured now and recorded in ADR-041's amendment of the same date: `MDB_INVALID`
+again, with OpenLDAP 2.7's "Administrator intervention needed!" in place of 2.6's
+"Restore from backup!".

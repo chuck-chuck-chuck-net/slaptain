@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-10-23
 
-## Decision as it stands (2026-12-16)
+## Decision as it stands (2026-12-17)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -30,7 +30,10 @@ reasons and the history.
   the spec does not replace it (`OrderedReady`), and the operator does not
   either; the exit is `kubectl delete pod`, documented. It is reported through
   standard signals only (#45).
-- **Open:** a 2.6 volume under a 2.7 image is unmeasured.
+- **The reverse direction is measured** (amendment 2026-12-17): a 2.7 image on
+  a 2.6 volume fails with the same `MDB_INVALID`, advising "Administrator
+  intervention needed!", not a restore. Only a 2.6 image on a 2.7 volume
+  prescribes the restore.
 - **Related:** ADR-018, ADR-021, ADR-029, ADR-030, ADR-031, ADR-040.
 
 Implements ADR-040 decision 5 ("detect to refuse, not to choose"), which named
@@ -328,3 +331,25 @@ Rejected: an operator that deletes a pod which is outdated and not Ready (what
 Crunchy PGO, ECK and Strimzi do, each replacing pods itself rather than through
 a StatefulSet's rolling update); a condition carrying the kubelet's reason (no
 comparable operator has one). The comparison of eleven operators is in #45.
+
+## Amendment 2026-12-17: the reverse direction, measured
+
+Consequences left "a 2.6 volume under a 2.7 image" unmeasured. Measured on a lab
+cluster with the v0.7.0 images: a one-pod cluster selecting `lmdb0.9`, seeded,
+then the selection removed so the default 2.7 image starts on the 2.6 volume.
+slapd crashloops with
+
+    mdb_db_open: database "cn=slaptain-auth" cannot be opened:
+    MDB_INVALID: File is not an LMDB file (-30793). Administrator intervention needed!
+
+So this direction, too, never reaches `MDB_VERSION_MISMATCH`, and names the
+node-local database first. The advice differs because back-mdb's message does:
+`servers/slapd/back-mdb/init.c` says "Restore from backup!" on OpenLDAP's 2.6
+branch and "Administrator intervention needed!" on 2.7. Putting the selection
+back and deleting the pod brought it back Ready with both seeded entries.
+
+What this changes: the message this ADR was written against — a restore
+prescribed over a healthy volume — occurs only when a 2.6 image reads a 2.7
+volume, and the 2.6 line is tier 2. The direction a user takes by dropping a 2.6
+pin gets a message that does not name the cause but does not send them to the
+restore machine. The decision stands; its urgency is lower (#110).
