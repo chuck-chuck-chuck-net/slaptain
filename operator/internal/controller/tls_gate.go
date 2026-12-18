@@ -151,31 +151,35 @@ func (r *SlapdClusterReconciler) reconcileTLSGate(ctx context.Context, sc *ldapv
 }
 
 // observeAndApplyTLSBlockedStatus writes the status for a pass the gate held.
-//
-// The phase distinguishes the two cases deliberately. A cluster whose
-// StatefulSet does not exist yet is Bootstrapping — it is waiting on a
-// prerequisite and has never served. A cluster that HAS a StatefulSet keeps
-// whatever its pods say it is: it is still serving, and calling a healthy
-// directory Error because a Secret was deleted would be a false alarm, with the
-// TLSReady condition carrying the real news.
 func (r *SlapdClusterReconciler) observeAndApplyTLSBlockedStatus(ctx context.Context, sc *ldapv1alpha1.SlapdCluster) error {
 	sts := &appsv1.StatefulSet{}
 	err := r.Get(ctx, types.NamespacedName{Namespace: sc.Namespace, Name: sc.Name}, sts)
 	switch {
 	case apierrors.IsNotFound(err):
-		sc.Status.Phase = ldapv1alpha1.PhaseBootstrapping
-		sc.Status.ReadyReplicas = 0
+		sts = nil
 	case err != nil:
 		return fmt.Errorf("reading StatefulSet while TLS-blocked: %w", err)
-	default:
-		sc.Status.ReadyReplicas = sts.Status.ReadyReplicas
-		sc.Status.Replicas = sts.Status.Replicas
-		if sts.Status.ReadyReplicas < sc.Spec.Replicas {
-			sc.Status.Phase = ldapv1alpha1.PhaseDegraded
-		} else {
-			sc.Status.Phase = ldapv1alpha1.PhaseRunning
-		}
 	}
-	sc.Status.ObservedGeneration = sc.Generation
+	setTLSBlockedStatus(sc, sts)
 	return r.applyStatus(ctx, sc)
+}
+
+// setTLSBlockedStatus is the status of a pass the gate held; sts is nil when
+// the StatefulSet does not exist, which counts as zero Ready pods.
+//
+// Phase and Ready come from setReadyPhase, as on every other pass (ADR-029
+// amendment 2026-12-17): a cluster that HAS a StatefulSet keeps whatever its
+// pods say it is — it is still serving, and calling a healthy directory Error
+// because a Secret was deleted would be a false alarm, with the TLSReady
+// condition carrying the real news. One without pods is Bootstrapping until it
+// formed and Degraded after (ADR-061). The gate does not record formation.
+func setTLSBlockedStatus(sc *ldapv1alpha1.SlapdCluster, sts *appsv1.StatefulSet) {
+	var ready int32
+	if sts != nil {
+		ready = sts.Status.ReadyReplicas
+		sc.Status.Replicas = sts.Status.Replicas
+	}
+	sc.Status.ReadyReplicas = ready
+	setReadyPhase(sc, ready, declaredReplicas(sc))
+	sc.Status.ObservedGeneration = sc.Generation
 }

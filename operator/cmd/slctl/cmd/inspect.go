@@ -30,9 +30,12 @@ var shortOutput bool
 // ── JSON types ────────────────────────────────────────────────────────────────
 
 type inspectJSON struct {
-	Name      string    `json:"name"`
-	Namespace string    `json:"namespace"`
-	Pods      []podJSON `json:"pods"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	// FormedAt is status.formedAt: when the operator first saw every desired
+	// read-write pod Ready (ADR-061). Absent until the cluster formed.
+	FormedAt *metav1.Time `json:"formedAt,omitempty"`
+	Pods     []podJSON    `json:"pods"`
 	// MeshRef / ExternalPeerSource / MeshNote describe where ExternalPeers
 	// below came from, and are emitted ONLY for a cluster that references a
 	// SlapdMesh (ADR-028 §4) — omitempty everywhere else, so a non-mesh
@@ -259,6 +262,7 @@ func inspectAndVerify(
 	result := inspectJSON{
 		Name:      sc.Name,
 		Namespace: sc.Namespace,
+		FormedAt:  sc.Status.FormedAt,
 	}
 	if peers.Source != peerSourceSpec {
 		result.MeshRef = peers.MeshRef
@@ -597,7 +601,7 @@ func gatherPodState(
 
 func runChecks(sc *ldapv1alpha1.SlapdCluster, dbs []dbIdentity, rwPods, roPods []podState) []checkResult {
 	checks := replicaCountChecks(sc)
-	checks = append(checks, podReadinessCheck(rwPods, roPods), bootstrapCheck(sc))
+	checks = append(checks, podReadinessCheck(rwPods, roPods))
 
 	// Remaining checks require replication
 	if !sc.Spec.Replication.Enabled {
@@ -718,12 +722,14 @@ func podReadinessCheck(rwPods, roPods []podState) checkResult {
 		Detail: fmt.Sprintf("not ready: %s", strings.Join(notReady, ", "))}
 }
 
-// bootstrapCheck infers bootstrap completion from the cluster phase.
-func bootstrapCheck(sc *ldapv1alpha1.SlapdCluster) checkResult {
-	if sc.Status.Phase == ldapv1alpha1.PhaseRunning {
-		return checkResult{Name: "bootstrap", Status: checkPass, Detail: "cluster phase is Running"}
+// formationLine renders status.formedAt for the header. It is information,
+// not a check: having formed once says nothing about the cluster now, and not
+// having formed yet is what a new cluster is (ADR-061).
+func formationLine(formedAt *metav1.Time) string {
+	if formedAt == nil {
+		return "not yet formed"
 	}
-	return checkResult{Name: "bootstrap", Status: checkWarn, Detail: fmt.Sprintf("cluster phase is %s", sc.Status.Phase)}
+	return "formed " + formedAt.UTC().Format(time.RFC3339)
 }
 
 // expectedExternalStanzas is how many cross-site stanzas each RW pod should
@@ -983,6 +989,7 @@ func crossSiteCSNCheck(sc *ldapv1alpha1.SlapdCluster) (c checkResult, ok bool) {
 
 func printInspectResult(result inspectJSON) {
 	fmt.Printf("SlapdCluster: %s/%s\n", result.Namespace, result.Name)
+	fmt.Printf("Formation:    %s\n", formationLine(result.FormedAt))
 	// Where the external peer set came from, for a mesh-driven cluster only —
 	// a non-mesh cluster's output is unchanged. It sits above the separator
 	// because it qualifies everything that follows.

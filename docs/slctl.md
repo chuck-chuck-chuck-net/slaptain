@@ -56,6 +56,7 @@ automated consistency checks against the gathered data.
 ```
 $ slctl inspect -n slaptain-testing slapd
 SlapdCluster: slaptain-testing/slapd
+Formation:    formed 2026-04-16T14:30:12Z
 ────────────────────────────────────────
 
   Pod: slapd-0  [Running, ready]
@@ -73,7 +74,6 @@ Checks:
   [OK  ] rw-replica-count           3/3 ready
   [OK  ] ro-replica-count           1/1 ready
   [OK  ] pod-readiness              all pods running and ready
-  [OK  ] bootstrap                  complete
   [OK  ] naming-contexts            RW: data + 1 accesslog(s), RO: data only
   [OK  ] accesslog-consistency      2 database/pod pair(s): logbase = olcAccessLogDB = log olcSuffix
   [OK  ] csn-convergence            2 database(s): all 4 pods report identical contextCSN for each
@@ -108,6 +108,14 @@ The cn=config queries require the config admin password from the `<name>-config-
 If the Secret is not readable (RBAC), those fields are omitted with an error message and the
 corresponding checks are skipped.
 
+#### Formation
+
+The `Formation:` line reports `status.formedAt`: `formed <time>` once the operator has seen
+every desired read-write pod Ready at once, `not yet formed` before (ADR-061). It is
+information, not a check, and never fails; `--json` carries it as `formedAt`, absent until the
+cluster formed. A formed cluster with no Ready pod reports phase `Degraded`, not
+`Bootstrapping`.
+
 #### Check Reference
 
 | Check | Pass | Fail | Warn |
@@ -115,7 +123,6 @@ corresponding checks are skipped.
 | **rw-replica-count** | `status.readyReplicas == spec.replicas` | Mismatch | — |
 | **ro-replica-count** | `status.readOnlyReadyReplicas == spec.readReplicas` | Mismatch | — |
 | **pod-readiness** | All pods Running + Ready condition True | Lists not-ready pods | — |
-| **bootstrap** | `status.bootstrapComplete == true` | Not complete | — |
 | **naming-contexts** | RW: one `cn=accesslog-<database>` per replicated database + data suffix. RO: data suffix only. | Missing or unexpected DB | Legacy shared `cn=accesslog` still present (mid-migration), or an orphan log with no `SlapdDatabase` |
 | **accesslog-consistency** | Per replicated DB: `logbase` = `olcAccessLogDB` = log `olcSuffix`; no two DBs share a log | Local disagreement, missing overlay, absent log DB, or two DBs sharing one log (ADR-019) | Legacy shared `cn=accesslog` still in use by a single DB. External-peer `logbase` is reported as information — it is evaluated on the peer (ADR-019 R9) and never fails |
 | **csn-convergence** | Per database: all pods report identical contextCSN vectors for that suffix | A database readable on some pods and not on others | Divergence on a database (groups + lag), or a database with no contextCSN anywhere |

@@ -159,6 +159,23 @@ are not yet measured. `charts/slapd` and `charts/slapd-mesh` render
 applied before the operator is upgraded:
 [`docs/UPGRADING.md`](docs/UPGRADING.md).
 
+### A cluster records that it formed; a formed cluster at zero pods is Degraded (ADR-061)
+
+A cluster with no Ready read-write pod reported `Bootstrapping` whatever its
+past, so a one-pod cluster on an image that does not start looked like one
+starting up (#122). A `SlapdCluster` now records `status.formedAt`, the first
+time every desired read-write pod was Ready, written once and never cleared.
+The phase reads it: `Bootstrapping` only before formation; after it, a cluster
+short of Ready pods is `Degraded`, also at zero. Nothing else reads the record:
+no seed, restore or write decision depends on it, and the controllers that wait
+for `Running` wait exactly as before.
+
+A pass held by the TLS gate (ADR-029) now sets phase and `Ready` the same way,
+from the defaulted replica count; it used to leave `Ready` at its last value.
+`slctl inspect` drops its `bootstrap` check, which inferred the bootstrap from
+the phase, and prints a `Formation:` line instead (`formedAt` in `--json`).
+The CRD gains the field: [`docs/UPGRADING.md`](docs/UPGRADING.md).
+
 ## v0.7.0
 
 ### One rolling restart, and what to check before it

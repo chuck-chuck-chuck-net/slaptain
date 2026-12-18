@@ -648,6 +648,10 @@ func (r *SlapdClusterReconciler) applyStatus(ctx context.Context, sc *ldapv1alph
 		Namespace:  sc.Namespace,
 	}
 	statusPatch.Status = sc.Status
+	// formedAt belongs to formationFieldManager (ADR-061). Omitted here, this
+	// manager never owns it, so a read older than the formation write drops
+	// nothing. statusPatch.Status is a copy: sc keeps the field.
+	statusPatch.Status.FormedAt = nil
 	ac, err := applyConfiguration(statusPatch)
 	if err != nil {
 		return err

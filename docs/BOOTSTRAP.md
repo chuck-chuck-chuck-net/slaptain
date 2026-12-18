@@ -455,20 +455,36 @@ complete — check the operator logs for bootstrap errors.
 
 ---
 
-## The BootstrapComplete Flag
+## The formation record
 
-`status.bootstrapComplete` is a boolean on the `SlapdCluster` status subresource. Once `true`,
-`reconcileBootstrap` returns immediately on every subsequent reconcile without contacting the
-cluster.
+Seeding is recorded per database: `SlapdDatabase` `status.seedApplied` and
+`status.restoreApplied` (ADR-004, ADR-012, ADR-025). The cluster records one
+thing about its own history, `status.formedAt`: when the operator first saw
+every desired read-write pod Ready at once (ADR-061). Read-only pods do not
+count.
 
-`status.phase` is set to `Bootstrapping` (not `Running`) until both:
-- All desired replicas are Ready
-- `status.bootstrapComplete == true`
+The operator writes it once, on the first normal pass that sees the read-write
+fleet whole, after an uncached read confirms it is unset, under a field manager
+of its own (`slaptain-formation`). The main status apply never carries the
+field, so it cannot remove it.
 
-**Idempotency:** before adding any entries, `reconcileBootstrap` searches for the root entry
-(`<domain>`) with a base-scope query. If it already exists, bootstrap is considered complete
-and `status.bootstrapComplete` is set without adding anything. This makes the function safe to
-call repeatedly and safe across operator restarts.
+The phase reads it:
+
+| formed | Ready read-write pods | phase |
+|---|---|---|
+| no | 0 | `Bootstrapping` |
+| yes | 0 | `Degraded` |
+| any | some, fewer than desired | `Degraded` |
+| any | all | `Running` |
+
+So `Bootstrapping` means the cluster has never been whole, not that it has no
+Ready pod: a formed cluster that loses every pod is `Degraded`. A restore and a
+failed mesh resolution set their own phases (`Restoring`, `Error`).
+
+Nothing else reads `formedAt`. No seed, restore or write decision depends on
+it. A cluster recreated without its status has no `formedAt` and reads
+`Bootstrapping` at zero Ready pods until its next fully Ready pass records it
+again.
 
 ---
 

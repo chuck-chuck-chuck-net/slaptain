@@ -3,7 +3,7 @@
 **Status:** Partially accepted (the gate, v0.2.1) / Proposed (the default flip)
 **Date:** 2026-09-19
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-17)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -15,8 +15,11 @@ reasons and the history.
   part of reconciliation, so a Secret that arrives later heals the cluster.
 - **No Kubernetes Event.** The condition and the withholding log line report it, like every
   other gate in the operator.
-- **Phase:** `Bootstrapping` while no StatefulSet exists; an existing cluster keeps
-  `Running` or `Degraded` as its pods justify.
+- **Phase:** a held pass sets phase and `Ready` through `setReadyPhase`, like every other
+  pass, from the defaulted desired count and the StatefulSet's ready count (zero when it
+  does not exist): `Running` or `Degraded` as the pods justify, `Bootstrapping` only for a
+  cluster with no Ready pod that has never formed (ADR-061). The gate does not record
+  formation. (Amendment 2026-12-17.)
 - **Never destructive.** A Secret deleted under a running cluster is reported, nothing else
   (ADR-027's shape).
 - **The default flip is deferred** until the operator issues and rotates certificates
@@ -29,7 +32,7 @@ reasons and the history.
   CSRs); an `slctl tls issue` CLI (no renewal).
 - **Status:** gate implemented and shipped in v0.2.1; the flip is proposed, not built.
 - **Open:** operator-side certificate issuance and rotation, which the flip waits on.
-- **Related:** ADR-007, ADR-024, ADR-025, ADR-027, ADR-028.
+- **Related:** ADR-007, ADR-024, ADR-025, ADR-027, ADR-028, ADR-061.
 
 ## Context
 
@@ -152,6 +155,8 @@ yet is a named, self-healing state rather than a hung pod.**
 - ADR-007 — the TLS posture these certificates serve, including the public-CA
   case that makes `ca.crt` optional.
 - ADR-028 — `*bool`/pointer-for-unset precedent (`serverIDIndex`).
+- ADR-061 — the formation record the phase reads; the 2026-12-17 amendment
+  below.
 
 ## Amendment, 2026-09-19: the gate ships without the default flip
 
@@ -206,3 +211,27 @@ does not have). A cluster whose StatefulSet does not exist yet reports
 cluster that already has one keeps the phase its pods justify, `Running` or
 `Degraded`, with `TLSReady` carrying the news: calling a healthy directory
 `Error` because a Secret was deleted would be a false alarm.
+
+## Amendment, 2026-12-17: the held pass goes through `setReadyPhase`
+
+The gate decided the phase on its own: `Bootstrapping` when the StatefulSet did
+not exist, otherwise `Degraded` or `Running` from the StatefulSet's ready count
+against the raw `spec.replicas`. It never wrote the `Ready` condition, so a
+held pass left it at whatever the last normal pass had said. ADR-061 makes the
+phase depend on whether the cluster ever formed, and a second rule for the
+same phase would disagree with it.
+
+The gate now calls `setReadyPhase` in both branches: with the StatefulSet's
+ready count when it exists, with zero when it does not, and with the defaulted
+desired count (an unset `spec.replicas` is one pod). That writes phase and
+`Ready` together. Two cases read differently:
+
+- a cluster that never formed, whose StatefulSet exists with no Ready pod,
+  reads `Bootstrapping` (was `Degraded`);
+- a cluster that formed and whose StatefulSet is gone reads `Degraded` (was
+  `Bootstrapping`).
+
+Every other case reads as before. The principle stands: a serving cluster is
+not called `Error` because a Secret went missing, and `TLSReady` carries the
+cause. The gate does not record formation; the next normal pass does
+(ADR-061 decision 1).

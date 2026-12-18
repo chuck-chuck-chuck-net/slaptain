@@ -112,7 +112,10 @@ cluster whose StatefulSet exists is `Degraded` when short, never
    write in a cluster's life. The pass that writes it also sets it in memory. A
    later pass whose cache read predates the write sees it unset; at zero Ready
    that pass reads `Bootstrapping` once, and the next corrects it. The stamp is
-   taken on the normal pass only, not in the TLS gate.
+   taken on the normal pass only, not in the TLS gate. The formation apply needs
+   no forced ownership: it writes only after the uncached read shows no owner.
+   A failed write is logged and retried on the next pass; it never blocks the
+   main status apply.
 2. **Why status may hold it.** Status describes what the operator observed
    (ADR-031 §7). Most of it is re-observed every pass and must not be kept as
    memory: a stale read would carry an old answer forward. An event that
@@ -152,7 +155,9 @@ cluster whose StatefulSet exists is `Degraded` when short, never
    status (a wipe under ADR-012 deletes CR and PVCs together; a backup tool may
    drop status) has no `formedAt` and reads `Bootstrapping` until its next full
    readiness sets it again — which is what every cluster reads today. A stale
-   CRD prunes the field: the same, permanently, until the CRD is applied.
+   CRD prunes the field: the same, permanently, until the CRD is applied —
+   and every fully Ready pass repeats the uncached read and the formation
+   apply, because the pruned field always reads unset.
 6. **`slctl inspect`'s bootstrap check reads `formedAt`** instead of the phase.
 
 ## Consequences

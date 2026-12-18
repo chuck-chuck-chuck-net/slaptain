@@ -5,6 +5,52 @@ Kept to prevent running in circles when debugging similar issues in the future.
 
 ---
 
+## 2026-12-17: a cluster that lost every pod reported it was starting up
+
+**Symptom:** a one-pod cluster that had run for months, given an image that
+does not start, read `phase: Bootstrapping` with `Ready=False 0/1` (#122,
+measured with the v0.7.0 images). `Bootstrapping` advises patience; the
+cluster was down.
+
+**Root cause:** `setReadyPhase` derived the phase from the ready count alone:
+zero Ready read-write pods was `Bootstrapping`, whatever the cluster's past.
+The cluster used to know its past: `status.bootstrapComplete` recorded that the
+operator had seeded it. ADR-004 moved seeding to each `SlapdDatabase` and
+dropped the field without a successor, so nothing recorded that a cluster had
+ever been whole, and `slctl inspect` inferred "bootstrap complete" from
+`phase == Running`. A second, independent rule disagreed: the TLS gate set
+`Degraded` for a short cluster with a StatefulSet, even at zero Ready, and
+`Bootstrapping` when the StatefulSet was missing, against the raw
+`spec.replicas`, and never wrote `Ready`.
+
+**Why the previous phase cannot stand in for the record:** other paths
+overwrite it (`Error` on a failed mesh resolution, `Running` then `Restoring`
+in a restore), so a phase read back is not history (ADR-061 option 1).
+
+**Fix (ADR-061):** `status.formedAt`, set once on the first normal pass that
+sees every desired read-write pod Ready. It is written by `markFormed` after an
+uncached read, as a status apply that carries only that field, under the field
+manager `slaptain-formation`; `applyStatus` blanks it from the main apply, so
+a main apply built from a read older than the formation write removes nothing.
+The phase is `clusterPhase(formed, ready, desired)`, and both the normal pass
+and the TLS gate reach it through `setReadyPhase` (ADR-029 amendment
+2026-12-17). Nothing else reads the record. `slctl inspect` reports it as a
+`Formation:` line instead of a `bootstrap` check.
+
+**Evidence:** `TestClusterPhase` red on "formed, 0 ready" (`Bootstrapping`)
+before the change; `TestSetTLSBlockedStatus` red on the missing `Ready` and
+both changed gate cases. The envtest *Formation record (ADR-061)* applies
+`formedAt` under the formation manager, then a main apply from a read that
+predates it: the field survives. Mutated to write under the main manager, the
+same test fails with the field removed; mutated to stop blanking it in
+`applyStatus`, the main manager takes co-ownership.
+
+**Lesson:** a status field that records an event cannot be carried by an apply
+that re-sends what the pass read: give it its own field manager. And the phase
+is decided in one place.
+
+---
+
 ## 2026-09-14: `cleanupPolicy: Delete` could not delete the databases it exists for
 
 **Symptom:** none — and that is the point. `kubectl delete slapddatabase <x>`

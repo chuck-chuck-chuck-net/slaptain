@@ -246,6 +246,7 @@ func main() {
 		ClusterDomain:   clusterDomain,
 		SiteName:        siteName,
 		Observations:    clusterObservations,
+		APIReader:       mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SlapdCluster")
 		os.Exit(1)

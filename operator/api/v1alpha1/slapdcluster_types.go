@@ -1809,6 +1809,16 @@ type SlapdClusterStatus struct {
 	// observedGeneration is the .metadata.generation the controller last reconciled.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// formedAt is when the operator first observed every desired read-write
+	// pod Ready at once: the cluster formed (ADR-061). Written once, under a
+	// field manager of its own, and never cleared; the operator's main status
+	// writer never carries it. Read-only pods do not count. A record for the
+	// phase and for people: it is never an input to any reconcile decision.
+	// Unset means the cluster has not formed, or the record was lost with the
+	// status, and the phase reads Bootstrapping at zero Ready pods until the
+	// next fully Ready pass sets it.
+	// +optional
+	FormedAt *metav1.Time `json:"formedAt,omitempty"`
 	// restore tracks an in-progress bootstrapFrom restore (ADR-014). Nil when no
 	// restore is active. While set (and not yet ScalingUp) the operator holds the
 	// StatefulSet(s) at 0 replicas for the offline slapadd window.

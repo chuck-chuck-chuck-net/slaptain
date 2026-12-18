@@ -436,7 +436,7 @@ kubectl get slapdcluster -n slaptain-testing
 # slapd   Running   3       3          5m
 
 kubectl describe slapdcluster slapd -n slaptain-testing
-# Shows conditions, bootstrapComplete, etc.
+# Shows conditions, formedAt (when every read-write pod was first Ready), etc.
 ```
 
 ### Read the admin password (for manual ldap operations)
@@ -660,5 +660,5 @@ There is also an automated script that collects all of the above into a timestam
 | `BIND err=32` in slapd logs | The DN does not exist — bootstrap did not complete. Check operator logs. |
 | No inbound replication connections ever | syncrepl stanzas not in cn=config — check init container logs for slaptest errors. |
 | `consumer has state info but provider doesn't!` | Initial data was loaded via slapadd while accesslog was active. Force rebootstrap on all nodes. |
-| `status.bootstrapComplete=true` but directory is empty | BootstrapComplete was set from a previous deployment. Patch it to false and allow operator to re-run. |
+| Phase `Degraded` with no Ready pod | The cluster formed earlier (`status.formedAt` is set) and has lost every read-write pod: it is down, not starting. Check the pods' events and container status, e.g. an image that does not start. A cluster that never formed reads `Bootstrapping` instead (ADR-061). |
 | Operator keeps logging "pod-0 not yet ready" | StatefulSet not healthy — check pod events and slapd init container logs. |

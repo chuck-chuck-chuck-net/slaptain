@@ -96,6 +96,10 @@ type SlapdClusterReconciler struct {
 	// rather than a package-level global, so a test gets its own or none at all;
 	// nil is legal and simply records nothing.
 	Observations *obsmetrics.Store[obsmetrics.ClusterObservation]
+	// APIReader is the uncached read markFormed takes before it records the
+	// cluster's formation (ADR-061): the cache may predate an earlier write.
+	// Nil records nothing.
+	APIReader client.Reader
 }
 
 // canonicalRegistryPath is the upstream registry/path under which the slaptain
@@ -395,6 +399,11 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	discoveryFailed := r.observeExternalPeers(ctx, sc, dbInfos, localNewest)
+	// The formation record (ADR-061), on this path only: the phase below
+	// reads it, nothing else does. A failed write is retried next pass.
+	if err := r.markFormed(ctx, sc, ready, desired); err != nil {
+		log.Error(err, "recording the cluster's formation failed; retried next pass")
+	}
 	setReadyPhase(sc, ready, desired)
 
 	// Replication mode wiring conditions (ADR-010). These are informational
@@ -581,16 +590,11 @@ func (r *SlapdClusterReconciler) observeExternalPeers(
 	return discoveryFailed
 }
 
-// setReadyPhase sets status.phase and the Ready condition from the ready count.
+// setReadyPhase sets status.phase and the Ready condition from the ready count
+// and the formation record (ADR-061). Every path that sets the phase from the
+// ready count goes through here: the normal pass and the TLS gate.
 func setReadyPhase(sc *ldapv1alpha1.SlapdCluster, ready, desired int32) {
-	switch {
-	case ready == 0:
-		sc.Status.Phase = ldapv1alpha1.PhaseBootstrapping
-	case ready < desired:
-		sc.Status.Phase = ldapv1alpha1.PhaseDegraded
-	default:
-		sc.Status.Phase = ldapv1alpha1.PhaseRunning
-	}
+	sc.Status.Phase = clusterPhase(sc.Status.FormedAt != nil, ready, desired)
 
 	readyStatus := metav1.ConditionFalse
 	readyReason := "NotReady"

@@ -156,6 +156,33 @@ Nothing else changes for a running mesh: no `SlapdUser` exists until you
 create one, and no pod restarts for it. Declaring accounts:
 [`docs/SERVICE-ACCOUNTS.md`](SERVICE-ACCOUNTS.md).
 
+### `status.formedAt`, and `Degraded` where `Bootstrapping` was (ADR-061)
+
+The `SlapdCluster` CRD gains `status.formedAt`. **Apply the CRDs before
+upgrading the operator** (`make operator-crd-apply CONTEXT=<ctx>`, as above).
+A stale CRD prunes the field on every write: the operator then never keeps the
+record, and the phase behaves as before this release.
+
+- **When it is set.** An existing cluster gets `formedAt` on its first pass
+  after the upgrade in which every desired read-write pod is Ready, stamped
+  with that time, not with when it really formed. Until then it reads as
+  before.
+- **What reads differently.** Once formed, a cluster short of Ready
+  read-write pods is `Degraded`, also at zero. A formed cluster's one-pod
+  restart, and the scale-up after a restore, now pass through `Degraded`
+  instead of `Bootstrapping`. Anything that waited for `Bootstrapping` to end
+  sees `Degraded` in those cases; anything that waits for `Running` is
+  unaffected.
+- **A TLS-held pass** writes the `Ready` condition now. A never-formed cluster
+  whose StatefulSet exists with no Ready pod reads `Bootstrapping` (was
+  `Degraded`); a formed one whose StatefulSet is gone reads `Degraded` (was
+  `Bootstrapping`) (ADR-029 amendment 2026-12-17).
+- **`slctl inspect`** has no `bootstrap` check any more; it prints
+  `Formation: formed <time>` or `not yet formed`. A script that counted checks
+  sees one fewer.
+
+No pod restarts for this.
+
 ---
 
 ## v0.7.0 — one rolling restart, and a rebuilt pod stays read-only until its writes are back
