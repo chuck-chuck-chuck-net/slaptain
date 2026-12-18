@@ -29,7 +29,39 @@ One deliberate exception: for a BREAKING change this file still carries the
 single line that keeps today's behaviour, because a release note that makes a
 reader go somewhere else to learn what to set is a release note that failed.
 
-## Unreleased
+## v0.8.0
+
+### One rolling restart, the last one an upgrade forces, and what to check before it
+
+An upgrade replaces every slapd Pod once, read-write and read-only, of each
+cluster without a `spec.images` tag: this release raises the data-plane epoch
+to 1, because ADR-058's enforcement lives in the `slapd-init` image. Clusters
+with `spec.monitoring.enabled` take the `slapd-exporter` 0.0.2 sidecar in the
+same roll. From here on an operator upgrade restarts no pod unless its release
+raises the epoch and says so (ADR-059, below).
+
+**BREAKING** for three setups, each with what keeps it working:
+
+- **A tool that binds as `cn=admin,cn=config` over plain `ldap://` on a TLS
+  cluster** gets `confidentialityRequired` (13): move it to `ldaps://`, StartTLS
+  (`-ZZ`) or, inside the pod, `ldapi` (ADR-058).
+- **A TLS certificate shared by clusters of different names**: the operator
+  verifies each pod against `<name>.<ns>.svc.<domain>` and no longer configures
+  a cluster its certificate does not name. Give each cluster a certificate for
+  that name and `*.<name>-headless.<ns>.svc.<domain>` (ADR-058).
+- **Anything that reads the backup bucket as one `*.ldif.gz` per backup**: a
+  backup is now a directory of parts and a `manifest.json`; `cat part-*.ldif.gz
+  | gunzip` reads it. Retention lists the prefix, so grant `s3:ListBucket` on
+  it (ADR-014).
+
+The procedure, in order, is in [`docs/UPGRADING.md`](docs/UPGRADING.md).
+
+### slapd-exporter 0.0.2
+
+The exporter rebuilt on Go 1.27.5 and current dependencies; its metric
+families and flags are unchanged. The operator's sidecar default moves to it.
+Releases now publish the exporter at its version whenever the release commit
+also carries an `exporter/vX.Y.Z` tag.
 
 ### The operator configures its pods over verified TLS, and slapd insists (ADR-058)
 

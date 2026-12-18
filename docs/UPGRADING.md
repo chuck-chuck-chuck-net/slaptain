@@ -11,7 +11,27 @@ would say the same thing, it belongs here and `CHANGELOG.md` points at it.
 
 ---
 
-## Unreleased
+## v0.8.0 — one rolling restart, the last one an operator upgrade forces
+
+### Before you upgrade any site, in this order
+
+1. **Apply the CRDs at every site** before upgrading the operator. The release
+   adds the `SlapdUser` CRD, which `helm upgrade` does not install, and the
+   `SlapdCluster` CRD gains `status.formedAt`:
+
+   ```bash
+   kubectl apply --server-side --force-conflicts -f \
+     https://github.com/chuck-chuck-chuck-net/slaptain/releases/download/v0.8.0/slaptain-crds.yaml
+   ```
+
+2. **On every TLS cluster, find what binds as `cn=admin,cn=config` over
+   `ldap://`**, and check that the cluster's certificate names
+   `<name>.<ns>.svc.<domain>` (ADR-058, below).
+3. **If anything besides slaptain reads the backup bucket**, prepare it for
+   backup sets, and grant `s3:ListBucket` on the prefix (ADR-014, below).
+4. **Upgrade the operator.** Each cluster without a `spec.images` tag rolls
+   once, to this release's images and, with `spec.monitoring.enabled`, to the
+   `slapd-exporter` 0.0.2 sidecar. Nothing else rolls a pod.
 
 ### Operator upgrades stop restarting slapd; this one restarts it once (ADR-059)
 
