@@ -293,6 +293,19 @@ with `E2E_LABEL_FILTER=control-channel`. Red against images from before
 ADR-058: the old init container leaves the plaintext bind working, and the old
 operator publishes no such condition.
 
+**The formation record (ADR-061).** `tests/e2e/formation_test.go` (standard
+suite, label `formation`) creates a one-pod replicated cluster of its own with
+one replicated database. Once its pod is Ready it expects `Running`,
+`status.formedAt` set, `PodsResponsive=True`, and waits for
+`ReplicationConverged=Unknown/TooFewPods`. It then pins
+`spec.images.slapd.tag` to a tag no registry holds: the cluster must read
+`Degraded`, not `Bootstrapping`, with `formedAt` unchanged and `PodsResponsive`
+not `True`. Restoring the images and deleting the stuck pod (#45) brings it back
+to `Running` with the same `formedAt`. It deletes its cluster, database and PVCs;
+run it alone with `E2E_LABEL_FILTER=formation`. Red against an operator without
+#122: no `formedAt`, no `PodsResponsive` at one pod, and `Bootstrapping` where
+`Degraded` is expected.
+
 **Service accounts (ADR-060).** `tests/e2e/slapduser_test.go` holds three
 `Ordered` containers, each cleaning up after itself (the SlapdUsers and Secrets
 it labels `e2e.slaptain/slapduser`, and its own `ou=slapduser-*` subtree):
