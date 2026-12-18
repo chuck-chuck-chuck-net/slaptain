@@ -100,8 +100,19 @@ func TestSetTLSBlockedStatus(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			sc := &ldapv1alpha1.SlapdCluster{}
 			sc.Spec.Replicas = c.replicas
+			sc.Spec.Replication.Enabled = true
 			sc.Status.FormedAt = c.formedAt
+			standingTrue(sc)
 			setTLSBlockedStatus(sc, c.sts)
+			// The gate dials no pod, so the CSN-derived conditions are
+			// Unknown, never a verdict from before the gate closed (#122).
+			for _, typ := range []string{podsResponsiveCondition, replicationConvergedCondition} {
+				got := meta.FindStatusCondition(sc.Status.Conditions, typ)
+				if got == nil || got.Status != metav1.ConditionUnknown || got.Reason != reasonNoPodsQueried ||
+					!strings.Contains(got.Message, "TLS gate") {
+					t.Errorf("%s = %+v, want Unknown/%s naming the TLS gate", typ, got, reasonNoPodsQueried)
+				}
+			}
 			if sc.Status.Phase != c.wantPhase {
 				t.Errorf("phase = %s, want %s", sc.Status.Phase, c.wantPhase)
 			}
@@ -116,5 +127,29 @@ func TestSetTLSBlockedStatus(t *testing.T) {
 				t.Errorf("the gate changed formedAt")
 			}
 		})
+	}
+}
+
+// standingTrue gives sc the CSN-derived conditions an earlier, healthy pass
+// left behind.
+func standingTrue(sc *ldapv1alpha1.SlapdCluster) {
+	for _, typ := range []string{podsResponsiveCondition, replicationConvergedCondition} {
+		meta.SetStatusCondition(&sc.Status.Conditions, metav1.Condition{
+			Type: typ, Status: metav1.ConditionTrue, Reason: "FromAnEarlierPass",
+		})
+	}
+}
+
+// TestSetTLSBlockedStatusReplicationOff: without replication neither
+// CSN-derived condition applies, on the gate's pass as on every other.
+func TestSetTLSBlockedStatusReplicationOff(t *testing.T) {
+	sc := &ldapv1alpha1.SlapdCluster{}
+	sc.Spec.Replicas = 1
+	standingTrue(sc)
+	setTLSBlockedStatus(sc, nil)
+	for _, typ := range []string{podsResponsiveCondition, replicationConvergedCondition} {
+		if got := meta.FindStatusCondition(sc.Status.Conditions, typ); got != nil {
+			t.Errorf("%s = %+v, want it absent with replication off", typ, got)
+		}
 	}
 }

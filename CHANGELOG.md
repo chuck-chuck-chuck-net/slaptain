@@ -176,6 +176,18 @@ from the defaulted replica count; it used to leave `Ready` at its last value.
 the phase, and prints a `Formation:` line instead (`formedAt` in `--json`).
 The CRD gains the field: [`docs/UPGRADING.md`](docs/UPGRADING.md).
 
+`PodsResponsive` and `ReplicationConverged` are now written on every pass that
+reaches observation, so neither outlives its evidence. Below the readings gate
+they read `Unknown/NoPodsQueried`, where they used to keep the last verdict: a
+replicated cluster scaled to one Ready pod of three kept `True`, and a backup
+taken then recorded `ClusterConverged`. The gate is now `min(2, replicas)`
+Ready pods, so a one-pod replicated cluster is read: it gains `PodsResponsive`,
+and `ReplicationConverged` reads `Unknown/TooFewPods` there (one pod has nothing
+to compare against) instead of a vacuous match. A pass held by the TLS gate
+writes both `Unknown`; with replication off both are absent. A backup of a
+one-pod cluster without a peer still records `NotReplicated`
+(ADR-030, ADR-008 amendments).
+
 ## v0.7.0
 
 ### One rolling restart, and what to check before it

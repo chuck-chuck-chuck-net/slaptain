@@ -43,6 +43,9 @@ const podsResponsiveCondition = "PodsResponsive"
 const (
 	reasonAllPodsAnswering = "AllPodsAnswering"
 	reasonPodsNotAnswering = "PodsNotAnswering"
+	// reasonNoPodsQueried is shared with ReplicationConverged: the pass took
+	// no readings, so neither condition has evidence.
+	reasonNoPodsQueried = "NoPodsQueried"
 )
 
 // podsResponsiveVerdict is what one pass of readings says about reachability.
@@ -76,7 +79,7 @@ func evaluatePodsResponsive(readings []csnReading, replicas int32) podsResponsiv
 	if len(readings) == 0 {
 		return podsResponsiveVerdict{
 			Status:  metav1.ConditionUnknown,
-			Reason:  "NoPodsQueried",
+			Reason:  reasonNoPodsQueried,
 			Message: "no contextCSN queries were made this pass, so pod reachability is unobserved",
 		}
 	}

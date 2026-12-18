@@ -44,6 +44,13 @@ func replicatedCluster(conds ...metav1.Condition) *ldapv1alpha1.SlapdCluster {
 	}
 }
 
+// What a backup records from a cluster whose convergence is unknown, and the
+// message of one that is not replicated.
+const (
+	wantConvergenceUnknown = "ConvergenceUnknown"
+	wantNotReplicatedMsg   = "not replicated"
+)
+
 func TestSourceConvergedCondition(t *testing.T) {
 	now := metav1.Now()
 
@@ -89,7 +96,7 @@ func TestSourceConvergedCondition(t *testing.T) {
 				Message: "no idea",
 			}),
 			wantStatus: metav1.ConditionUnknown,
-			wantReason: "ConvergenceUnknown",
+			wantReason: wantConvergenceUnknown,
 			wantMsgHas: "no idea",
 		},
 		{
@@ -112,7 +119,7 @@ func TestSourceConvergedCondition(t *testing.T) {
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: reasonNotReplicated,
-			wantMsgHas: "not replicated",
+			wantMsgHas: wantNotReplicatedMsg,
 		},
 		{
 			name: "replication enabled but single replica, no peers",
@@ -125,7 +132,7 @@ func TestSourceConvergedCondition(t *testing.T) {
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: reasonNotReplicated,
-			wantMsgHas: "not replicated",
+			wantMsgHas: wantNotReplicatedMsg,
 		},
 		{
 			// One replica but an external peer: writes can land elsewhere, so
@@ -144,6 +151,62 @@ func TestSourceConvergedCondition(t *testing.T) {
 			wantStatus: metav1.ConditionUnknown,
 			wantReason: reasonNoConvergenceSignal,
 			wantMsgHas: replicationConvergedCondition,
+		},
+		{
+			// #122: below two Ready pods the cluster takes no readings and
+			// says Unknown, so a backup cannot record the verdict an earlier,
+			// fully Ready pass left behind.
+			name: "cluster scaled below two Ready pods",
+			cluster: replicatedCluster(metav1.Condition{
+				Type:    replicationConvergedCondition,
+				Status:  metav1.ConditionUnknown,
+				Reason:  reasonNoPodsQueried,
+				Message: "no contextCSN queries were made this pass: 1 of 3 read-write pods Ready",
+			}),
+			wantStatus: metav1.ConditionUnknown,
+			wantReason: wantConvergenceUnknown,
+			wantMsgHas: reasonNoPodsQueried,
+		},
+		{
+			// A one-pod mesh site carries TooFewPods; it is a participant, so
+			// that is what the backup records, as NoConvergenceSignal before.
+			name: "single replica with an external peer, TooFewPods",
+			cluster: &ldapv1alpha1.SlapdCluster{
+				Name: testClusterName, Namespace: "ns",
+				Spec: ldapv1alpha1.SlapdClusterSpec{
+					Replicas: 1,
+					Replication: ldapv1alpha1.SlapdReplicationConfig{
+						Enabled:       true,
+						ExternalPeers: []ldapv1alpha1.ExternalPeer{{Name: "siteb"}},
+					},
+				},
+				Status: ldapv1alpha1.SlapdClusterStatus{Conditions: []metav1.Condition{{
+					Type: replicationConvergedCondition, Status: metav1.ConditionUnknown, Reason: reasonTooFewPods,
+				}}},
+			},
+			wantStatus: metav1.ConditionUnknown,
+			wantReason: wantConvergenceUnknown,
+			wantMsgHas: reasonTooFewPods,
+		},
+		{
+			// A one-pod cluster with replication on and no peer now carries
+			// TooFewPods too (#122). It is still the only writable copy, so
+			// the backup says NotReplicated, as it did when the condition was
+			// absent; the condition must not turn that into Unknown.
+			name: "single replica, no peers, TooFewPods",
+			cluster: &ldapv1alpha1.SlapdCluster{
+				Name: testClusterName, Namespace: "ns",
+				Spec: ldapv1alpha1.SlapdClusterSpec{
+					Replicas:    1,
+					Replication: ldapv1alpha1.SlapdReplicationConfig{Enabled: true},
+				},
+				Status: ldapv1alpha1.SlapdClusterStatus{Conditions: []metav1.Condition{{
+					Type: replicationConvergedCondition, Status: metav1.ConditionUnknown, Reason: reasonTooFewPods,
+				}}},
+			},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: reasonNotReplicated,
+			wantMsgHas: wantNotReplicatedMsg,
 		},
 	}
 

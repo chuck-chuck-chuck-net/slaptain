@@ -35,7 +35,7 @@ reasons and the history.
   databases' `dataObserved` (per database, absent without a database, a
   cross-object read for the phase); carrying the field in the main status apply
   (a stale read drops it).
-- **Status:** proposed; nothing built.
+- **Status:** proposed; built (#122).
 - **Related:** ADR-001, ADR-004, ADR-008, ADR-012, ADR-025, ADR-028, ADR-029,
   ADR-030, ADR-031, ADR-036; #122.
 

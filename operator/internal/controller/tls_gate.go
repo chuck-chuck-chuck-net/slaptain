@@ -173,6 +173,10 @@ func (r *SlapdClusterReconciler) observeAndApplyTLSBlockedStatus(ctx context.Con
 // because a Secret was deleted would be a false alarm, with the TLSReady
 // condition carrying the real news. One without pods is Bootstrapping until it
 // formed and Degraded after (ADR-061). The gate does not record formation.
+//
+// The gate dials no pod, so the CSN-derived conditions are Unknown, with
+// TLSReady carrying the cause; a verdict from before the gate closed would
+// stand for as long as it stays closed (#122).
 func setTLSBlockedStatus(sc *ldapv1alpha1.SlapdCluster, sts *appsv1.StatefulSet) {
 	var ready int32
 	if sts != nil {
@@ -180,6 +184,8 @@ func setTLSBlockedStatus(sc *ldapv1alpha1.SlapdCluster, sts *appsv1.StatefulSet)
 		sc.Status.Replicas = sts.Status.Replicas
 	}
 	sc.Status.ReadyReplicas = ready
-	setReadyPhase(sc, ready, declaredReplicas(sc))
+	desired := declaredReplicas(sc)
+	setReadyPhase(sc, ready, desired)
+	setCSNConditions(sc, nil, desired, "the TLS gate is holding the StatefulSet")
 	sc.Status.ObservedGeneration = sc.Generation
 }

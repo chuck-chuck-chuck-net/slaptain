@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-09-28
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-17)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -20,7 +20,10 @@ reasons and the history.
 - **Headless Services publish NotReady addresses**, so the operator can still converge a
   NotReady pod's `cn=config`; the client-facing ClusterIP Services do not.
 - **`PodsResponsive`** names any RW pod that answered no LDAP at all in a pass, from the
-  readings the CSN tick already takes; its `lastTransitionTime` says how long.
+  readings the CSN tick already takes; its `lastTransitionTime` says how long. It is judged
+  from readings of every RW pod on every pass that takes them (at least `min(2, replicas)`
+  Ready), `Unknown/NoPodsQueried` on every other pass that reaches observation, and absent
+  when replication is off (amendment 2026-12-17).
 - **Ready never means "has the data"**: that stays with `DataPresent` (ADR-025) and
   `ReplicationConverged` (ADR-008), and the convergence probe stays deferred (ADR-013).
 - **Rejected:** a TCPSocket probe (the frozen pod accepted TCP throughout);
@@ -232,3 +235,33 @@ reasoned, not measured.
   site-wide syncrepl withholding
 - ADR-021 — the vendored package build that makes `ldapwhoami` version-matched
 - ADR-025 / ADR-008 — where "has the data" is actually answered
+
+## Amendment (2026-12-17): `PodsResponsive` is written on every pass that reaches observation
+
+The condition's write sat inside the CSN check, which ran only for a replicated
+cluster with at least two Ready pods and a database. Below that gate it was
+never written, or stood at its last value: a one-pod cluster never had it, and
+a three-pod cluster that dropped to one Ready pod kept `True/AllPodsAnswering`
+with a `lastTransitionTime` that said nothing about when it was last checked
+(#122). The code comment claimed "every replica count".
+
+- **Judged from readings of every RW pod, on every pass that takes them.** The
+  check dials every pod of `spec.replicas`, which is how it names the silent
+  ones. Readings are taken once `min(2, replicas)` pods are Ready: a one-pod
+  cluster reads its pod, a multi-pod one waits for two as before.
+- **`Unknown/NoPodsQueried` on every other pass that reaches observation**,
+  the message saying why (too few Ready pods, no database, the TLS gate).
+  Passes that return before observation (a restore in progress, a failed mesh
+  resolution) leave it as it was; their own conditions say so.
+- **Absent when replication is off.** The readings it is judged from exist
+  only for a replicated cluster.
+- **A scale-up from one pod passes through `Unknown`.** At one of three Ready
+  the pass takes no readings, so `True` becomes `Unknown`, and its
+  `lastTransitionTime` resets when it returns. No alert selects `Unknown`:
+  kube-state-metrics exports `Unknown` as an absent series, and
+  `SlaptainPodSilent` selects `== 0`, which is `False`.
+
+The rule behind it, for every condition derived from readings, is in
+`docs/reconcile-loop-fixes.md` (2026-12-17): one total evaluate function per
+condition, called on every pass that reaches observation; a gate decides what
+evidence is gathered, never whether the condition is written.

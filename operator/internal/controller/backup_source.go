@@ -65,10 +65,12 @@ func backupSourcePod(sc *ldapv1alpha1.SlapdCluster) string {
 // disagree with the first. The freshness of the verdict is therefore the
 // freshness of that tick, which the message makes explicit.
 //
-// Three shapes:
-//   - the cluster has the condition → mirror its Status, carrying its message;
+// Three shapes, in this order:
 //   - the cluster is not a replication participant → True/NotReplicated: pod-0
-//     is the only writable copy, so its view is by construction the whole truth;
+//     is the only writable copy, so its view is by construction the whole
+//     truth, whatever the condition says (a one-pod replicated cluster carries
+//     Unknown/TooFewPods, #122);
+//   - the cluster has the condition → mirror its Status, carrying its message;
 //   - the cluster is a participant but has not produced the signal yet →
 //     Unknown/NoConvergenceSignal. Silence is not evidence of convergence.
 func sourceConvergedCondition(sc *ldapv1alpha1.SlapdCluster, generation int64, now metav1.Time) metav1.Condition {
@@ -76,6 +78,14 @@ func sourceConvergedCondition(sc *ldapv1alpha1.SlapdCluster, generation int64, n
 		Type:               backupSourceConvergedCondition,
 		LastTransitionTime: now,
 		ObservedGeneration: generation,
+	}
+
+	if !isReplicationParticipant(sc) {
+		cond.Status = metav1.ConditionTrue
+		cond.Reason = reasonNotReplicated
+		cond.Message = fmt.Sprintf(
+			"SlapdCluster %s is not replicated; the backup source is the only writable copy", sc.Name)
+		return cond
 	}
 
 	if rc := apimeta.FindStatusCondition(sc.Status.Conditions, replicationConvergedCondition); rc != nil {
@@ -94,14 +104,6 @@ func sourceConvergedCondition(sc *ldapv1alpha1.SlapdCluster, generation int64, n
 			"SlapdCluster %s reported %s=%s (%s) as of %s: %s",
 			sc.Name, replicationConvergedCondition, rc.Status, rc.Reason,
 			rc.LastTransitionTime.UTC().Format("2006-01-02T15:04:05Z"), rc.Message)
-		return cond
-	}
-
-	if !isReplicationParticipant(sc) {
-		cond.Status = metav1.ConditionTrue
-		cond.Reason = reasonNotReplicated
-		cond.Message = fmt.Sprintf(
-			"SlapdCluster %s is not replicated; the backup source is the only writable copy", sc.Name)
 		return cond
 	}
 

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ldapv1alpha1 "github.com/chuck-chuck-chuck-net/slaptain/operator/api/v1alpha1"
@@ -32,6 +33,7 @@ const (
 	reasonCSNsMatch            = "CSNsMatch"
 	reasonCSNsDiverged         = "CSNsDiverged"
 	reasonCSNQueriesIncomplete = "CSNQueriesIncomplete"
+	reasonTooFewPods           = "TooFewPods"
 )
 
 // csnReading is one contextCSN query result: what was asked (which pod or
@@ -79,9 +81,6 @@ type localVerdict struct {
 	// spread, labelled by database — the quantity ReplicationConverged reduces
 	// to a boolean".
 	ReadoutBySuffix map[string]dbCSNReadout
-	// Silent suppresses the condition write entirely (too little data to say
-	// anything at all).
-	Silent bool
 }
 
 // dbCSNReadout is one database's local contextCSN measurement from one pass.
@@ -223,15 +222,19 @@ func databaseCSNReadouts(readings []csnReading) map[string]dbCSNReadout {
 // multi-database cluster it answered "diverged" forever, reporting a "lag"
 // that was really the age gap between two databases' last writes.
 //
-// The cluster verdict is the AND over databases, with three outcomes and a
-// deliberate severity order:
+// The cluster verdict is the AND over databases. It is total — every input
+// yields a condition, so no verdict outlives its evidence (#122) — with five
+// arms in a deliberate precedence order (ADR-008 amendment 2026-12-17):
 //
-//	False   — at least one database's pods disagree. Observed problems win:
-//	          divergence is reported even when other readings were unreadable.
-//	Unknown — no divergence was observed, but at least one (pod, database)
-//	          pair could not be read. Positive evidence only: an absence that
-//	          could mean "could not read it" never counts toward True.
-//	True    — every database's readable pods agree and nothing was unreadable.
+//	Unknown/NoPodsQueried — no readings: the pass's gate took none.
+//	False/CSNsDiverged    — at least one database's pods disagree. Observed
+//	                        problems win, even over unreadable pairs.
+//	Unknown/CSNQueriesIncomplete — no divergence observed, but at least one
+//	                        (pod, database) pair could not be read. An absence
+//	                        that could mean "could not read it" never counts
+//	                        toward True.
+//	Unknown/TooFewPods    — one pod: nothing to compare against.
+//	True/CSNsMatch        — every database's pods agree, nothing unreadable.
 //
 // What this can NOT see is unchanged and bounded by ADR-008's amendments: CSN
 // equality on an idle database says everything replicable has replicated, not
@@ -242,7 +245,9 @@ func evaluateLocalConvergence(readings []csnReading, replicas int32) localVerdic
 		ReadoutBySuffix: databaseCSNReadouts(readings),
 	}
 	if len(readings) == 0 {
-		v.Silent = true
+		v.Status = metav1.ConditionUnknown
+		v.Reason = reasonNoPodsQueried
+		v.Message = "no contextCSN queries were made this pass, so convergence is unobserved"
 		return v
 	}
 
@@ -297,6 +302,10 @@ func evaluateLocalConvergence(readings []csnReading, replicas int32) localVerdic
 			"could not read contextCSN for %d of %d (pod, database) pairs: %s — "+
 				"no divergence observed on what could be read, which is not evidence of convergence",
 			len(unreadable), len(readings), summarizeList(unreadable, 4))
+	case replicas == 1:
+		v.Status = metav1.ConditionUnknown
+		v.Reason = reasonTooFewPods
+		v.Message = "one pod: nothing to compare its contextCSN against"
 	default:
 		v.Status = metav1.ConditionTrue
 		v.Reason = reasonCSNsMatch
@@ -462,4 +471,59 @@ func sortedSuffixes(readings []csnReading) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// csnReadingsGate decides whether a pass takes local contextCSN readings, and
+// when it does not, says why (the conditions' message carries it). It decides
+// what evidence is gathered, never whether the conditions are written: that
+// happens on every pass that reaches observation (setCSNConditions).
+//
+// Enough pods to judge is min(2, desired), desired defaulted: a one-pod
+// cluster reads its one pod, a multi-pod one waits for two, as before (#122).
+// Not ready >= 1: that would judge peers from one pod of several, and dial
+// every dead pod while a cluster forms.
+func csnReadingsGate(replicationEnabled bool, ready, desired int32, databases int) (bool, string) {
+	switch {
+	case !replicationEnabled:
+		// No message: setCSNConditions removes both conditions, so none
+		// would carry it. The arm is here so nothing is dialled.
+		return false, ""
+	case databases == 0:
+		return false, "this cluster has no database to query"
+	case ready < min(2, desired):
+		return false, fmt.Sprintf("%d of %d read-write pods Ready", ready, desired)
+	}
+	return true, ""
+}
+
+// setCSNConditions writes the two conditions derived from local contextCSN
+// readings, PodsResponsive and ReplicationConverged. It is called on every
+// pass that reaches observation, and by the TLS gate, so neither condition can
+// outlive its evidence (#122; docs/reconcile-loop-fixes.md 2026-12-17). nil
+// readings mean the pass took none, and notQueried says why. With replication
+// off, neither condition applies: both are removed.
+//
+// Returns both verdicts: the caller logs a silent pod, and passes the local
+// verdict's baseline and readout on.
+func setCSNConditions(sc *ldapv1alpha1.SlapdCluster, readings []csnReading, desired int32, notQueried string) (localVerdict, podsResponsiveVerdict) {
+	if !sc.Spec.Replication.Enabled {
+		apimeta.RemoveStatusCondition(&sc.Status.Conditions, podsResponsiveCondition)
+		apimeta.RemoveStatusCondition(&sc.Status.Conditions, replicationConvergedCondition)
+		return localVerdict{}, podsResponsiveVerdict{}
+	}
+	pr := evaluatePodsResponsive(readings, desired)
+	lv := evaluateLocalConvergence(readings, desired)
+	if len(readings) == 0 && notQueried != "" {
+		pr.Message += ": " + notQueried
+		lv.Message += ": " + notQueried
+	}
+	setCondition(&sc.Status.Conditions, metav1.Condition{
+		Type: podsResponsiveCondition, Status: pr.Status, Reason: pr.Reason, Message: pr.Message,
+		LastTransitionTime: metav1.Now(), ObservedGeneration: sc.Generation,
+	})
+	setCondition(&sc.Status.Conditions, metav1.Condition{
+		Type: replicationConvergedCondition, Status: lv.Status, Reason: lv.Reason, Message: lv.Message,
+		LastTransitionTime: metav1.Now(), ObservedGeneration: sc.Generation,
+	})
+	return lv, pr
 }

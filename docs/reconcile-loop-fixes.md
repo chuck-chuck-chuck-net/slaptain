@@ -5,6 +5,73 @@ Kept to prevent running in circles when debugging similar issues in the future.
 
 ---
 
+## 2026-12-17: conditions that outlived their evidence
+
+**Symptom:** a one-pod replicated cluster never had `PodsResponsive` (#122,
+measured with the v0.7.0 images). Read from the code, not reproduced: a
+replicated cluster scaled from three pods to one keeps `PodsResponsive=True`
+and `ReplicationConverged=True` from its last three-pod pass, and a backup
+taken then records `SourceConverged=True/ClusterConverged`.
+
+**Root cause:** the status is applied whole from what the pass read, so a
+condition whose writer a pass skips stands at its last value, with a
+`lastTransitionTime` that says nothing about when it was last checked. Three
+instances:
+
+1. `PodsResponsive` was written inside the CSN check, which ran only under
+   `replication.enabled && ready >= 2 && len(dbInfos) > 0`. Its evaluator
+   handled "no readings" correctly (`Unknown/NoPodsQueried`); it was never
+   called.
+2. `ReplicationConverged`, same gate; and its evaluator returned `Silent` on no
+   readings, which suppressed the write. With one pod it would have been worse:
+   a database with one reading was skipped, so the verdict was a vacuous
+   `True/CSNsMatch`.
+3. The TLS gate wrote neither, so both stood for as long as the gate held.
+
+**Why no test saw it:** every fixture is replicated with at least two pods and
+TLS on, and none drops below two Ready pods while it is observed.
+
+**Fix:** one total evaluate function per condition, called on every pass that
+reaches observation (`setCSNConditions`); a gate decides what evidence is
+gathered, never whether the condition is written. The readings gate is
+`csnReadingsGate`: `ready >= min(2, replicas)` replaces `ready >= 2`, which
+admits a one-pod cluster and changes nothing for a multi-pod one. Nil readings
+give both conditions `Unknown/NoPodsQueried`, the message saying why;
+`ReplicationConverged` gains `Unknown/TooFewPods` for a one-pod cluster and
+loses `Silent`; with replication off both are removed. The TLS gate calls the
+same function with no readings. `sourceConvergedCondition` checks for a
+non-participant before it mirrors the condition, so a one-pod cluster without
+a peer keeps recording `True/NotReplicated` now that it carries `TooFewPods`.
+ADR-030 and ADR-008 amendments 2026-12-17.
+
+**Where the rule does not reach, on purpose:**
+
+- Passes that return before observation freeze both conditions: a restore in
+  progress and a failed mesh resolution. Their own conditions and the phase
+  say why, and `monitoring/prometheus-rules.yaml` documents the frozen
+  observation for both.
+- `ControlChannelEncrypted` is written only when `ready > 0`, and a standing
+  certificate rejection is kept until a dial shows otherwise (ADR-058). That is
+  a latch by design: a rejection is not disproved by the absence of a dial.
+
+**Evidence:** the envtest *CSN-derived conditions follow their evidence (#122)*
+runs a whole `Reconcile` on a three-pod replicated cluster with a database,
+both conditions standing `True`, and the StatefulSet at one Ready pod: red
+before the change (`PodsResponsive: True/FromAnEarlierPass`), after it both
+`Unknown/NoPodsQueried` naming "1 of 3". Its second case turns replication off
+and expects both removed; with the removal mutated away it fails on
+`PodsResponsive` still present. `TestCSNReadingsGate` red on "one desired, one
+Ready" against `ready >= 2`; `TestEvaluateLocalConvergence` red on no readings
+(`Silent`, nothing written) and on one pod (`True/CSNsMatch`);
+`TestSetTLSBlockedStatus` red on every row (`True/FromAnEarlierPass` stood);
+`TestSourceConvergedCondition` red on the one-pod no-peer cluster carrying
+`TooFewPods` (`Unknown/ConvergenceUnknown`).
+
+**Lesson:** a condition derived from readings has to be written when there are
+none, or it reports the last time there were.
+
+---
+
 ## 2026-12-17: a cluster that lost every pod reported it was starting up
 
 **Symptom:** a one-pod cluster that had run for months, given an image that

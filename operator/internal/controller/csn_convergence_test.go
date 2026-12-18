@@ -73,7 +73,6 @@ func TestEvaluateLocalConvergence(t *testing.T) {
 		wantStatus metav1.ConditionStatus
 		wantReason string
 		wantMsgHas []string
-		wantSilent bool
 	}{
 		{
 			// THE INCIDENT SHAPE. Two healthy databases, each identical across
@@ -183,24 +182,46 @@ func TestEvaluateLocalConvergence(t *testing.T) {
 			wantReason: reasonCSNQueriesIncomplete,
 		},
 		{
-			// Nothing was asked at all — no databases, no pods. There is
-			// genuinely nothing to report.
-			name:       "no readings at all writes no condition",
+			// Nothing was asked at all: the pass's gate took no readings. The
+			// condition says so rather than leave the previous verdict standing
+			// (#122; this row read Silent, which suppressed the write).
+			name:       "no readings at all is Unknown/NoPodsQueried",
 			readings:   nil,
 			replicas:   3,
-			wantSilent: true,
+			wantStatus: metav1.ConditionUnknown,
+			wantReason: reasonNoPodsQueried,
+		},
+		{
+			// One pod has nothing to compare against. A database with one
+			// reading used to be skipped, which left nothing diverged and
+			// nothing unreadable: a vacuous True.
+			name: "one pod is Unknown/TooFewPods, not a vacuous match",
+			readings: []csnReading{
+				{Pod: testPod0, Suffix: sfxA, CSNs: csnsA},
+				{Pod: testPod0, Suffix: sfxB, CSNs: csnsB},
+			},
+			replicas:   1,
+			wantStatus: metav1.ConditionUnknown,
+			wantReason: reasonTooFewPods,
+			wantMsgHas: []string{"one pod"},
+		},
+		{
+			// An unreadable database outranks TooFewPods: it keeps its alert
+			// selector at every replica count.
+			name: "one pod with an unreadable database is CSNQueriesIncomplete",
+			readings: []csnReading{
+				{Pod: testPod0, Suffix: sfxA, Err: dialTimeoutErr},
+			},
+			replicas:   1,
+			wantStatus: metav1.ConditionUnknown,
+			wantReason: reasonCSNQueriesIncomplete,
+			wantMsgHas: []string{testPod0, sfxA},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := evaluateLocalConvergence(tt.readings, tt.replicas)
-			if got.Silent != tt.wantSilent {
-				t.Fatalf("Silent = %v, want %v (message %q)", got.Silent, tt.wantSilent, got.Message)
-			}
-			if tt.wantSilent {
-				return
-			}
 			if got.Status != tt.wantStatus {
 				t.Errorf("Status = %q, want %q (reason %q, message %q)",
 					got.Status, tt.wantStatus, got.Reason, got.Message)
@@ -676,7 +697,7 @@ func TestEvaluateLocalConvergenceReadoutBySuffix(t *testing.T) {
 				"only one of them is an outage",
 		},
 		{
-			// Nothing was asked at all (the Silent verdict's input). There is
+			// Nothing was asked at all (the NoPodsQueried verdict's input). There is
 			// nothing to measure, and nothing to invent.
 			// Green from birth against the stub, and kept deliberately: the
 			// plausible failure on this input is not a wrong number but a
@@ -760,9 +781,6 @@ func TestEvaluateLocalConvergenceReadoutDoesNotDisturbTheVerdict(t *testing.T) {
 	if len(got.NewestBySuffix) != 2 {
 		t.Errorf("NewestBySuffix has %d entries, want one per database — the readout is "+
 			"additive and must not displace the cross-site baseline", len(got.NewestBySuffix))
-	}
-	if got.Silent {
-		t.Error("Silent = true for a pass with readings")
 	}
 }
 

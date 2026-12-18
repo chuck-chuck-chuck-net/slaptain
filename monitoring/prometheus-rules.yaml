@@ -325,10 +325,12 @@ spec:
           # Scope of the gate, stated so nobody widens it by accident: it says
           # "this cluster's last recorded pass measured CSN for at least one
           # database", which is the population that has the 60s tick. A
-          # replication-enabled cluster with fewer than two ready pods takes no
-          # CSN measurement and is therefore NOT covered — a deliberate
+          # replication-enabled cluster below min(2, replicas) Ready pods — a
+          # multi-pod cluster with fewer than two, a one-pod cluster with none —
+          # takes no CSN measurement and is therefore NOT covered — a deliberate
           # under-alert, since such a cluster has no convergence to observe and
-          # its StatefulSet shortfall is already SlaptainClusterNotReady.
+          # its StatefulSet shortfall is already SlaptainClusterNotReady. A
+          # one-pod cluster with its pod Ready does measure, and is covered.
           expr: >-
             (time() - slaptain_cluster_observation_timestamp_seconds > 300)
             and on (namespace, cluster, mesh)

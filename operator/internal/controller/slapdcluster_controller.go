@@ -335,10 +335,7 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("get StatefulSet: %w", err)
 	}
 
-	desired := sc.Spec.Replicas
-	if desired == 0 {
-		desired = 1
-	}
+	desired := declaredReplicas(sc)
 	ready := sts.Status.ReadyReplicas
 
 	sc.Status.Replicas = sts.Status.Replicas
@@ -390,13 +387,22 @@ func (r *SlapdClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Newest local CSN PER DATABASE: a peer's database can only be compared
 	// against the same database here, never against whichever of ours wrote
 	// most recently.
-	var localNewest map[string]time.Time
-	var csnReadouts map[string]dbCSNReadout
-	if sc.Spec.Replication.Enabled && ready >= 2 && len(dbInfos) > 0 {
-		verdict := r.checkLocalCSNConvergence(ctx, sc, dbInfos)
-		localNewest = verdict.NewestBySuffix
-		csnReadouts = verdict.ReadoutBySuffix
+	//
+	// The gate decides whether readings are taken; the two conditions they
+	// feed are written either way (#122): nil readings are Unknown, never the
+	// previous verdict.
+	var readings []csnReading
+	take, notQueried := csnReadingsGate(sc.Spec.Replication.Enabled, ready, desired, len(dbInfos))
+	if take {
+		readings = r.readLocalCSNs(ctx, sc, dbInfos)
 	}
+	verdict, pr := setCSNConditions(sc, readings, desired, notQueried)
+	if pr.Status == metav1.ConditionFalse {
+		// The one place this is louder than a V(1) line: a pod that has stopped
+		// answering is worth an operator log at default verbosity.
+		log.Info("pods are not answering LDAP", "detail", pr.Message)
+	}
+	localNewest, csnReadouts := verdict.NewestBySuffix, verdict.ReadoutBySuffix
 
 	discoveryFailed := r.observeExternalPeers(ctx, sc, dbInfos, localNewest)
 	// The formation record (ADR-061), on this path only: the phase below
@@ -1505,19 +1511,17 @@ func (r *SlapdClusterReconciler) listDatabaseInfo(ctx context.Context, sc *ldapv
 	return infos
 }
 
-// checkLocalCSNConvergence queries contextCSN on all local RW pods, for every
-// database, and sets the ReplicationConverged condition from the per-database
-// verdict (see evaluateLocalConvergence).
-//
-// Returns the whole verdict, because this pass produces two things the caller
-// needs and they are not the same thing: NewestBySuffix is the baseline
-// cross-site comparison uses, and ReadoutBySuffix is the MEASUREMENT the
-// condition reduces to a boolean — what Surface 2 exports (ADR-033 decision 3).
-func (r *SlapdClusterReconciler) checkLocalCSNConvergence(
+// readLocalCSNs queries contextCSN on every local RW pod, for every database.
+// A failed query is a reading too. The caller judges the readings
+// (setCSNConditions): PodsResponsive asks whether each pod answered at all,
+// ReplicationConverged whether the pods agree, and the local verdict's
+// NewestBySuffix and ReadoutBySuffix feed the cross-site comparison and
+// Surface 2 (ADR-033 decision 3).
+func (r *SlapdClusterReconciler) readLocalCSNs(
 	ctx context.Context,
 	sc *ldapv1alpha1.SlapdCluster,
 	dbInfos []databaseCSNInfo,
-) localVerdict {
+) []csnReading {
 	log := logf.FromContext(ctx)
 	headlessSvc := sc.Name + "-headless"
 
@@ -1541,45 +1545,7 @@ func (r *SlapdClusterReconciler) checkLocalCSNConvergence(
 			readings = append(readings, csnReading{Pod: podName, Suffix: db.suffix, CSNs: csns, Answered: true})
 		}
 	}
-
-	// PodsResponsive — the same readings, asked a cruder and more urgent
-	// question: did the pod answer at all? Set unconditionally, including for a
-	// single-pod cluster that has no convergence to report, because "this pod
-	// stopped answering" matters at every replica count.
-	//
-	// Unlike ReplicationConverged this is pure observability (the ADR-025
-	// DataPresent posture) and never drives reconcile behaviour. setCondition
-	// preserves LastTransitionTime while the status is unchanged, so the
-	// condition's own age answers "how long has it been silent" — the question
-	// the 106 consecutive V(1) log lines could not.
-	pr := evaluatePodsResponsive(readings, sc.Spec.Replicas)
-	setCondition(&sc.Status.Conditions, metav1.Condition{
-		Type:               podsResponsiveCondition,
-		Status:             pr.Status,
-		Reason:             pr.Reason,
-		Message:            pr.Message,
-		LastTransitionTime: metav1.Now(),
-		ObservedGeneration: sc.Generation,
-	})
-	if pr.Status == metav1.ConditionFalse {
-		// The one place this is louder than a V(1) line: a pod that has stopped
-		// answering is worth an operator log at default verbosity.
-		log.Info("pods are not answering LDAP", "detail", pr.Message)
-	}
-
-	verdict := evaluateLocalConvergence(readings, sc.Spec.Replicas)
-	if !verdict.Silent {
-		setCondition(&sc.Status.Conditions, metav1.Condition{
-			Type:               replicationConvergedCondition,
-			Status:             verdict.Status,
-			Reason:             verdict.Reason,
-			Message:            verdict.Message,
-			LastTransitionTime: metav1.Now(),
-			ObservedGeneration: sc.Generation,
-		})
-	}
-
-	return verdict
+	return readings
 }
 
 // noRemoteAddressesMsg is a peer's LastError when it has no address to dial:

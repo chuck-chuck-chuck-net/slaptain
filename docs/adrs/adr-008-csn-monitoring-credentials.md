@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-04-28
 
-## Decision as it stands (2026-12-13)
+## Decision as it stands (2026-12-17)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -15,8 +15,12 @@ reasons and the history.
   `cn=replication,<suffix>` fallback is gone.
 - **The Secret is uniform mesh-wide and is the source of truth;** rotating it
   is supported and converges on every pod.
-- **Convergence is judged per database and ANDed** (`ReplicationConverged`:
-  `CSNsMatch`, `CSNsDiverged` naming the database, `CSNQueriesIncomplete`).
+- **Convergence is judged per database and ANDed** (`ReplicationConverged`,
+  in precedence order: `NoPodsQueried` when the pass took no readings,
+  `CSNsDiverged` naming the database, `CSNQueriesIncomplete`, `TooFewPods`
+  for a one-pod cluster, `CSNsMatch`). It is written on every pass that
+  reaches observation and never left at a previous verdict; absent when
+  replication is off (amendment 2026-12-17).
 - **Unreadable evidence never counts toward the good verdict, on either side.**
   A database is verified only when both sides yielded a `contextCSN`; otherwise
   the peer reads `PartiallyVerified`, below `Unreachable` and `Lagging`. A
@@ -433,3 +437,49 @@ unless that account's password happened to equal ours, and the peer reported
 `Unreachable` while replicating fine. If the peer's password Secret cannot be
 read, every reading of that peer records the error, which is the unreadable-
 evidence state the 2026-09-14 amendment defines, never a good verdict.
+
+---
+
+## Amendment (2026-12-17): `ReplicationConverged` is never left at a previous verdict
+
+Decision 2 of the 2026-09-14 amendment named "a run where fewer than two
+readings survived left the previous verdict standing untouched" a defect, and
+fixed it for failed reads. The gate around the check reintroduced it for
+skipped reads: below two Ready pods, or with no database, no readings were
+taken, the evaluator returned a `Silent` verdict on no readings, and nothing was
+written. A replicated cluster scaled from three pods to one kept the verdict of
+its last three-pod pass, and a backup mirrored it into `SourceConverged`
+(#122).
+
+The condition is now written on every pass that reaches observation, from one
+total function. Its arms, in precedence order:
+
+1. **No readings → `Unknown/NoPodsQueried`**, the reason `PodsResponsive` uses
+   for the same fact; the message says why (too few Ready pods, no database,
+   the TLS gate).
+2. **Divergence observed → `False/CSNsDiverged`** (unchanged).
+3. **Any unreadable pair → `Unknown/CSNQueriesIncomplete`** (unchanged), so
+   its alert keeps selecting it as a cluster loses pods.
+4. **One pod (`spec.replicas == 1`) → `Unknown/TooFewPods`**: nothing to
+   compare against. Before, a database with one reading was skipped, which left
+   nothing diverged and nothing unreadable, and the verdict was a vacuous
+   `True/CSNsMatch`.
+5. **Otherwise `True/CSNsMatch`.**
+
+`Silent` is retired. Readings are taken once `min(2, replicas)` pods are Ready
+(ADR-030 amendment 2026-12-17), so a one-pod replicated cluster carries
+`Unknown/TooFewPods` permanently while healthy. With replication off the
+condition is absent.
+
+**The backup consumer.** A backup records `SourceConverged` from this
+condition. It now checks first whether the cluster is a replication
+participant: a one-pod cluster with no peer is the only writable copy and
+records `True/NotReplicated` whatever the condition says, as it did while the
+condition was absent there. A participant mirrors the condition, so a cluster
+below two Ready pods records `Unknown/ConvergenceUnknown`, not
+`ClusterConverged`.
+
+**Cross-site.** A one-pod mesh site now has a local baseline, so its peer
+verdicts move from `PartiallyVerified` to a measured `Synced` or `Lagging`, and
+it gains Surface 2 pair counts. No reconcile decision reads a peer verdict;
+`slctl` and the metrics display it. This was not exercised on a mesh.

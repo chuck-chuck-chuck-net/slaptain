@@ -180,6 +180,17 @@ record, and the phase behaves as before this release.
 - **`slctl inspect`** has no `bootstrap` check any more; it prints
   `Formation: formed <time>` or `not yet formed`. A script that counted checks
   sees one fewer.
+- **`PodsResponsive` and `ReplicationConverged` no longer keep a stale
+  verdict.** A pass that takes no CSN readings writes both
+  `Unknown/NoPodsQueried`, the message saying why; with replication off both
+  are removed. A one-pod replicated cluster now has `PodsResponsive`, and its
+  `ReplicationConverged` reads `Unknown/TooFewPods` for as long as it has one
+  pod. A scale-up from one pod passes through `Unknown`, which resets the
+  conditions' `lastTransitionTime`. No shipped alert selects `Unknown`
+  (kube-state-metrics exports it as an absent series); a script that reads the
+  CR and treats anything but `ReplicationConverged=True` as a problem now
+  flags a healthy one-pod replicated cluster (ADR-030, ADR-008 amendments
+  2026-12-17).
 
 No pod restarts for this.
 

@@ -997,7 +997,7 @@
               }
             ]
           },
-          "noValue": "no CSN measurement attempted \u2014 replication is off, or fewer than two pods are ready"
+          "noValue": "no CSN measurement attempted \u2014 replication is off, or too few read-write pods are Ready to read (two, or one on a one-pod cluster)"
         },
         "overrides": []
       },
