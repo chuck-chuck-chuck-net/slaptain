@@ -23,8 +23,13 @@ jobs:
         group: [publish-pure, publish-slaptain, publish-ol26src, publish-other]
     timeout-minutes: 120
     steps:
+      # Tags too, not only the one that triggered the run: an exporter release
+      # is the exporter/vX.Y.Z tag on the same commit (docs/VERSIONING.md §7),
+      # and image-tag.sh can only address it as X.Y.Z if it sees it.
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-tags: true
 
       # v0.3.0 is addressed as :0.3.0, the chart version and appVersion are the
       # same string, and `image.tag | default .Chart.AppVersion` resolves by
@@ -36,6 +41,24 @@ jobs:
           got="$(scripts/image-tag.sh main --image)"
           if [ "$got" != "$want" ]; then
             echo "image-tag.sh derived image tag '${got}', expected '${want}'. Is ${GITHUB_REF_NAME} visible in the checkout?"
+            exit 1
+          fi
+
+      # Same check for the exporter's own line: when the release commit also
+      # carries exporter/vX.Y.Z, slapd-exporter must go out as X.Y.Z, not as
+      # sha-<hash>. The operator's default names that release, so an image
+      # missing under it would leave every monitored pod unable to pull.
+      - name: Verify the exporter tag, if this commit carries one
+        run: |
+          etag="$(git tag --points-at HEAD 'exporter/v*' | head -1)"
+          if [ -z "$etag" ]; then
+            echo "No exporter/v* tag on this commit; the exporter is published as $(scripts/image-tag.sh exporter --image)."
+            exit 0
+          fi
+          want="${etag#exporter/v}"
+          got="$(scripts/image-tag.sh exporter --image)"
+          if [ "$got" != "$want" ]; then
+            echo "image-tag.sh derived exporter image tag '${got}', expected '${want}' from ${etag}."
             exit 1
           fi
 
