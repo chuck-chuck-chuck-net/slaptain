@@ -82,7 +82,7 @@ func exporterSidecar(sc *ldapv1alpha1.SlapdCluster, image string) corev1.Contain
 // operator's tag, so an operator upgrade leaves the sidecar — and therefore
 // the pods — unchanged unless this line moves. Bump it only to adopt a newer
 // exporter, and only to a released one: the image must exist.
-const exporterDefaultVersion = "0.0.1"
+const exporterDefaultVersion = "0.0.2"
 
 // exporterComponent is the exporter image's repository name, swapped in for
 // the operator repository's trailing path segment like slapd and slapd-init.

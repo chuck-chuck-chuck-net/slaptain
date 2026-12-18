@@ -164,7 +164,7 @@ cluster:
   #                 # beside the operator's registry; an operator upgrade
   #                 # leaves it alone unless that release moved.
   #    repository: ghcr.io/chuck-chuck-chuck-net/slaptain/slapd-exporter
-  #    tag: 0.0.1
+  #    tag: 0.0.2
   #    pullPolicy: IfNotPresent
 
   ldap:

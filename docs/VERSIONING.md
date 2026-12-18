@@ -264,8 +264,9 @@ or retyping a family, or changing a label's meaning, is a **major** version. Add
 is a minor. The flag defaults are the contract with the operator, which passes the sidecar no
 command and no arguments: the `ldapi` socket in `/run/openldap`, SASL EXTERNAL and
 `:9330/metrics`. Those defaults stay stable across versions, and changing one is a major
-too. The first release is `0.0.1`, a lab trial. `0.1.0` follows once it has run live at all, and
-`1.0.0` once the families have run on a live mesh.
+too. The first release is `0.0.1`, a lab trial; `0.0.2` is the same exporter rebuilt on a
+current Go toolchain and dependencies, its families and flags unchanged. `0.1.0` follows once
+it has run live at all, and `1.0.0` once the families have run on a live mesh.
 While the version is `0.x`, the shipped rules and dashboards expect the `0.x` families.
 
 **How the operator picks a version.** It does not use its own tag. It defaults the sidecar to

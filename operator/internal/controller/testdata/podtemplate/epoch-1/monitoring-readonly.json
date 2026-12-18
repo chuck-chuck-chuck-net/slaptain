@@ -216,7 +216,7 @@
       },
       {
         "name": "exporter",
-        "image": "registry.example/slaptain/slapd-exporter:0.0.1",
+        "image": "registry.example/slaptain/slapd-exporter:0.0.2",
         "ports": [
           {
             "name": "metrics",
