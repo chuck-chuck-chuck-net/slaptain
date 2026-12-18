@@ -1,9 +1,9 @@
 # ADR-061: A cluster records once that it formed, and nothing acts on the record
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-18; built, e2e red on main and green on the change, in CI and on a three-site mesh)
 **Date:** 2026-12-17
 
-## Decision as it stands (2026-12-17)
+## Decision as it stands (2026-12-18)
 
 The decision after every amendment below; the sections that follow give the
 reasons and the history.
@@ -35,7 +35,7 @@ reasons and the history.
   databases' `dataObserved` (per database, absent without a database, a
   cross-object read for the phase); carrying the field in the main status apply
   (a stale read drops it).
-- **Status:** proposed; built (#122).
+- **Status:** accepted 2026-12-18; built in #122.
 - **Related:** ADR-001, ADR-004, ADR-008, ADR-012, ADR-025, ADR-028, ADR-029,
   ADR-030, ADR-031, ADR-036; #122.
 
@@ -181,8 +181,9 @@ cluster whose StatefulSet exists is `Degraded` when short, never
 
 - ADR-001 — records in status that make a step idempotent; `formedAt` is not
   one of them and gates nothing.
-- ADR-008 — decision 2: a verdict without evidence does not stand; the plan's
-  companion fix applies it to the conditions the CSN gate leaves standing.
+- ADR-008 — decision 2: a verdict without evidence does not stand; #122's
+  companion fix applies it to the conditions the CSN gate left standing
+  (ADR-008 and ADR-030 amendments 2026-12-17).
 - ADR-004 — removed `status.bootstrapComplete`; this restores a cluster-level
   record with a narrower meaning.
 - ADR-012, ADR-025 — the seed's records, which this does not touch.

@@ -138,4 +138,4 @@ an issue file links to its GitHub number when there is one.
 | [#119](issues/119-a-successful-store-job-is-reaped-with-its-log-so-its-principal-line-cannot-be-read-afterwards.md) | A successful store Job is reaped with its log, so its principal line cannot be read afterwards | open | 2026-12-15 |
 | [#120](issues/120-a-missing-pod-identity-association-looks-like-the-endpoints-transient-errors.md) | A missing pod-identity association looks like the endpoint's transient errors | open | 2026-12-15 |
 | [#121](issues/121-a-config-admin-bind-on-a-read-only-pod-fails-when-starttls-follows-a-search.md) | A config-admin bind on a read-only pod fails when StartTLS follows a search on the same connection | closed | 2026-12-15 |
-| [#122](issues/122-a-cluster-with-no-ready-pod-reports-bootstrapping-even-after-it-ran.md) | A cluster with no Ready pod reports Bootstrapping, even after it ran | open | 2026-12-17 |
+| [#122](issues/122-a-cluster-with-no-ready-pod-reports-bootstrapping-even-after-it-ran.md) | A cluster with no Ready pod reports Bootstrapping, even after it ran | closed | 2026-12-17 |

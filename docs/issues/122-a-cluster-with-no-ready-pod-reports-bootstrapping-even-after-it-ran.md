@@ -1,7 +1,9 @@
 ---
 id: 122
 title: "A cluster with no Ready pod reports Bootstrapping, even after it ran"
-state: open
+state: closed
+closed: 2026-12-18
+resolution: "DONE (2026-12-18, ADR-061)"
 labels: [kind::bug, area::operator]
 created: 2026-12-17
 source: "the #110 measurement, 2026-12-17"
@@ -40,6 +42,9 @@ assessed, instead of left standing.
 now zero ready"; an e2e takes a one-pod cluster to a non-pulling tag and sees
 `Degraded`.
 
-**Plan (2026-12-17):** deciding through
-ADR-061 (Proposed): a write-once `status.formedAt` replaces the StatefulSet-based
-evidence proposed above, which records no readiness history.
+**Resolved (2026-12-18), ADR-061:** a write-once `status.formedAt` replaces the
+StatefulSet-based evidence proposed above, which records no readiness history.
+The phase reads it; `PodsResponsive` and `ReplicationConverged` are written on
+every pass that reaches observation (ADR-030 and ADR-008 amendments). The
+`formation` e2e failed on unchanged main for its stated reasons and passes with
+the change.
