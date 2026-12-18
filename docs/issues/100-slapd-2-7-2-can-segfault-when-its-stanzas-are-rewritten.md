@@ -58,6 +58,7 @@ flavour, pod, what the operator wrote to that pod in the preceding seconds.
 
 | date | run | image | pod | preceding operator write |
 |---|---|---|---|---|
+| 2026-12-17 | three-site lab mesh, full suite with the gated tiers, `cleanup-policy` spec | `2.7.2-0+pure1` | `slapd-2` | `cleanup-del-db` added (23:48:32.394), its syncprov and accesslog overlays, then `olcSyncRepl` + `olcMultiProvider` at .550; crash after .570 |
 | 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
 | 2026-12-07 | 47783453015 attempt 1 | 2.7.2 pure | slapd-0 | unanalysed (09:02, later specs) |
 | 2026-12-07 | 47897105369 | 2.7.2 pure | slapd-2 | `replacing syncrepl stanzas` (example-db2, bring-up) |
@@ -85,3 +86,17 @@ that is the signature of the uninitialised-pointer crash on a journal without
 
 Raising the timeout, writing to the database inside the spec, or pinning the spec order would
 each hide the case and are not fixes.
+
+**2026-12-17, the crashed container's log kept.** The first occurrence with
+`slapd.previous.log`. That process had deleted no database; it had added four
+in the 90 s it ran. In the ~20 ms between the stanza MOD and the last logged
+line: the database's first seed entry arrived by syncrepl; two peers bound as
+`cn=repl-cleanup-del-db` and registered persistent searches on
+`cn=accesslog-cleanup-del-db`; the data database's syncprov checkpoint
+(`rid=062`) ran twice, the second time as the last line. The restarted slapd
+logged `generated a new ctxcsn` with its own sid (`003`) 51 ms after start, as
+in the CI runs; the spec deletes the database, so the divergence did not
+outlive it. Still no stack: the build carries no debug symbols. The window is
+narrower than "about a second", and it is a fresh process, which rules out a
+reference kept from an earlier delete (#32's reasoned cause) for this
+occurrence.
