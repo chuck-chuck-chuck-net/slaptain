@@ -39,3 +39,7 @@ assessed, instead of left standing.
 **Done when:** a unit test on the phase decision goes red first for "ran once,
 now zero ready"; an e2e takes a one-pod cluster to a non-pulling tag and sees
 `Degraded`.
+
+**Plan (2026-12-17):** deciding through
+ADR-061 (Proposed): a write-once `status.formedAt` replaces the StatefulSet-based
+evidence proposed above, which records no readiness history.
